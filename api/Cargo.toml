@@ -1,0 +1,28 @@
+[package]
+name = "chrono-app-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+publish = false
+autotests = false
+
+[dependencies]
+chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.3.0" }
+axum = "0.8"
+base64 = "0.23"
+kameo = { version = "0.22", default-features = false, features = ["macros"] }
+futures-util = "0.3"
+jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs"] }
+mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+url = { version = "2", features = ["serde"] }
+utoipa = { package = "meteroid-utoipa", version = "5.6", features = ["axum_extras"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+aws-lc-rs = "1"
+pkcs8 = "0.10"

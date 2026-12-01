@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { deploy } from './deploy.mjs';
+import { deploymentTarget, imageSpecs } from './release.mjs';
+
+const options = { repository: 'org/demo', project: 'apps', app: 'demo', org: '', key: 'test-only' };
+const target = deploymentTarget(options);
+const digests = { web: 'sha256:' + 'a'.repeat(64), api: 'sha256:' + 'b'.repeat(64) };
+const manifest = imageSpecs(target, digests).create;
+const applied = {
+  project: 'apps', name: 'demo', owner: 'user', owner_type: 'person', generation: 3, revision: 2,
+  url: 'https://demo-test.apps.nyxid.ai',
+  spec: { services: Object.fromEntries(Object.entries(manifest.services).map(([name, spec]) => [
+    name, { ...spec, image_digest: spec.image.split('@')[1] },
+  ])) },
+};
+const status = {
+  phase: 'ready', route: { serving: true },
+  services: Object.fromEntries(Object.entries(manifest.services).map(([name, spec]) => [
+    name, { phase: 'ready', replicas: 1, ready: 1, available: 1, updated: 1,
+      pods: [{ ready: true, app_container: { image_id: spec.image } }] },
+  ])),
+};
+const notFound = [404, { error: 'app_not_found', error_code: 13000 }];
+
+function transport(replies) {
+  const calls = [];
+  return { calls, request: async (url, init) => {
+    calls.push({ url, ...init });
+    assert.ok(replies.length, 'unexpected request');
+    const [code, body] = replies.shift();
+    return Response.json(body, { status: code });
+  }, pause: async () => {} };
+}
+
+test('creates only on explicit app absence and verifies the serving pods and generations', async () => {
+  const fresh = { ...applied, generation: 1, revision: 1 };
+  const io = transport([notFound, [201, fresh], [200, status], [200, fresh]]);
+  const result = await deploy(options, manifest, io);
+  assert.equal(result.url, fresh.url);
+  assert.equal(result.generation, 1);
+  assert.deepEqual(io.calls.map(c => [c.method, c.url]), [
+    ['GET', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.app],
+    ['PUT', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.app],
+    ['GET', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.status],
+    ['GET', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.app],
+  ]);
+  assert.equal(io.calls[1].headers['If-Match'], '0');
+  assert.deepEqual(JSON.parse(io.calls[1].body), manifest);
+  for (const call of io.calls) {
+    assert.equal(call.headers['X-API-Key'], options.key);
+    assert.equal(call.redirect, 'error');
+  }
+});
+
+test('organization update preserves live config and only replaces owned images', async () => {
+  const org = '90ab1301-7d51-4c03-810f-5d65291eeb03';
+  const orgManifest = imageSpecs(deploymentTarget({ ...options, org }), digests).create;
+  const latest = { ...applied, owner: org, owner_type: 'org' };
+  const before = structuredClone(latest);
+  before.generation = 2;
+  before.spec.services['demo-api'].image = target.imagePrefix + '-api:older';
+  before.spec.services['demo-api'].env = { CUSTOM: 'yes' };
+  before.spec.services.worker = { image: 'ghcr.io/team/worker:v1', image_digest: digests.web };
+  const io = transport([[200, before], [200, latest], [200, status], [200, latest]]);
+  await deploy({ ...options, org }, orgManifest, io);
+  const body = JSON.parse(io.calls[1].body);
+  assert.equal(io.calls[1].headers['If-Match'], '2');
+  assert.equal(body.services['demo-api'].image, manifest.services['demo-api'].image);
+  assert.deepEqual(body.services['demo-api'].env, { CUSTOM: 'yes' });
+  assert.deepEqual(body.services.worker, { image: 'ghcr.io/team/worker:v1' });
+  assert.ok(io.calls.every(c => c.url.endsWith('?org_id=' + org)));
+});
+
+test('identical desired release can verify a previous write without sending a second PUT', async () => {
+  const io = transport([[200, applied], [200, status], [200, applied]]);
+  await deploy(options, manifest, io);
+  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+});
+
+test('rejects edited artifacts, wrong owners or mismatched service packages', async () => {
+  const changed = structuredClone(manifest);
+  changed.services['demo-web'].image = 'ghcr.io/other/site@' + digests.web;
+  const io = transport([]);
+  await assert.rejects(deploy(options, changed, io));
+  assert.equal(io.calls.length, 0);
+  for (const current of [{ ...applied, owner_type: 'org' }, { ...applied, project: 'other' },
+    { ...applied, spec: { services: changed.services } }]) {
+    const mock = transport([[200, current]]);
+    await assert.rejects(deploy(options, manifest, mock));
+    assert.equal(mock.calls.length, 1);
+  }
+});
+
+test('preserves uncertainty on service/proxy failures and never retries a write', async () => {
+  for (const [reply, count] of [[[[404, { error: 'route' }]], 1], [[[403, {}]], 1],
+    [[notFound, [409, { error: 'stale_generation' }]], 2]]) {
+    const io = transport(reply);
+    await assert.rejects(deploy(options, manifest, io));
+    assert.equal(io.calls.length, count);
+  }
+});
+
+test('a pending rollout or missing/old active pod is not verified', async () => {
+  const old = structuredClone(status);
+  old.services['demo-api'].pods[0].app_container.image_id = manifest.services['demo-web'].image;
+  const empty = structuredClone(status);
+  empty.services['demo-api'].pods = [];
+  for (const incomplete of [{ ...status, phase: 'progressing' }, { ...status, route: { serving: false } }, old, empty]) {
+    const io = transport([[200, applied], [200, incomplete]]);
+    await assert.rejects(deploy(options, manifest, io));
+    assert.equal(io.calls.length, 2);
+  }
+  const io = transport([[200, applied], [200, status], [200, { ...applied, generation: 4 }]]);
+  await assert.rejects(deploy(options, manifest, io));
+});

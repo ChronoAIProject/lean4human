@@ -1,0 +1,73 @@
+# 把应用部署到 chrono-cd
+
+[English](README.md) · **简体中文**
+
+派生仓的 GitHub Actions 构建并推送两个 Linux amd64 镜像。首次上线可在本机用自己的 NyxID 登录。配置生产环境后，默认分支由 GitHub Actions 自动更新。仓库里的 `app.config.json` 随 API 镜像发布。
+
+## 首次上线
+
+1. 在自己的仓库打开 **Actions → Publish Nyx app → Run workflow**，选择要发布的分支。填项目名 `project` 和应用名 `app`。个人应用留空 `org_id`。组织应用填写自己的 NyxID 组织 UUID，使用具有该组织管理员角色的账号。项目会随第一个应用创建。
+2. 打开成功运行的 **Summary**。复制第一段命令，在本机登录 NyxID，并用 GitHub CLI 下载这次运行的 `app.json` 和 `images.patch.json`。已登录的账号可直接下载。浏览器也可从该运行的 **Artifacts** 下载并解压到 Summary 列出的目录。工件保留 7 天。[NyxID CLI 安装](https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md) · [GitHub CLI](https://cli.github.com/)
+3. 如果 GHCR 的两个包是私有包，在本机运行 `nyxid connect github --scope read:packages`，连接有包读取权限的 GitHub 账号。公开包可直接部署。该连接取决于平台启用 GitHub 凭据转发。平台也支持在创建请求的本机私有副本里传入 `registry_credential`。
+4. 复制 Summary 的 **首次创建** 命令。它带上本次指定的项目、应用和组织，以 `PUT` 提交完整规格。请求头 `If-Match:0` 保护已有应用。出现 `409 stale_generation` 时核对应用名和归属，如果是要升级自己的现有应用，使用 **更新已部署应用的两个镜像** 命令。
+5. 在响应的 `url` 查看应用。以 Summary 中的 **查看本次部署的集群状态** 命令读取 `/status`，确认 `phase: ready`、两个服务有就绪副本、`route.serving: true`。访问同一域名的 `/api/app` 可核对本次发布的名称、布局和配色。
+
+项目名和应用名接受 1–40 位小写字母、数字和内部连字符。应用名须在个人或组织范围内唯一，平台另有保留名。`nyxid proxy request chrono-cd api/v1/account --output json` 可查看部署权限、配额及组织 ID。
+
+## 代理身份事件存储
+
+默认部署使用已有的 MongoDB 插件保存事件和快照。选择 `EVENT_STORE_PROVIDER=redis` 时，通过 API 服务密钥 `REDIS_URL` 连接开启 AOF 的持久化 Redis，快照仍由 MongoDB 保存。[刷盘确认和空闲清理配置](../../api/README.zh.md#断言状态恢复)
+
+## MongoDB
+
+首次创建的规格自动申请 `mongodb` 托管插件。chrono-cd 为该应用开通独立数据库和只能访问该库的用户，将连接 URI 和库名通过 `MONGODB_URI`、`MONGODB_DATABASE` 注入 API 容器。网页通过 HTTP 访问 API。GitHub 无需保存数据库连接凭据。
+
+对于尚未接入 MongoDB 的既有应用，把发布 Summary 给出的请求路径设为 `CD_APP_PATH`，包括组织查询参数。将路由为 `/api` 的服务名设为 `API_SERVICE`。在 Bash 中通过已登录的 NyxID 应用所有者账号，一次性添加绑定。
+
+```bash
+(
+  set -euo pipefail
+  generation=$(nyxid proxy request chrono-cd "$CD_APP_PATH" --output json | jq -er '.generation')
+  jq -n --arg api "$API_SERVICE" '{
+    addons: {mongodb: {}},
+    services: {($api): {addon_env: {mongodb: {uri: "MONGODB_URI", database: "MONGODB_DATABASE"}}}}
+  }' | nyxid proxy request chrono-cd "$CD_APP_PATH" --method PATCH \
+    --header "If-Match:$generation" --data - --output json |
+    jq -e '.addons.mongodb | {database, provisioned_at}'
+)
+```
+
+已配置连续部署的仓库须按更新后的规格刷新部署 Key 的范围，再发布 API。日常替换镜像会保留插件和数据。在应用视图查看 `addons.mongodb.database` 与 `provisioned_at` 可确认开通结果。平台提供凭据轮换操作，会同步重启使用该凭据的服务。删除应用会释放专属数据库用户，删除时显式指定 `purge=true` 还会清除该应用的数据。若首次申请因容量不足返回 `409 conflict`，请与平台维护方核对插件容量。[配置部署 Key](credentials.zh.md)
+
+本地开发执行 `mise run app-dev`，mise 安装 MongoDB 7.0.34，在 `127.0.0.1:27018` 监听，并与 API 和网页一起运行。Ctrl+C 结束进程后数据保存在 Git 忽略的 `.local/mongodb/`。如果已有开发数据库，在运行同一命令前设置 `MONGODB_URI` 和 `MONGODB_DATABASE`。
+
+## 启用自动部署
+
+先完成上面的首次上线。在派生仓库配置以下项目，即可让开发者通过合并 PR 发布应用。
+
+| GitHub 设置 | 填写内容 |
+| --- | --- |
+| Settings → Rules → Rulesets | 目标选默认分支，要求通过 PR 合入，必需状态检查选 GitHub Actions 的 `check`。先运行一次 PR 即可从列表选择这个检查。 |
+| Settings → Environments → production | Deployment branches and tags 只允许自己的默认分支。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
+| Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。组织应用再添加 `CD_ORG`，值为自己的组织 UUID。变量必须和首次部署的目标一致。 |
+
+每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
+
+这个仓库将默认分支 `dev` 部署到 ChronoAI 组织下的 `apps / chrono-app-starter`。模板生成的新仓库需要独立设置自己的变量、凭据和分支规则。[在线示例](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/) · [工作流](../../.github/workflows/publish.yml)
+
+## 更新与恢复
+
+下次发布，在 **Publish Nyx app** 选择相同的项目、应用和组织。下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 只提交两个服务的 `image`，保留线上增加的环境变量、服务、资源和密钥声明。需要恢复某次发布时，可向相同目标提交那次成功运行的 `images.patch.json`。旧摘要须仍可从 GHCR 拉取。
+
+自动验收会在写入后等待 60 秒并只读取一次状态。chrono-cd 仍显示 `progressing` 时，保留同一份运行工件，等平台完成后再次运行相同的部署命令。命令不会在未知结果时重复写入。
+
+请求超时或返回 apply 错误时，先按本次运行 Summary 给出的路径查询应用及 `/status`。应用视图中的 `spec.services` 给出期望镜像，状态里的 `pods[].app_container.image_id` 给出运行中的镜像。用运行的两个摘要核对后再决定是否更新。
+
+## 服务
+
+| 服务 | 公网路径 | 容器端口 | 探针 |
+| --- | --- | --- | --- |
+| web | `/` | 8080 | `/healthz` |
+| api | `/api` | 8080 | `/api/healthz` |
+
+网页使用同源 `/api`，chrono-cd 按最长前缀路由。两个容器使用数字非 root 用户。构建标签记录 Git 提交，部署请求引用本次推送返回的 `@sha256:…`。服务名通常是 `<app>-web` 和 `<app>-api`。长应用名及平台保留的服务名前缀使用从应用名派生的短名，具体以工件内的键为准。

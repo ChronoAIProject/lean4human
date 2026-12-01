@@ -1,0 +1,27 @@
+name: WEB checks
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  check-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --prefix web
+      - run: npm test --prefix web
+      - name: Build and start the production image
+        id: container
+        run: |
+          docker build -f web/Dockerfile -t nyx-app-web .
+          docker run -d --name web -p 127.0.0.1:8080:8080 -e PORT=8080 nyx-app-web
+          curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/healthz
+          curl --fail --silent http://127.0.0.1:8080/ | grep -Fq 'id="root"'
+      - if: failure() && steps.container.outcome == 'failure'
+        run: docker logs web

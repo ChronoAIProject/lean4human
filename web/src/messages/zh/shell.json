@@ -1,0 +1,22 @@
+{
+  "overview": "概览",
+  "discussions": "讨论区",
+  "developers": "开发者中心",
+  "studio": "界面工作室",
+  "account": "账号",
+  "home": "开发者门户首页",
+  "portal": "开发者门户",
+  "nav": "主导航",
+  "language": "语言",
+  "docs": "平台文档",
+  "template": "Chrono 应用模板",
+  "source": "模板源码",
+  "unavailable": "无法加载应用配置",
+  "invalid": "应用配置格式无效。",
+  "network": "无法连接到配置接口。",
+  "http": "配置接口返回 HTTP {status}。",
+  "retry": "重新连接",
+  "loading": "正在加载应用…",
+  "connected": "API 已连接",
+  "assistantRetry": "重新加载以启动 Nyx 助手"
+}

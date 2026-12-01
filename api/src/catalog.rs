@@ -1,0 +1,110 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use utoipa::{OpenApi, ToSchema};
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum Layout {
+    Workspace,
+    Gallery,
+    Focus,
+    Corporate,
+}
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum Theme {
+    Nyx,
+    Cma,
+    Chronoai,
+}
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+pub struct AppConfig {
+    #[schema(min_length = 1, max_length = 80)]
+    name: String,
+    #[schema(inline)]
+    layout: Layout,
+    #[schema(inline)]
+    theme: Theme,
+    #[serde(default)]
+    assistant: bool,
+}
+impl AppConfig {
+    pub fn parse(value: Value, env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
+        let mut config: Self = serde_json::from_value(value)?;
+        if config.name.trim().is_empty()
+            || config.name.trim().chars().count() > 80
+            || config.name.chars().any(char::is_control)
+        {
+            return Err("invalid app.config.json name".into());
+        }
+        config.name = config.name.trim().into();
+        config.assistant = env
+            .get("NYX_ASSISTANT_ENABLED")
+            .map_or(Ok(true), |v| v.parse())?;
+        Ok(config)
+    }
+}
+#[derive(Serialize, ToSchema)]
+struct Health {
+    status: &'static str,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    subject: String,
+    service_id: String,
+}
+#[utoipa::path(get,path="/api/healthz",responses((status=200,description="Service is ready",body=Health)))]
+async fn health() -> Json<Health> {
+    Json(Health { status: "ok" })
+}
+/// Read the app name and default appearance
+#[utoipa::path(get,path="/api/app",operation_id="getAppConfig",responses((status=200,description="Published application defaults",body=AppConfig)))]
+async fn app_config(State(a): State<App>) -> Json<AppConfig> {
+    Json(a.config.clone())
+}
+/// Read the caller's verified NyxID identity
+#[utoipa::path(get,path="/api/v1/me",operation_id="getMyIdentity",security(("NyxIDProxy"=[])),responses((status=200,description="Verified caller",body=Identity),(status=401,description="Invalid assertion"),(status=503,description="Identity service unavailable")))]
+async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
+    let c = a.identity.verify(&a.http, &h).await?;
+    Ok(Json(Identity {
+        subject: c["sub"].as_str().unwrap().into(),
+        service_id: c["nyx_service_id"].as_str().unwrap().into(),
+    }))
+}
+#[derive(OpenApi)]
+#[openapi(paths(health,app_config,me),components(schemas(Health,AppConfig,Identity)),servers((url="/")))]
+struct Catalog;
+pub fn document(config: &AppConfig) -> Value {
+    let mut spec = serde_json::to_value(Catalog::openapi()).unwrap();
+    spec["info"] = json!({"title":config.name,"version":"1.0.0"});
+    let mut discussions: Value =
+        serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
+    for path in ["/paths", "/components/schemas"] {
+        spec.pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .append(
+                discussions
+                    .pointer_mut(path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap(),
+            );
+    }
+    for k in ["securitySchemes", "responses"] {
+        spec["components"][k] = discussions["components"][k].take();
+    }
+    spec
+}
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/healthz", get(health))
+        .route("/api/app", get(app_config))
+        .route("/api/v1/me", get(me))
+        .route(
+            "/api/openapi.json",
+            get(|State(a): State<App>| async move { Json(a.spec.clone()) }),
+        )
+}

@@ -1,0 +1,56 @@
+name: API checks
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  check-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:8.6.2-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12 --health-timeout 3s
+      mongodb:
+        image: mongo:7.0.34
+        ports:
+          - 27017/tcp
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s --health-retries 12 --health-timeout 3s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: api
+      - name: Enable Redis append-only persistence
+        run: docker exec "${{ job.services.redis.id }}" redis-cli CONFIG SET appendonly yes appendfsync always
+      - name: Check and test the Rust API
+        working-directory: api
+        env:
+          TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/
+          TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports['27017'] }}
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo test --locked -- --ignored
+      - name: Build and start the production image
+        id: container
+        run: |
+          docker build -f api/Dockerfile -t nyx-app-api .
+          docker run -d --name api --network "${{ job.services.mongodb.network }}" \
+            -p 127.0.0.1:8080:8080 -e PORT=8080 \
+            -e MONGODB_URI=mongodb://mongodb:27017/chrono_test -e MONGODB_DATABASE=chrono_test nyx-app-api
+          curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/api/healthz
+          curl --fail --silent http://127.0.0.1:8080/api/app | jq -e --slurpfile expected app.config.json '.assistant == true and ({layout, theme} == ($expected[0] | {layout, theme}))'
+          curl --fail --silent --show-error 'http://127.0.0.1:8080/api/v1/threads?space=public' | jq -e '.threads == [] and .nextCursor == null'
+      - if: failure() && steps.container.outcome == 'failure'
+        run: docker logs api

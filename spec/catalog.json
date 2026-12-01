@@ -1,0 +1,116 @@
+{
+  "schema": 2,
+  "repository": "ChronoAIProject/chrono-app-template",
+  "requirements": [
+    {
+      "id": "template/install-new-template-host",
+      "title": "Set up a new template host",
+      "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",
+      "acceptance": [
+        "Run the registered harness-setup in a fresh checkout without Python and execute the selected released tools from outside the worktree."
+      ],
+      "requires": [
+        "main/component-ownership",
+        "distribution/verified-tool-install"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-template/issues/65"
+      ]
+    },
+    {
+      "id": "app/full-stack",
+      "title": "Start a full-stack Nyx app",
+      "behavior": "Developers create a GitHub repository from the template and start independent web and Rust API services through one development entry point. The API uses Axum, Kameo, Tokio and the MongoDB Rust driver and publishes its OpenAPI catalog.",
+      "acceptance": [
+        "Both health endpoints respond and /api/app serves the chosen name and appearance to the same-origin website.",
+        "The protected read-only operation verifies a NyxID assertion for this service. Replicas sharing a stream accept an assertion once across restarts. The actor uses the chrono-kameo-es library. The site compares direct MongoDB CRUD, volatile actors, write-behind, durable-first streams, indexed MongoDB and Elasticsearch projections, crash recovery and scaling limits. The site documents independent write-behind queue selection (bounded memory by default, Redis Streams or Kafka), broker acknowledgement and stream ownership. MongoDB is the default for events and snapshots. Redis Streams is an alternative EventStore. Recovery replays events after the MongoDB snapshot and optional idle cleanup removes only covered log entries. The public site also works without identity configuration.",
+        "The local development task starts a persistent MongoDB on loopback or uses the supplied MONGODB_URI. Restarting the API preserves discussions."
+      ]
+    },
+    {
+      "id": "app/appearance",
+      "title": "Preview and export layouts and brand palettes",
+      "behavior": "Combine Workspace, Gallery, Focus or ChronoAI editorial with NyxID, Metaverse CMA or ChronoAI colors.",
+      "acceptance": [
+        "All twelve combinations can be selected, previewed and exported, including on narrow screens. Refreshing restores the draft.",
+        "Replace app.config.json with the exported file and restart the API. A new visitor sees the selected appearance."
+      ]
+    },
+    {
+      "id": "app/chrono-cd",
+      "title": "Deploy with the derived repository’s images and identity",
+      "behavior": "Maintainers publish their web and API images, then use chrono-cd to create and update a personal or organization-owned app.",
+      "acceptance": [
+        "Publish two linux/amd64 GHCR images running as numeric non-root users. The spec uses actual build digests and service names derived from the app name.",
+        "Use platform concurrency and partial-update semantics for an existing app. Route / and /api on the same site to the respective healthy services.",
+        "Every PR gets a required check aggregating affected suites. Deploy enabled repositories from the default branch, using a target-scoped credential in their production environment.",
+        "Deploy the verified artifacts, preserve live configuration, check generation, routes, ready replicas and running image digests, and publish the verified URL in GitHub Deployments and the workflow summary.",
+        "New apps provision the managed MongoDB add-on and bind its URI and database to the API service. An existing app can enable the add-on and binding while preserving its other services and environment."
+      ]
+    },
+    {
+      "id": "app/nyxid-account",
+      "title": "Sign in with a browser and register a service",
+      "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
+      "acceptance": [
+        "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out. An unconfigured fork links to setup.",
+        "NyxID can discover OpenAPI operations and call the current-caller endpoint with verified proxy identity."
+      ]
+    },
+    {
+      "id": "app/discussions",
+      "title": "Discuss in public, personal and organization spaces",
+      "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",
+      "acceptance": [
+        "Anyone can read public threads and comments. Any signed-in browser user can reply, including people outside the publishing organization. Only the owner can access a private personal thread.",
+        "Current organization viewers can read internal threads. Members can also create internal threads and comment. Admins can manage and publish organization threads. A revoked role loses its access, and an unavailable role lookup grants no organization privileges.",
+        "Thread lists, details and comments enforce the stored owner and audience. The API requires a same-origin signed-in browser for writes. A verified proxy identity can read the resources available to that subject.",
+        "Unpublished replies remain confidential during concurrent publication and posting. Publishing an existing restricted thread requires deleting its comments first. The API rejects a reply or edit submitted with the previous audience.",
+        "A standalone MongoDB persists threads across API restarts. One thread and its bounded comments share a document so a single write can check the audience and update the content together. CI exercises role changes, visibility races and pagination against MongoDB, and reads the public feed through the built API image."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/16"
+      ]
+    },
+    {
+      "id": "app/nyx-assistant",
+      "title": "Use Nyx Assistant for text, voice and portal actions",
+      "behavior": "Visitors authorize an Assistant key for text chat and temporary voice, and can act on the portal through the same registered page tools in either mode.",
+      "acceptance": [
+        "Enable the widget when the API variable is absent. An explicit false skips loading the widget code. Keep the deployment flag out of appearance exports.",
+        "The launcher and open chat panel follow the active site palette. Previewing another palette updates the same widget in place.",
+        "On a supported browser the SDK restores the verified encrypted grant. Reloading the same tab and portal account restores the open panel, composer draft and recent text conversation for the same child credential. Switching accounts or credentials isolates those records. Refreshing ends an active voice call.",
+        "Visitors can turn voice calls off or on in the widget. Dialling requests the default microphone without application device configuration. When no input is available the composer stays usable and visitors can retry after connecting a microphone.",
+        "With microphone permission a visitor can start a temporary voice call through the authorized llm-openai connection. Text and temporary voice can navigate, switch any registered locale, find resources and preview, reset or export a studio layout.",
+        "Public discussion reads work anonymously. Private reads and writes require a verified personal Assistant key that matches the active browser user and NyxID authority. The API checks the browser subject, organization role and thread audience when executing a request.",
+        "A visitor can manage account sign-in, browse spaces, read threads and comments with pagination, and create, edit or delete permitted discussions through the registered tools. Deleting a thread or reply shows the target and audience and requires the visitor’s confirmation."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/23",
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/24",
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/26"
+      ]
+    },
+    {
+      "id": "app/developer-portal",
+      "title": "Build and deploy an app from the Developer Center",
+      "behavior": "The home and main navigation lead to a bilingual Developer Center for getting started, API and identity integration, architecture and data, and deployment.",
+      "acceptance": [
+        "Each topic has a shareable address. Refresh, browser history and language switching retain the selected topic on desktop and narrow screens. Existing identity guide addresses and assistant tools open the identity topic.",
+        "A template author can create a repository, run the app locally, read its same-origin configuration, preview and export a layout, and follow the appropriate first deployment or update guide to a ready release.",
+        "Developers can choose browser sign-in, assistant authorization or proxy service registration and verify the result. The architecture topic explains the request path, storage choices, recovery and scaling using the same guides as repository readers.",
+        "Explain the principals, scope and lifetime of browser login, assistant child credentials, proxy assertions and deployment credentials. For each of the four browser/assistant states, show a permitted action and the next step before the developer reference. Provide direct links to Account and Discussions."
+      ]
+    },
+    {
+      "id": "app/localization",
+      "title": "Localize the website and repository guides",
+      "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
+      "acceptance": [
+        "Navigation, studio, identity, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "Provide linked English and Chinese repository guides. Adding a language requires a registry entry and translated resources without application logic changes."
+      ]
+    }
+  ],
+  "deliveries": []
+}

@@ -1,0 +1,583 @@
+{
+  "paths": {
+    "/api/v1/discussions/context": {
+      "get": {
+        "operationId": "getDiscussionContext",
+        "summary": "Identify the current discussion actor and organizations",
+        "description": "Guests receive a null actor. When organization membership cannot be fetched, the response can still identify the actor and mark organizationsUnavailable.",
+        "security": [{}, {"NyxIDProxy": []}, {"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "Identify the current discussion actor and organizations",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiscussionContext"}}}
+          },
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"}
+        }
+      }
+    },
+    "/api/v1/threads": {
+      "get": {
+        "operationId": "listDiscussionThreads",
+        "summary": "List threads in a discussion space",
+        "description": "Public threads are readable by guests. Personal and organization feeds use the caller identity. Organization membership checks use a linked browser grant or subject-bound forwarded token where applicable.",
+        "security": [{}, {"NyxIDProxy": []}, {"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "List threads in a discussion space",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ThreadPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"}
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Discussion space to list.",
+            "schema": {"type": "string", "enum": ["public", "personal", "organization"], "default": "public"}
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "required": false,
+            "description": "Required for organization feeds.",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Opaque nextCursor from the previous page. Results are newest first, up to 20 per page.",
+            "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createDiscussionThread",
+        "summary": "Create a personal or organization thread",
+        "description": "The browser owns a personal thread. Organization members and admins may create internal threads. Publishing an organization thread requires an admin. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "201": {
+            "description": "Create a personal or organization thread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"thread": {"$ref": "#/components/schemas/DiscussionThread"}},
+                  "required": ["thread"]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "413": {"$ref": "#/components/responses/DiscussionError413"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "415": {"$ref": "#/components/responses/DiscussionError415"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateDiscussionThread"}}}
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}": {
+      "parameters": [
+        {
+          "name": "threadId",
+          "in": "path",
+          "required": true,
+          "description": "Thread identifier.",
+          "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+        }
+      ],
+      "get": {
+        "operationId": "getDiscussionThread",
+        "summary": "Read a thread and the caller’s available actions",
+        "description": "Public threads are readable by guests. The permissions fields describe actions available to this caller.",
+        "security": [{}, {"NyxIDProxy": []}, {"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "Read a thread and the caller’s available actions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"thread": {"$ref": "#/components/schemas/DiscussionThread"}},
+                  "required": ["thread"]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"}
+        }
+      },
+      "patch": {
+        "operationId": "updateDiscussionThread",
+        "summary": "Edit a thread or change its visibility",
+        "description": "Ownership is immutable. A restricted thread with existing comments cannot be published. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "Edit a thread or change its visibility",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"thread": {"$ref": "#/components/schemas/DiscussionThread"}},
+                  "required": ["thread"]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "409": {"$ref": "#/components/responses/DiscussionError409"},
+          "413": {"$ref": "#/components/responses/DiscussionError413"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "415": {"$ref": "#/components/responses/DiscussionError415"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateDiscussionThread"}}}
+        }
+      },
+      "delete": {
+        "operationId": "deleteDiscussionThread",
+        "summary": "Delete a thread and its comments",
+        "description": "Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "204": {"description": "Delete a thread and its comments"},
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "409": {"$ref": "#/components/responses/DiscussionError409"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ]
+      }
+    },
+    "/api/v1/threads/{threadId}/comments": {
+      "parameters": [
+        {
+          "name": "threadId",
+          "in": "path",
+          "required": true,
+          "description": "Thread identifier.",
+          "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+        }
+      ],
+      "get": {
+        "operationId": "listDiscussionComments",
+        "summary": "List comments on a readable thread",
+        "description": "Comments share the thread audience. Continue with nextCursor until it is null.",
+        "security": [{}, {"NyxIDProxy": []}, {"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "List comments on a readable thread",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CommentPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"}
+        },
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Opaque nextCursor from the previous page. Results are newest first, up to 20 per page.",
+            "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createDiscussionComment",
+        "summary": "Add a comment to a thread",
+        "description": "Any signed-in browser user may reply to a public thread, including viewers and users outside its owning organization. The observed audience must still match. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "201": {
+            "description": "Add a comment to a thread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"comment": {"$ref": "#/components/schemas/DiscussionComment"}},
+                  "required": ["comment"]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "409": {"$ref": "#/components/responses/DiscussionError409"},
+          "413": {"$ref": "#/components/responses/DiscussionError413"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "415": {"$ref": "#/components/responses/DiscussionError415"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WriteDiscussionComment"}}}
+        }
+      }
+    },
+    "/api/v1/threads/{threadId}/comments/{commentId}": {
+      "parameters": [
+        {
+          "name": "threadId",
+          "in": "path",
+          "required": true,
+          "description": "Thread identifier.",
+          "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "description": "Comment identifier in the specified thread.",
+          "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}
+        }
+      ],
+      "patch": {
+        "operationId": "updateDiscussionComment",
+        "summary": "Edit a comment",
+        "description": "The author can edit their comment while they retain permission to comment. Supply the observed thread visibility. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "200": {
+            "description": "Edit a comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"comment": {"$ref": "#/components/schemas/DiscussionComment"}},
+                  "required": ["comment"]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "409": {"$ref": "#/components/responses/DiscussionError409"},
+          "413": {"$ref": "#/components/responses/DiscussionError413"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "415": {"$ref": "#/components/responses/DiscussionError415"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WriteDiscussionComment"}}}
+        }
+      },
+      "delete": {
+        "operationId": "deleteDiscussionComment",
+        "summary": "Delete a comment",
+        "description": "Authorized authors, thread owners or organization admins can remove a comment according to its returned delete permission. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "204": {"description": "Delete a comment"},
+          "400": {"$ref": "#/components/responses/DiscussionError400"},
+          "401": {"$ref": "#/components/responses/DiscussionError401"},
+          "403": {"$ref": "#/components/responses/DiscussionError403"},
+          "404": {"$ref": "#/components/responses/DiscussionError404"},
+          "503": {"$ref": "#/components/responses/DiscussionError503"},
+          "409": {"$ref": "#/components/responses/DiscussionError409"}
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Browser-supplied origin of this app.",
+            "schema": {"type": "string"}
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": { "error": { "type": "string" } }
+      },
+      "DiscussionVisibility": {"type": "string", "enum": ["public", "private", "internal"]},
+      "DiscussionAuthor": {
+        "type": "object",
+        "properties": {"subject": {"type": "string"}, "name": {"type": ["string", "null"]}},
+        "required": ["subject", "name"]
+      },
+      "DiscussionContext": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": ["object", "null"],
+            "properties": {
+              "subject": {"type": "string"},
+              "name": {"type": ["string", "null"]},
+              "kind": {"type": "string", "enum": ["browser", "proxy"]}
+            },
+            "required": ["subject", "name", "kind"]
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "role": {"type": "string", "enum": ["admin", "member", "viewer"]}
+              },
+              "required": ["id", "name", "role"]
+            }
+          },
+          "organizationsUnavailable": {"type": "boolean"},
+          "organizationsError": {
+            "type": ["string", "null"],
+            "description": "When organization lookup fails, organization_sign_in_required asks the person to reconnect; organization_unavailable indicates a provider or storage failure."
+          }
+        },
+        "required": ["actor", "organizations", "organizationsUnavailable", "organizationsError"]
+      },
+      "DiscussionThread": {
+        "allOf": [
+          {"$ref": "#/components/schemas/DiscussionThreadSummary"},
+          {
+            "type": "object",
+            "properties": {
+              "body": {"type": "string", "minLength": 1, "maxLength": 16000},
+              "permissions": {
+                "type": "object",
+                "properties": {
+                  "edit": {"type": "boolean"},
+                  "delete": {"type": "boolean"},
+                  "changeVisibility": {"type": "boolean"},
+                  "comment": {"type": "boolean"}
+                },
+                "required": ["edit", "delete", "changeVisibility", "comment"]
+              }
+            },
+            "required": ["body", "permissions"]
+          }
+        ]
+      },
+      "DiscussionComment": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "author": {"$ref": "#/components/schemas/DiscussionAuthor"},
+          "body": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "permissions": {
+            "type": "object",
+            "properties": {"edit": {"type": "boolean"}, "delete": {"type": "boolean"}},
+            "required": ["edit", "delete"]
+          }
+        },
+        "required": ["id", "author", "body", "createdAt", "updatedAt", "permissions"]
+      },
+      "CreateDiscussionThread": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ownerType": {"type": "string", "enum": ["personal"]},
+              "visibility": {"type": "string", "enum": ["private", "public"], "default": "private"},
+              "title": {"type": "string", "minLength": 1, "maxLength": 160},
+              "body": {"type": "string", "minLength": 1, "maxLength": 16000}
+            },
+            "additionalProperties": false,
+            "required": ["ownerType", "title", "body"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ownerType": {"type": "string", "enum": ["organization"]},
+              "orgId": {"type": "string"},
+              "visibility": {"type": "string", "enum": ["internal", "public"], "default": "internal"},
+              "title": {"type": "string", "minLength": 1, "maxLength": 160},
+              "body": {"type": "string", "minLength": 1, "maxLength": 16000}
+            },
+            "additionalProperties": false,
+            "required": ["ownerType", "orgId", "title", "body"]
+          }
+        ]
+      },
+      "UpdateDiscussionThread": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 160},
+          "body": {"type": "string", "minLength": 1, "maxLength": 16000},
+          "visibility": {"$ref": "#/components/schemas/DiscussionVisibility"},
+          "expectedVisibility": {
+            "allOf": [{"$ref": "#/components/schemas/DiscussionVisibility"}],
+            "description": "Visibility read from the thread before composing. If the audience has changed, reload the thread and review its current visibility."
+          }
+        },
+        "minProperties": 2,
+        "additionalProperties": false,
+        "required": ["expectedVisibility"]
+      },
+      "WriteDiscussionComment": {
+        "type": "object",
+        "properties": {
+          "body": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "expectedVisibility": {
+            "allOf": [{"$ref": "#/components/schemas/DiscussionVisibility"}],
+            "description": "Visibility read from the thread before composing. If the audience has changed, reload the thread and review its current visibility."
+          }
+        },
+        "additionalProperties": false,
+        "required": ["body", "expectedVisibility"]
+      },
+      "ThreadPage": {
+        "type": "object",
+        "properties": {
+          "threads": {"type": "array", "items": {"$ref": "#/components/schemas/DiscussionThreadSummary"}},
+          "nextCursor": {"type": ["string", "null"]}
+        },
+        "required": ["threads", "nextCursor"]
+      },
+      "CommentPage": {
+        "type": "object",
+        "properties": {
+          "comments": {"type": "array", "items": {"$ref": "#/components/schemas/DiscussionComment"}},
+          "nextCursor": {"type": ["string", "null"]}
+        },
+        "required": ["comments", "nextCursor"]
+      },
+      "DiscussionThreadSummary": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string", "minLength": 1, "maxLength": 160},
+          "ownerType": {"type": "string", "enum": ["personal", "organization"]},
+          "ownerId": {"type": "string"},
+          "author": {"$ref": "#/components/schemas/DiscussionAuthor"},
+          "visibility": {"$ref": "#/components/schemas/DiscussionVisibility"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "commentCount": {"type": "integer", "minimum": 0, "maximum": 1000}
+        },
+        "required": ["id", "title", "ownerType", "ownerId", "author", "visibility", "createdAt", "updatedAt", "commentCount"],
+        "description": "Feed rows omit the message body and caller permissions; open the thread to read them."
+      }
+    },
+    "responses": {
+      "DiscussionError400": {
+        "description": "Invalid discussion space, unsupported fields, visibility, or JSON content.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError401": {
+        "description": "Sign-in, a valid assertion, or renewed organization authorization is required.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError403": {
+        "description": "The identity, origin or organization role cannot perform this operation.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError404": {
+        "description": "The resource does not exist or its visibility conceals it from this caller.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError409": {
+        "description": "visibility_conflict means the observed audience changed or a restricted thread with existing comments cannot become public. thread_full means it has reached 1,000 comments.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError413": {
+        "description": "The request body exceeds 128 KiB.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError503": {
+        "description": "Discussion storage, identity verification, or organization membership lookup is unavailable.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "DiscussionError415": {
+        "description": "Send a JSON object with Content-Type application/json.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "securitySchemes": {
+      "BrowserSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-chrono-session",
+        "description": "Issued by this deployment after NyxID browser sign-in. Local HTTP development uses chrono-session. Same-origin writes require a matching Origin."
+      },
+      "NyxIDProxy": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-NyxID-Identity-Token",
+        "description": "NyxID injects this header for the registered service."
+      }
+    }
+  }
+}

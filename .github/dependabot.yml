@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - directory: /
+    groups:
+      github-actions:
+        patterns:
+        - '*'
+    package-ecosystem: github-actions
+    schedule:
+      interval: daily
+  - directory: /web
+    cooldown:
+      default-days: 3
+      exclude:
+        - "@chronoai/nyx-assistant-sdk"
+    package-ecosystem: npm
+    schedule:
+      interval: daily
+  - directory: /api
+    package-ecosystem: cargo
+    schedule:
+      interval: daily
