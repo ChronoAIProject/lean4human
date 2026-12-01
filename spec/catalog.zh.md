@@ -107,3 +107,11 @@
 
 - 导航、界面工作室、身份与账户页以及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
 - 仓库指南提供英文、简体中文及语言切换入口。增加语言只需登记代码及翻译资源，无需增加业务分支。
+
+## 在公开题库查找 Lean 命题与已验证的证明
+
+`lean4human/public-proof-catalog`
+
+- 匿名访客从中英文首页进入题库，用题号或标题搜索，选一个或多个学科，按证明状态和分页浏览。默认展示待证明题，只有已就绪的题可被访问。
+- 访客可分享带语言和题号的永久链接。详情显示题目原文、假设、完整 Lean 陈述、自由文本来源以及可选引文和原文定位，并链接仓库及固定提交中的目标文件和证明文件。
+- 已证明状态来自与仓库 ID 和固定目标摘要匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

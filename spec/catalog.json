@@ -112,6 +112,21 @@
       ]
     },
     {
+      "id": "lean4human/public-proof-catalog",
+      "title": "Find a published Lean problem and its verified proof evidence",
+      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by decimal problem number.",
+      "acceptance": [
+        "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
+        "Through a stable locale link, read the statement, assumptions, full Lean statement, free-text source and optional citations and locators. Navigate to the repository and the source and proof paths pinned to the baseline.",
+        "Report a proof only for a positive record that matches the repository ID and pinned target digest. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/7",
+        "https://github.com/the-omega-institute/lean4human/issues/14",
+        "https://github.com/the-omega-institute/lean4human/issues/15"
+      ]
+    },
+    {
       "id": "lean4human/proof-history",
       "title": "Read verified proofs and their contributors",
       "behavior": "The portal keeps verified proof commits for a published target and links each commit to the original CI run attempt and PR.",

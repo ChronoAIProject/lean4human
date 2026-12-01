@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { docPath, languageLocation, localized, pageHash, resolveRoute } from './locale.ts'
+import { browseProblems, problemHash, problemLabel, problemRoute } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -76,4 +77,33 @@ test('a third registered language uses the same navigation, catalog and document
   assert.equal(localized({ en: 'guide' }, 'pt-BR'), 'guide')
   assert.equal(docPath('api/README.md', 'pt-BR'), 'api/README.pt-BR.md')
   assert.equal(docPath('api/README.md', 'en'), 'api/README.md')
+})
+
+test('the catalog is the default and a decimal problem link survives a locale switch', () => {
+  const root = new URL('https://app.test/')
+  assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'problems' })
+  const number = '9007199254740993'
+  const detail = new URL('/en/' + problemHash(number), root)
+  const translated = new URL(languageLocation(detail, 'zh'), detail)
+  assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems' })
+  assert.equal(problemRoute(translated.hash).number, number)
+  assert.equal(problemLabel(number), 'L4H-' + number)
+  assert.equal(problemLabel('1'), 'L4H-000001')
+  assert.equal(problemRoute('#problems/9223372036854775808').number, undefined)
+})
+
+test('catalog search sends each subject once and leaves cursors as decimal strings', async () => {
+  const hash = '#problems?status=all&q=%239007199254740993&subject=Physics&subject=Statistics&subject=Physics&before=9007199254740993'
+  const link = new URL('https://app.test/en/' + hash)
+  const localized = new URL(languageLocation(link, 'zh'), link)
+  assert.equal(resolveRoute(localized, 'en').page, 'problems')
+  assert.equal(localized.hash, hash)
+  const controller = new AbortController()
+  const request: typeof fetch = async (url, options) => {
+    assert.equal(url, '/api/v1/problems?status=all&q=%239007199254740993&subject=Physics&subject=Statistics&before=9007199254740993')
+    assert.equal(options?.signal, controller.signal)
+    return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+  }
+  assert.deepEqual(await browseProblems(problemRoute(localized.hash).filters, controller.signal, request),
+    { problems: [], nextBefore: null, previousAfter: null })
 })
