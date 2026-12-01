@@ -370,4 +370,4 @@ impl Attempt<'_> {
 
 #[cfg(test)]
 #[path = "../tests/provisioning.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -145,10 +145,11 @@
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。
 - 所有学科共用同一序列。数据库用 BSON int64 存储题号，显示时在 `L4H-` 后补足至少六位。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。序列允许跳号。
-- 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按内部 ID 恢复已编号的原发布记录和当前建仓进度。请求无需提交编辑版本。
+- 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
 - 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
 - 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
-- 建仓流程消费 `proofProblems` 中的 `stage: queued` 记录，使用 BSON ObjectId `_id` 与 `publishedRevision` 定位发布，读取 `frozen` 作为初始化输入，并从数字 `number` 生成 `problem-{number:06}`。建仓流程写入仓库和目标身份，读回确认后才设置 `stage: ready`。 [发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用数字 `number` 生成 `problem-{number:06}`，并保留 `frozen` 供初始化使用。
+- 后台显示建仓步骤、已验证的仓库链接和失败信息。仓库验证后处于 `awaiting_target`，完成模板目标初始化并读回确认后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 
 ## 在公开题库查找 Lean 命题与已验证的证明
 

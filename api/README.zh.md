@@ -112,6 +112,8 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 
 API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。为 API 服务同时配置三项即可启用。安装必须属于 `lean4human`，覆盖包括新仓在内的全部仓库，并具备 Repository creation 写入、Contents 读取和 Metadata 读取权限。每个安装令牌只按这三项权限签发。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
 
-#5 的管理员发布和重试处理程序应先保存已冻结的编号命题，再调用 `app.problem_provisioner.resume(problem_id)`。服务从 MongoDB 恢复并保存 `provisioning.step` 及当次 `provisioning.error`。建仓响应不明时，服务核对仓库身份，并要求 GitHub 简介与保存的创建标识一致。GitHub 返回模板 ID 时也必须与模板固定值一致。GitHub 仍返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。若服务在记录意图后、发送请求前退出，处置前需先核实远端结果。
+将 `L4H_PUBLISHER_ORG_ID` 设置为可发布命题的 NyxID 组织 ID。GitHub App ID 和安装 ID 对应 App 及其在 GitHub 组织 `lean4human` 的安装。账户绑定使用 `GITHUB_APP_CLIENT_ID` 和 `GITHUB_APP_CLIENT_SECRET` 完成用户授权。[绑定 GitHub 账户](oauth.zh.md#绑定-github-账户)
 
-仓库的无父初始提交与已保存的模板树一致后，服务记录仓库，同时按证明接收接口的要求将 `repository.installationId` 保存为十进制字符串。后台可以显示 `awaiting_target`。接通发布流程、初始化及读回目标验证仍依赖 #5 和模板仓的工作区与固定目标接口。公共目录只展示 `ready` 的题目。[管理员发布](https://github.com/the-omega-institute/lean4human/issues/5) · [模板工作区](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [固定目标](https://github.com/the-omega-institute/lean4human-prover-template/issues/3)
+`POST /api/v1/admin/problems/{id}/publish` 冻结已保存的草稿版本，分配永久题号并启动建仓。重复发送同一草稿 ID 和版本会返回已编号记录。`POST /api/v1/admin/problems/{id}/recover` 使用原 BSON ObjectId 和题号从已保存的步骤继续。两者均核对浏览器会话、来源和当前发布组织管理员角色。建仓响应不明时，服务核对仓库身份和简介中的创建标识。GitHub 返回模板 ID 时，该值也须与已固定的模板 ID 一致。GitHub 返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。恢复时会再次核对同一仓库。若服务可能在记录意图后、发送请求前退出，处置前需先核实远端结果。
+
+无父初始提交与已固定的模板树一致后，服务记录仓库链接和初始提交，并将 `repository.installationId` 保存为十进制字符串供证明接收使用。后台显示 `awaiting_target`。上游初始化入口生成经验证的目标并由门户读回后，题目才能进入 `stage: ready` 并出现在公开题库。[模板工作区](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [固定目标](https://github.com/the-omega-institute/lean4human-prover-template/issues/3)

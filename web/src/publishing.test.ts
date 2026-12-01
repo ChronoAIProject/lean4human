@@ -12,7 +12,7 @@ const content: ProblemContent = {
   subjects: ['Physics', 'Mathematics'],
   references: [{ citation: 'arXiv:2401.12345v2', locator: 'Theorem 2' }],
 }
-const draft: Problem = { id: 'abc123', revision: 4, publishedRevision: null, number: null, stage: 'draft', title: content.title, content, provisioning: null }
+const draft: Problem = { id: 'abc123', revision: 4, publishedRevision: null, number: null, stage: 'draft', title: content.title, content, provisioning: null, repository: null }
 
 test('publishing uses the saved revision only and binds the browser subject', async () => {
   const signal = new AbortController().signal
@@ -40,6 +40,23 @@ test('recovering a numbered publication sends its internal ID without an editor 
     return Response.json(failed)
   })
   assert.deepEqual(await api.recover(signal, draft.id), failed)
+})
+
+test('recover keeps the saved publication on a partial response', async () => {
+  const saved = { ...draft, stage: 'queued', number: 'L4H-000001', publishedRevision: 4 }
+  const signal = new AbortController().signal
+  const api = publishingApi('admin', async (path, options) => {
+    assert.equal(path, '/api/v1/admin/problems/abc123/recover')
+    assert.equal(options?.method, 'POST')
+    assert.equal(options.credentials, 'same-origin')
+    assert.equal(options.body, undefined)
+    assert.equal(options.signal, signal)
+    assert.equal(new Headers(options.headers).get('X-Chrono-Expected-Subject'), 'admin')
+    return Response.json({ ...saved, error: 'provisioning_unavailable' }, { status: 503 })
+  })
+  await assert.rejects(api.recover(signal, draft.id), error =>
+    error instanceof PublishingError &&
+    error.code === 'provisioning_unavailable' && error.publication?.number === saved.number)
 })
 
 test('draft and published edits send the correct fields and surface stale revisions', async () => {

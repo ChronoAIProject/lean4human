@@ -15,9 +15,9 @@ use tokio::{
     task::JoinHandle,
 };
 
-const NUMBER: i64 = 1_000_001;
-const NAME: &str = "problem-1000001";
-const REPOSITORY: u64 = 9_007_199_254_740_993;
+pub(crate) const NUMBER: i64 = 1_000_001;
+pub(crate) const NAME: &str = "problem-1000001";
+pub(crate) const REPOSITORY: u64 = 9_007_199_254_740_993;
 const TEMPLATE_ID: u64 = 405;
 const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const INITIAL_COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -38,7 +38,7 @@ static SIGNER: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
     (pem, public)
 });
 
-fn settings() -> crate::Settings {
+pub(crate) fn settings() -> crate::Settings {
     [
         ("GITHUB_APP_ID".into(), "10".into()),
         ("GITHUB_APP_INSTALLATION_ID".into(), "20".into()),
@@ -48,14 +48,14 @@ fn settings() -> crate::Settings {
 }
 
 #[derive(Default)]
-struct Gate {
-    submitted: Notify,
-    release: Notify,
+pub(crate) struct Gate {
+    pub(crate) submitted: Notify,
+    pub(crate) release: Notify,
 }
 
 #[derive(Default)]
-struct Mock {
-    generate_calls: u32,
+pub(crate) struct Mock {
+    pub(crate) generate_calls: u32,
     repository: Option<Value>,
     template_disabled: bool,
     selected_repositories: bool,
@@ -97,7 +97,10 @@ fn assert_app_jwt(auth: &str) {
     assert!(iat < now && exp > now && exp - iat <= 600);
 }
 
-async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) -> Response {
+pub(crate) async fn mock_github(
+    State(state): State<Arc<Mutex<Mock>>>,
+    request: Request,
+) -> Response {
     let path = request.uri().path().to_owned();
     let method = request.method().as_str().to_owned();
     let auth = request
@@ -212,6 +215,22 @@ async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) ->
     }
 }
 
+impl Mock {
+    pub(crate) fn interrupted_creation(gate: Arc<Gate>) -> Self {
+        Self {
+            gate: Some(gate),
+            lose_response: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl ProblemProvisioner {
+    pub(crate) fn set_test_origin(&mut self, origin: url::Url) {
+        self.github.as_mut().unwrap().origin = origin;
+    }
+}
+
 struct Fixture {
     db: Database,
     collection: Collection<Document>,
@@ -261,7 +280,7 @@ impl Fixture {
 
     fn service(&self) -> ProblemProvisioner {
         let mut service = ProblemProvisioner::new(&self.db, &settings()).unwrap();
-        service.github.as_mut().unwrap().origin = self.origin.clone();
+        service.set_test_origin(self.origin.clone());
         service
     }
 

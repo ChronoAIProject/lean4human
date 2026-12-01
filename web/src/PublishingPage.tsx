@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { pageHash } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
+import { problemHash } from './problems'
 import { parseSubjects, publishingApi, PublishingError } from './publishing'
 import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -43,6 +44,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
 
   function fail(cause: unknown) {
     if (cause instanceof PublishingError) {
+      if (cause.publication) update(cause.publication)
       if (cause.status === 401 || cause.status === 403 || cause.code === 'account_changed') {
         setRows(null)
         setContent(undefined)
@@ -93,7 +95,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
     setFeedback('')
   }
 
-  function update(next: Problem, message: string) {
+  function update(next: Problem, message = '') {
     select(next)
     setRows(previous => previous?.some(entry => entry.id === next.id)
       ? previous.map(entry => entry.id === next.id ? next : entry)
@@ -110,13 +112,17 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
 
   async function open(signal: AbortSignal, id: string) {
     const next = await api.open(signal, id)
-    if (!signal.aborted) select(next)
+    if (!signal.aborted) update(next)
   }
 
   const dirty = content !== row?.content || subjects !== row?.content.subjects.join('\n')
   const draft = !row || row.stage === 'draft'
   const canPreview = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
     row.content.statement.trim() && row.content.leanStatement.trim()
+  const canRecover = row?.number && row.publishedRevision !== null &&
+    (row.stage === 'queued' || row.stage === 'provisioning' || row.stage === 'failed')
+  const progress = row?.provisioning
+  const repository = row?.repository
 
   function changeReference(index: number, field: keyof Reference, value: string) {
     setContent(previous => previous && {
@@ -151,19 +157,26 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             {row && <span>{copy[row.stage]}</span>}
             {row && <button className="secondary-button" disabled={busy}
               onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
-            {row?.number && row.publishedRevision !== null && row.stage !== 'ready' &&
-              <button className="secondary-button" disabled={busy || dirty}
-                onClick={() => void run(async signal => {
-                  const next = await api.recover(signal, row.id)
-                  if (!signal.aborted) update(next, 'recovered')
-                })}>{copy.recover}</button>}
+            {canRecover && <button className="primary-button" disabled={busy || dirty}
+              onClick={() => void run(async signal => {
+                const next = await api.recover(signal, row.id)
+                if (!signal.aborted) update(next, 'recovered')
+              })}>{copy.recover}</button>}
           </header>
           {row?.stage === 'queued' && <p>{copy.queuedHelp}</p>}
-          {row?.stage === 'failed' && <p>{copy.failedHelp}</p>}
-          {row?.provisioning?.step && <p>{copy[row.provisioning.step] ?? row.provisioning.step}</p>}
-          {row?.provisioning?.errorCode && <p role="alert">
-            {copy[row.provisioning.errorCode] ?? row.provisioning.errorCode}
-          </p>}
+          {row?.stage !== 'ready' && progress?.step && <p>{copy[progress.step] ?? progress.step}</p>}
+          {progress?.errorCode && <div role="alert">
+            <p>{copy[progress.errorCode] ?? progress.errorCode}</p>
+            {progress.httpStatus && <p>{copy.githubStatus.replace('{status}', String(progress.httpStatus))}</p>}
+            {progress.requestId && <p>{copy.githubRequestId} <code>{progress.requestId}</code></p>}
+          </div>}
+          <div className="publishing-actions">
+            {repository?.url && <a href={repository.url}>{copy.repository}</a>}
+            {repository?.url && repository.initialCommitSha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repository.initialCommitSha) &&
+              <a href={repository.url + '/commit/' + repository.initialCommitSha}>{copy.initialCommit}</a>}
+            {row?.stage === 'ready' && row.number &&
+              <a href={problemHash(row.number.slice(4).replace(/^0+/, ''))}>{copy.publicProblem}</a>}
+          </div>
           {preview && row ? <div className="publishing-preview">
             <h3>{copy.preview}</h3>
             <dl>{fields.map(field => <div key={field}>

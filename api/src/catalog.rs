@@ -91,12 +91,14 @@ pub fn document(config: &AppConfig) -> Value {
     let publishing: Value = serde_json::from_str(include_str!("publishing-openapi.json"))
         .expect("problem publishing catalog");
     for mut feature in [discussions, publishing] {
-        for path in ["/paths", "/components/schemas"] {
-            spec.pointer_mut(path)
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .append(feature.pointer_mut(path).unwrap().as_object_mut().unwrap());
+        for path in ["/paths", "/components/schemas", "/components/responses"] {
+            if let Some(entries) = feature.pointer_mut(path).and_then(Value::as_object_mut) {
+                spec.pointer_mut(path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .append(entries);
+            }
         }
     }
     spec["components"]["securitySchemes"]["GitHubWebhookHmac"] = json!({

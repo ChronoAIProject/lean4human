@@ -13,6 +13,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 const PAGE_SIZE: usize = 20;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
 const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revision_conflict");
+const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -215,10 +216,24 @@ fn view(row: Document) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     value["content"] = serde_json::to_value(content(&row)?).map_err(|_| BAD_DATA)?;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
-    value["provisioning"] = row.get_document("provisioning").ok().map_or(Value::Null, |progress| {
+    value["provisioning"] = row
+        .get_document("provisioning")
+        .ok()
+        .map_or(Value::Null, |progress| {
+            let error = progress.get_document("error").ok();
+            json!({
+                "step": progress.get_str("step").ok(),
+                "errorCode": error.and_then(|error| error.get_str("code").ok()),
+                "httpStatus": error.and_then(|error| error.get_i32("httpStatus").ok()),
+                "requestId": error.and_then(|error| error.get_str("requestId").ok()),
+            })
+        });
+    value["repository"] = row.get_document("repository").ok().map_or(Value::Null, |repo| {
         json!({
-            "step": progress.get_str("step").ok(),
-            "errorCode": progress.get_document("error").ok().and_then(|error| error.get_str("code").ok()),
+            "id": repo.get_str("id").ok(),
+            "url": repo.get_str("url").ok().and_then(problems::repository_url).map(String::from),
+            "defaultBranch": repo.get_str("defaultBranch").ok(),
+            "initialCommitSha": repo.get_str("initialCommitSha").ok(),
         })
     });
     Ok(Json(value))
@@ -300,19 +315,6 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Res
     view(load(&a, parse_id(&id)?).await?)
 }
 
-async fn recover(
-    State(a): State<App>,
-    h: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<Value>> {
-    auth::publisher(&a, &h, Method::POST).await?;
-    let row = load(&a, parse_id(&id)?).await?;
-    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
-        return Err(ApiError(StatusCode::CONFLICT, "problem_not_published"));
-    }
-    view(row)
-}
-
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {
     let updated = a
         .store
@@ -372,14 +374,14 @@ async fn publish(
     h: HeaderMap,
     Path(id): Path<String>,
     body: Body<Publish>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let publisher = auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
     let mut filter = revision_filter(id, revision)?;
     let row = load(&a, id).await?;
     if published(&row, revision) {
-        return view(row);
+        return Ok(view(row)?.into_response());
     }
     if row.get_str("stage").ok() != Some("draft")
         || row.contains_key("number")
@@ -401,19 +403,51 @@ async fn publish(
         .store
         .problems()
         .await?
-        .find_one_and_update(
-            doc! {"_id": id, "$or": [filter, doc! {"publishedRevision": revision, "number": {"$exists": true}}]},
-            vec![doc! {"$replaceWith": {"$cond": [
-                {"$eq": ["$stage", "draft"]},
-                {"$mergeObjects": ["$$ROOT", {"$literal": publication}]},
-                "$$ROOT",
-            ]}}],
-        )
+        .find_one_and_update(filter, doc! {"$set": publication})
         .return_document(ReturnDocument::After)
         .await?;
-    view(
-        updated
-            .filter(|row| published(row, revision))
-            .ok_or(REVISION_CONFLICT)?,
-    )
+    if let Some(row) = updated {
+        return provision(&a, id, row).await;
+    }
+    let row = load(&a, id).await?;
+    if published(&row, revision) {
+        Ok(view(row)?.into_response())
+    } else {
+        Err(REVISION_CONFLICT)
+    }
+}
+
+async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
+    auth::publisher(&a, &h, Method::POST).await?;
+    let id = parse_id(&id)?;
+    let row = load(&a, id).await?;
+    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
+        return Err(NOT_PUBLISHED);
+    }
+    match row.get_str("stage").map_err(|_| BAD_DATA)? {
+        "ready" => Ok(view(row)?.into_response()),
+        "queued" | "provisioning" | "failed" if row.get_document("frozen").is_ok() => {
+            provision(&a, id, row).await
+        }
+        _ => Err(NOT_PUBLISHED),
+    }
+}
+
+async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Response> {
+    use provisioning::ResumeError;
+
+    let attempt = a.problem_provisioner.resume(id).await;
+    let current = load(a, id).await;
+    match (attempt, current) {
+        (_, Err(error)) if error.0 == StatusCode::NOT_FOUND => Err(error),
+        (Ok(_) | Err(ResumeError::Changed), Ok(row)) => Ok(view(row)?.into_response()),
+        (Err(ResumeError::NotPublished), Ok(row)) if row.get_str("stage").ok() == Some("ready") => {
+            Ok(view(row)?.into_response())
+        }
+        (_, current) => {
+            let mut problem = view(current.unwrap_or(last_saved))?.0;
+            problem["error"] = json!("provisioning_unavailable");
+            Ok((StatusCode::SERVICE_UNAVAILABLE, Json(problem)).into_response())
+        }
+    }
 }

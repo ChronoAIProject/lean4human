@@ -23,18 +23,31 @@ export type ProblemSummary = {
 export type Problem = ProblemSummary & {
   content: ProblemContent
   publishedRevision: number | null
-  provisioning: { step: string | null; errorCode: string | null } | null
+  provisioning: {
+    step: string | null
+    errorCode: string | null
+    httpStatus: number | null
+    requestId: string | null
+  } | null
+  repository: {
+    id: string | null
+    url: string | null
+    defaultBranch: string | null
+    initialCommitSha: string | null
+  } | null
 }
 export type ProblemPage = { problems: ProblemSummary[]; nextCursor: string | null }
 
 export class PublishingError extends Error {
   readonly status: number
   readonly code: string
+  readonly publication?: Problem
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, publication?: Problem) {
     super(code)
     this.status = status
     this.code = code
+    this.publication = publication
   }
 }
 
@@ -54,7 +67,10 @@ export function publishingApi(subject: string, request: typeof fetch = fetch) {
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     const data = await response.json().catch(() => null)
-    if (!response.ok) throw new PublishingError(response.status, data?.error ?? 'requestFailed')
+    if (!response.ok) {
+      const publication = response.status === 503 && data?.error === 'provisioning_unavailable' ? data : undefined
+      throw new PublishingError(response.status, data?.error ?? 'requestFailed', publication)
+    }
     return data as T
   }
 

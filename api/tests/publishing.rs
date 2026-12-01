@@ -42,6 +42,7 @@ async fn publishing_requires_browser_sign_in() {
         full["paths"]["/api/v1/problems/{number}"]["get"]["operationId"],
         "getProofProblem"
     );
+    assert!(full["components"]["responses"]["AdminProblemUnavailable"].is_object());
     let discovery = expect(
         &app,
         M::GET,
@@ -309,7 +310,12 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     );
     assert_eq!(published["number"], duplicate["number"]);
     assert_ne!(published["number"], different["number"]);
-    assert_eq!(published["stage"], "queued");
+    let published = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
+    assert_eq!(published["stage"], "failed");
+    assert_eq!(
+        published["provisioning"]["errorCode"],
+        "github_app_not_configured"
+    );
     let numbers = [
         published["number"].as_str().unwrap(),
         different["number"].as_str().unwrap(),
@@ -317,7 +323,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert!(numbers.iter().any(|n| n.len() > "L4H-999999".len()));
     assert_eq!(
         collection
-            .count_documents(doc! {"stage": "queued"})
+            .count_documents(doc! {"stage": "failed"})
             .await
             .unwrap(),
         2
@@ -518,8 +524,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     }}).await.unwrap();
     let failed = expect(
         &restarted,
-        M::POST,
-        &format!("{PROBLEMS}/{second_id}/recover"),
+        M::GET,
+        &format!("{PROBLEMS}/{second_id}"),
         &headers,
         Value::Null,
         200,
@@ -529,7 +535,201 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(failed["number"], different["number"]);
     assert_eq!(
         failed["provisioning"],
-        json!({"step": "preparing", "errorCode": "template_not_enabled"})
+        json!({"step": "preparing", "errorCode": "template_not_enabled", "httpStatus": 422, "requestId": null})
     );
+    restarted.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
+    use crate::provisioning::tests as github;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    let gate = Arc::new(github::Gate::default());
+    let github_state = Arc::new(AsyncMutex::new(github::Mock::interrupted_creation(
+        gate.clone(),
+    )));
+    let upstream = MockServer::start(
+        Router::new()
+            .route(
+                "/oauth/userinfo",
+                get(|| async { Json(json!({"sub": "publisher-user"})) }),
+            )
+            .route(
+                "/api/v1/orgs/publisher/authorization",
+                get(|| async { Json(json!({"id": "publisher", "your_role": "admin"})) }),
+            )
+            .fallback_service(
+                Router::new()
+                    .fallback(github::mock_github)
+                    .with_state(github_state.clone()),
+            ),
+    )
+    .await;
+    let mut env = settings();
+    env.extend(github::settings());
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("rust_publish_http_{}", ObjectId::new()),
+    );
+    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    let connect = || async {
+        let mut app = Application::new(defaults(), &env).await.unwrap();
+        let state = Arc::get_mut(&mut app).unwrap();
+        state.org_base = upstream.url.clone();
+        state
+            .problem_provisioner
+            .set_test_origin(upstream.url.clone());
+        app
+    };
+    let app = connect().await;
+    let b = app.browser.as_ref().unwrap();
+    let expires = now() + 600;
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id": "publish-grant", "subject": "publisher-user",
+            "ciphertext": b.seal("grant:publisher-user:publish-grant", "test-admin", expires),
+            "expiresAt": DateTime::from_millis(expires as i64 * 1000)
+        })
+        .await
+        .unwrap();
+    let mut h = browser(&app, "publisher-user", Some("publish-grant".into()));
+    h.insert(
+        "x-chrono-expected-subject",
+        "publisher-user".parse().unwrap(),
+    );
+    let draft = expect(&app, M::POST, PROBLEMS, &h, fixture("Displacement"), 201).await;
+    let id = draft["id"].as_str().unwrap();
+    let path = format!("{PROBLEMS}/{id}");
+    let publish = format!("{path}/publish");
+    let recover = format!("{path}/recover");
+    let public = format!("/api/v1/problems/{}", github::NUMBER);
+    expect(&app, M::POST, &recover, &h, Value::Null, 409).await;
+    let mut wrong_origin = h.clone();
+    wrong_origin.insert("origin", "https://other.example".parse().unwrap());
+    expect(&app, M::POST, &recover, &wrong_origin, Value::Null, 403).await;
+    assert_eq!(github_state.lock().await.generate_calls, 0);
+
+    app.store
+        .db
+        .collection::<mongodb::bson::Document>("proofCounters")
+        .update_one(
+            doc! {"_id": "proofProblems"},
+            doc! {"$set": {"last": (github::NUMBER - 1)}},
+        )
+        .await
+        .unwrap();
+    let replica = connect().await;
+    let first = publish_revision(&app, &h, &publish, 1, 200);
+    let concurrent = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.submitted.notified())
+            .await
+            .unwrap();
+        let duplicate = publish_revision(&replica, &h, &publish, 1, 200).await;
+        assert_eq!(duplicate["id"], id);
+        assert_eq!(duplicate["number"], format!("L4H-{:06}", github::NUMBER));
+        assert_eq!(duplicate["provisioning"]["step"], "creating_repository");
+        let too_early = expect(&replica, M::POST, &recover, &h, Value::Null, 200).await;
+        assert_eq!(
+            too_early["provisioning"]["errorCode"],
+            "creation_unconfirmed"
+        );
+        assert_eq!(github_state.lock().await.generate_calls, 1);
+        gate.release.notify_one();
+    };
+    let (failed, ()) = tokio::join!(first, concurrent);
+    assert_eq!(failed["stage"], "failed");
+    assert_eq!(failed["provisioning"]["errorCode"], "creation_unconfirmed");
+    assert_eq!(failed["repository"], Value::Null);
+    assert_eq!(failed["id"], draft["id"]);
+    drop(replica);
+    drop(app);
+
+    let restarted = connect().await;
+    let recovered = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+    assert_eq!(recovered["stage"], "provisioning");
+    assert_eq!(recovered["provisioning"]["step"], "awaiting_target");
+    assert!(recovered["provisioning"]["errorCode"].is_null());
+    assert_eq!(recovered["id"], failed["id"]);
+    assert_eq!(recovered["number"], failed["number"]);
+    assert_eq!(recovered["publishedRevision"], 1);
+    assert_eq!(
+        recovered["repository"]["id"],
+        github::REPOSITORY.to_string()
+    );
+    assert_eq!(
+        recovered["repository"]["url"],
+        format!("https://github.com/lean4human/{}", github::NAME)
+    );
+    assert_eq!(recovered["content"], draft["content"]);
+    assert_eq!(
+        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await,
+        recovered
+    );
+    assert_eq!(
+        publish_revision(&restarted, &h, &publish, 1, 200).await,
+        recovered
+    );
+    assert_eq!(github_state.lock().await.generate_calls, 1);
+    let saved = restarted
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.get_i64("number").unwrap(), github::NUMBER);
+    assert_eq!(
+        saved
+            .get_document("frozen")
+            .unwrap()
+            .get_str("leanStatement")
+            .unwrap(),
+        draft["content"]["leanStatement"]
+    );
+    assert!(!saved.contains_key("target"));
+    let anon = HeaderMap::new();
+    assert_eq!(
+        expect(
+            &restarted,
+            M::GET,
+            "/api/v1/problems?status=all",
+            &anon,
+            Value::Null,
+            200
+        )
+        .await["problems"],
+        json!([])
+    );
+    expect(&restarted, M::GET, &public, &anon, Value::Null, 404).await;
+
+    // An unreadable provider checkpoint must still return the stable admin record.
+    restarted
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .update_one(
+            doc! {"_id": ObjectId::parse_str(id).unwrap()},
+            doc! {"$set": {"provisioning.step": "invalid_fixture_checkpoint"}},
+        )
+        .await
+        .unwrap();
+    let partial = expect(&restarted, M::POST, &recover, &h, Value::Null, 503).await;
+    assert_eq!(partial["error"], "provisioning_unavailable");
+    assert_eq!(partial["id"], recovered["id"]);
+    assert_eq!(partial["number"], recovered["number"]);
+    assert_eq!(partial["repository"], recovered["repository"]);
+    assert_eq!(github_state.lock().await.generate_calls, 1);
     restarted.store.db.drop().await.unwrap();
 }

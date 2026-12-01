@@ -68,15 +68,15 @@
     "/api/v1/admin/problems/{id}/publish": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "post": {
-        "summary": "Freeze a saved draft revision and queue repository provisioning",
+        "summary": "Freeze a saved draft revision and start repository provisioning",
         "operationId": "publishProblem",
         "security": [{"BrowserSession": []}],
         "responses": {
-          "200": {"description": "The numbered publication. Repeating the same published revision returns the current row with the same number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "200": {"description": "The numbered publication and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {"$ref": "#/components/responses/AdminProblemUnavailable"},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "400": {"description": "Unsupported or invalid fields, including an attempt to assign a number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "413": {"description": "The request exceeds 256 KiB.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -88,16 +88,16 @@
     "/api/v1/admin/problems/{id}/recover": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "post": {
-        "summary": "Recover the original numbered publication by its internal ID",
+        "summary": "Resume provisioning for the original numbered publication by its internal ID",
         "operationId": "recoverProblemPublication",
         "security": [{"BrowserSession": []}],
         "responses": {
-          "200": {"description": "The existing publication and current provisioning state. Recovery uses the original published revision and permanent number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and permanent number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Recovery requires the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "409": {"description": "The browser account changed or the problem has no prior publication to recover.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+          "409": {"description": "The browser account changed or the problem has no frozen publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {"$ref": "#/components/responses/AdminProblemUnavailable"}
         }
       }
     },
@@ -123,6 +123,15 @@
     }
   },
   "components": {
+    "responses": {
+      "AdminProblemUnavailable": {
+        "description": "Authorization or storage is unavailable, or the latest provisioning result could not be confirmed. In the latter case the response includes the last readable publication and error=provisioning_unavailable.",
+        "content": {"application/json": {"schema": {"oneOf": [
+          {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+          {"$ref": "#/components/schemas/AdminProblemPartial"}
+        ]}}}
+      }
+    },
     "schemas": {
       "ProblemReferenceInput": {
         "type": "object",
@@ -188,15 +197,32 @@
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
           "publishedRevision": {"type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "The originally published revision, when assigned."},
-          "provisioning": {"$ref": "#/components/schemas/AdminProblemProvisioning"}
+          "provisioning": {"$ref": "#/components/schemas/AdminProblemProvisioning"},
+          "repository": {"$ref": "#/components/schemas/AdminProblemRepository"},
+          "error": {"type": "string", "const": "provisioning_unavailable"}
         },
-        "required": ["id", "revision", "number", "stage", "title", "content", "publishedRevision", "provisioning"],
+        "required": ["id", "revision", "number", "stage", "title", "content", "publishedRevision", "provisioning", "repository"],
         "additionalProperties": false
+      },
+      "AdminProblemPartial": {
+        "allOf": [{"$ref": "#/components/schemas/AdminProblem"}, {"required": ["error"]}]
       },
       "AdminProblemProvisioning": {
         "type": ["object", "null"],
-        "properties": {"step": {"type": ["string", "null"]}, "errorCode": {"type": ["string", "null"]}},
-        "required": ["step", "errorCode"],
+        "properties": {
+          "step": {"type": ["string", "null"]}, "errorCode": {"type": ["string", "null"]},
+          "httpStatus": {"type": ["integer", "null"]}, "requestId": {"type": ["string", "null"]}
+        },
+        "required": ["step", "errorCode", "httpStatus", "requestId"],
+        "additionalProperties": false
+      },
+      "AdminProblemRepository": {
+        "type": ["object", "null"],
+        "properties": {
+          "id": {"type": ["string", "null"]}, "url": {"type": ["string", "null"], "format": "uri"},
+          "defaultBranch": {"type": ["string", "null"]}, "initialCommitSha": {"type": ["string", "null"]}
+        },
+        "required": ["id", "url", "defaultBranch", "initialCommitSha"],
         "additionalProperties": false
       },
       "AdminProblemsPage": {

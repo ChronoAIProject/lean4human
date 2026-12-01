@@ -145,16 +145,17 @@
     {
       "id": "lean4human/problem-publishing",
       "title": "Publish a saved Lean problem as a numbered problem",
-      "behavior": "A current administrator of the deployed L4H_PUBLISHER_ORG_ID uses their NyxID browser session to save a private draft in either supported site language, reopen it, and preview and queue an exact saved revision for provisioning.",
+      "behavior": "A current administrator of the configured NyxID publishing organization saves, reopens and previews a private draft in either site language, publishes the exact saved revision, and can resume provisioning for its permanent number.",
       "acceptance": [
         "Check the browser origin on each mutation and retrieve the current role from NyxID for the configured organization. Deny anonymous users, members and administrators of an unrelated organization.",
         "Require a title, original statement and Lean statement at publication. Preserve the exact saved statement, source, assumptions and Lean text in the frozen inputs together with the saved title and publishing subject.",
-        "Assign a permanent positive BSON int64 from one server sequence only when saving a publication. Display L4H- with at least six digits. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
-        "An administrator can recover an existing numbered publication and its current provisioning state by internal ID without supplying an editor revision.",
+        "Assign a permanent positive BSON int64 from one server sequence only when saving a publication. Display L4H- with at least six digits. The first successful publish starts repository provisioning after the freeze. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
+        "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
-        "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records. Only the downstream provisioning path can make a problem publicly visible by marking it ready."
+        "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
+        "Show the recorded provisioning step, verified repository links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready only after the template initializer has produced a validated target and the portal has read it back."
       ],
-      "requires": ["app/nyxid-account"],
+      "requires": ["app/nyxid-account", "app/numbered-repository-provisioning"],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/5",
         "https://github.com/the-omega-institute/lean4human/issues/14",
