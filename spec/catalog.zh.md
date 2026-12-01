@@ -64,6 +64,16 @@
 - 同时尝试发布话题和添加受限评论时，原有受限回复仍然保密。公开已有受限话题前须先清空评论。客户端按旧可见范围提交或修改评论时，服务端拒绝这次写入。
 - 重启 API 后仍能从独立 MongoDB 读取原话题。每个话题和有数量、长度上限的评论放在同一文档，使写入能同时核对范围并修改内容。CI 使用 MongoDB 验证角色变化、并发公开和分页，并通过构建出的 API 镜像读取公开话题列表。[需求 #16](https://github.com/ChronoAIProject/chrono-app-template/issues/16)
 
+## 为编号命题创建证明仓库
+
+`app/numbered-repository-provisioning`
+
+门户使用发布组织的 GitHub App，从登记的公开证明模板生成 `lean4human/problem-NNNNNN` 公开仓库。重试沿用原题号和持久化的创建证据。
+
+- 建仓前核对安装覆盖新仓、源仓启用了公开模板，并保存模板默认分支的提交和树及本次创建标识。
+- 建仓响应不明时，根据远端元数据核对仓库与本次创建的关系。归属不明的同名仓保持原样，管理员能看到冲突。
+- 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
+
 ## 用 Nyx Assistant 文字聊天、语音通话和操作门户
 
 `app/nyx-assistant`

@@ -2,6 +2,7 @@ mod auth;
 mod catalog;
 mod discussions;
 mod identity;
+mod provisioning;
 mod replay;
 mod store;
 
@@ -38,9 +39,10 @@ const DENIED: ApiError = ApiError(StatusCode::FORBIDDEN, "forbidden");
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "visibility_conflict");
 const LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "sign_in_required");
 const METHOD: ApiError = ApiError(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
-struct Application {
+pub struct Application {
     config: catalog::AppConfig,
     spec: Value,
+    pub problem_provisioner: provisioning::ProblemProvisioner,
     store: store::Store,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
@@ -66,9 +68,11 @@ impl Application {
             return Err("NYXID_BASE_URL must be an origin".into());
         }
         let store = store::Store::new(env).await?;
+        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
         Ok(Arc::new(Self {
             config,
             spec,
+            problem_provisioner,
             http,
             browser,
             org_base,
