@@ -74,17 +74,22 @@ impl Application {
         }
         let store = store::Store::new(env).await?;
         let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
+        let app_secret = env
+            .get("GITHUB_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        let repository_secret = env
+            .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        if app_secret.is_some() && app_secret == repository_secret {
+            return Err("GitHub App and repository webhooks require distinct secrets".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
             http,
-            github_webhook_key: env
-                .get("GITHUB_WEBHOOK_SECRET")
-                .filter(|secret| !secret.is_empty())
+            github_webhook_key: app_secret
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
-            github_repository_webhook_key: env
-                .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
-                .filter(|secret| !secret.is_empty())
+            github_repository_webhook_key: repository_secret
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             browser,
             github,

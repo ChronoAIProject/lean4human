@@ -3,10 +3,10 @@
     "post": {
       "operationId": "githubProofWebhook",
       "summary": "Persist the identity of a signed GitHub workflow attempt",
-      "description": "The HMAC covers the exact request bytes. A 202 response means the attempt is available for receipt verification.",
+      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response means the attempt is available for receipt verification.",
+      "security": [{ "GitHubWebhookHmac": [] }],
       "parameters": [
-        { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } },
-        { "in": "header", "name": "X-Hub-Signature-256", "required": true, "schema": { "type": "string" } }
+        { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } }
       ],
       "requestBody": {
         "required": true,
@@ -28,7 +28,7 @@
       "summary": "Read the published target's verified proof history",
       "parameters": [
         { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
-        { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}$" } }
+        { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
       ],
       "responses": {
         "200": {
@@ -49,11 +49,11 @@
                       "properties": {
                         "proofSha": { "type": "string" },
                         "proofUrl": { "type": "string", "format": "uri" },
-                        "runId": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-                        "runAttempt": { "type": "integer", "format": "int64", "minimum": 1 },
-                        "runUrl": { "type": "string", "format": "uri" },
-                        "pullRequestNumber": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-                        "pullRequestUrl": { "type": "string", "format": "uri" },
+                        "runId": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
+                        "runAttempt": { "type": ["integer", "null"], "format": "int64", "minimum": 1 },
+                        "runUrl": { "type": ["string", "null"], "format": "uri" },
+                        "pullRequestNumber": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
+                        "pullRequestUrl": { "type": ["string", "null"], "format": "uri" },
                         "author": {
                           "type": ["object", "null"],
                           "required": ["githubId", "login"],

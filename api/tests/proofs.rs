@@ -7,6 +7,7 @@ use mongodb::bson::oid::ObjectId;
 use tower::ServiceExt;
 
 const KEY: &str = "test-webhook-key";
+const REPOSITORY_KEY: &str = "test-repository-webhook-key";
 const REPOSITORY: &str = "9007199254740995";
 const INSTALLATION: &str = "9007199254740993";
 const RUN_ID: &str = "9007199254740997";
@@ -26,7 +27,11 @@ async fn app(settings: &Settings) -> App {
 }
 
 fn webhook_request(body: &str, signature_body: &str) -> Request<Body> {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, KEY.as_bytes());
+    signed_request(body, signature_body, KEY)
+}
+
+fn signed_request(body: &str, signature_body: &str, secret: &str) -> Request<Body> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     let signature = hmac::sign(&key, signature_body.as_bytes());
     let signature = signature
         .as_ref()
@@ -73,6 +78,41 @@ async fn signature_and_event_identity_are_checked_before_storage() {
         .headers_mut()
         .insert("x-github-event", "ping".parse().unwrap());
     assert_eq!(status(&app, unrelated).await, StatusCode::NO_CONTENT);
+
+    for invalid_body in [
+        "[]".to_owned(),
+        WORKFLOW.replace("{ \"id\": 9007199254740993 }", "[9007199254740993]"),
+        format!(
+            r#"{{"unused":{}0{} }}"#,
+            "[".repeat(MAX_WORKFLOW_DEPTH),
+            "]".repeat(MAX_WORKFLOW_DEPTH)
+        ),
+        format!("{WORKFLOW}{{}}"),
+        WORKFLOW.replace("\"completed\"", "42"),
+        WORKFLOW.replace(
+            "\"installation\": { \"id\": 9007199254740993 }",
+            "\"installation\": null",
+        ),
+        WORKFLOW.replace("\"id\": 9007199254740993", "\"id\": \"9007199254740993\""),
+        WORKFLOW.replace(
+            "\"run_attempt\": 1",
+            "\"run_attempt\": 1, \"run_attempt\": 2",
+        ),
+    ] {
+        assert_eq!(
+            status(&app, webhook_request(&invalid_body, "{}")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(&app, webhook_request(&invalid_body, &invalid_body)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let oversized = " ".repeat(25 * 1024 * 1024 + 1);
+    assert_eq!(
+        status(&app, webhook_request(&oversized, &oversized)).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 
     let mut body: Value = serde_json::from_str(WORKFLOW).unwrap();
     body["workflow_run"]["repository"]["id"] = json!(7);
@@ -135,6 +175,10 @@ fn mongo_settings() -> Settings {
     Settings::from([
         ("GITHUB_WEBHOOK_SECRET".into(), KEY.into()),
         (
+            "GITHUB_REPOSITORY_WEBHOOK_SECRET".into(),
+            REPOSITORY_KEY.into(),
+        ),
+        (
             "MONGODB_URI".into(),
             env::var("TEST_MONGODB_URI").expect("set TEST_MONGODB_URI"),
         ),
@@ -188,19 +232,70 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
         status(&portal, webhook_request(&wrong, &wrong)).await,
         StatusCode::NO_CONTENT
     );
+    assert_eq!(
+        status(&portal, signed_request(&wrong, &wrong, REPOSITORY_KEY)).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let mut hook: Value = serde_json::from_str(WORKFLOW).unwrap();
+    hook.as_object_mut().unwrap().remove("installation");
+    let body = hook.to_string();
+    assert_eq!(
+        status(&portal, webhook_request(&body, &body)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status(&portal, signed_request(&body, "{}", REPOSITORY_KEY)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    hook["repository"]["id"] = json!(42);
+    hook["workflow_run"]["repository"]["id"] = json!(42);
+    let unregistered = hook.to_string();
+    assert_eq!(
+        status(
+            &portal,
+            signed_request(&unregistered, &unregistered, REPOSITORY_KEY)
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    assert_eq!(
+        status(&portal, signed_request(&body, &body, REPOSITORY_KEY)).await,
+        StatusCode::ACCEPTED
+    );
+    let snapshot = portal
+        .store
+        .proof_attempts()
+        .await
+        .unwrap()
+        .find_one(doc! {"runId": RUN_ID, "runAttempt": 1_i64})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.get_str("installationId").unwrap(), INSTALLATION);
+    assert_eq!(
+        status(&portal, signed_request(WORKFLOW, WORKFLOW, REPOSITORY_KEY)).await,
+        StatusCode::ACCEPTED
+    );
 
     let mut attempts = serde_json::from_str::<Value>(WORKFLOW).unwrap();
     let mut redelivery = webhook_request(WORKFLOW, WORKFLOW);
     redelivery
         .headers_mut()
         .insert("x-github-delivery", "new-delivery".parse().unwrap());
-    let (first, second) = tokio::join!(
+    let (first, second, third) = tokio::join!(
         status(&portal, webhook_request(WORKFLOW, WORKFLOW)),
-        status(&portal, redelivery)
+        status(&portal, redelivery),
+        status(&portal, signed_request(&body, &body, REPOSITORY_KEY))
     );
     assert_eq!(
-        (first, second),
-        (StatusCode::ACCEPTED, StatusCode::ACCEPTED)
+        (first, second, third),
+        (
+            StatusCode::ACCEPTED,
+            StatusCode::ACCEPTED,
+            StatusCode::ACCEPTED
+        )
     );
 
     attempts["workflow_run"]["run_attempt"] = json!(2);
@@ -255,6 +350,7 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
     // supplies no inbound receipt and makes no claim about the template CI.
     let mut verified = Registration::read(&ready).unwrap().proof_filter();
     verified.extend(doc! {
+        "verdict": "proved",
         "proofSha": PROOF,
         "runId": RUN_ID,
         "runAttempt": 1_i64,
@@ -316,6 +412,7 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     let records = app.store.proof_records().await.unwrap();
     let mut verified = registration.proof_filter();
     verified.extend(doc! {
+        "verdict": "proved",
         "proofSha": PROOF,
         "runId": RUN_ID,
         "runAttempt": 1_i64,
@@ -367,7 +464,7 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     let persisted = records.find_one(filter).await.unwrap().unwrap();
     assert_eq!(persisted.author.unwrap().github_id, AUTHOR);
     assert_eq!(persisted.proof_sha, PROOF);
-    assert_eq!(persisted.run_attempt, 1);
+    assert_eq!(persisted.run_attempt, Some(1));
     assert!(persisted.author_retry_at.is_none());
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
