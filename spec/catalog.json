@@ -177,12 +177,27 @@
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
         "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the source and proof paths pinned to the baseline.",
-        "Report a proof only for a positive record that matches the repository ID and pinned target digest. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
+        "Report a proof only for a positive record that matches the registered installation and repository and the pinned target ID, digest and baseline SHA. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/7",
         "https://github.com/the-omega-institute/lean4human/issues/14",
         "https://github.com/the-omega-institute/lean4human/issues/15"
+      ]
+    },
+    {
+      "id": "lean4human/proof-history",
+      "title": "Read verified proofs and their contributors",
+      "behavior": "The portal keeps verified proof commits for a published target and links each commit to the original CI run attempt and PR.",
+      "acceptance": [
+        "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. Only a verified positive receipt for the frozen target makes the public history show proved.",
+        "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
+        "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/9",
+        "https://github.com/the-omega-institute/lean4human/issues/10",
+        "https://github.com/the-omega-institute/lean4human-prover-template/issues/4"
       ]
     }
   ],

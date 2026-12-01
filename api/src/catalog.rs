@@ -99,6 +99,17 @@ pub fn document(config: &AppConfig) -> Value {
                 .append(feature.pointer_mut(path).unwrap().as_object_mut().unwrap());
         }
     }
+    spec["components"]["securitySchemes"]["GitHubWebhookHmac"] = json!({
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hub-Signature-256",
+        "description": "GitHub HMAC-SHA256 over the original request bytes."
+    });
+    let proofs: Value =
+        serde_json::from_str(include_str!("proof-openapi.json")).expect("proof catalog");
+    for (path, operation) in proofs.as_object().unwrap() {
+        spec["paths"][path] = operation.clone();
+    }
     spec
 }
 

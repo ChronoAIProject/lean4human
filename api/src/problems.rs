@@ -1,4 +1,5 @@
 use super::*;
+use crate::proofs::{positive_proofs, proof_binding, proof_lookup_filter, sha, ProofRecord};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -75,13 +76,6 @@ fn number(value: &str) -> Option<i64> {
         return None;
     }
     value.parse().ok().filter(|n| *n > 0)
-}
-
-fn oid(value: &str) -> bool {
-    matches!(value.len(), 40 | 64)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn bounded(value: &str, max: usize) -> Result<&str> {
@@ -197,15 +191,12 @@ fn with_proof() -> Document {
     doc! {
         "$lookup": {
             "from": "proofRecords",
-            "let": { "repo": "$repository.id", "digest": "$target.digest" },
+            "let": {
+                "repo": "$repository.id", "installation": "$repository.installationId",
+                "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha"
+            },
             "pipeline": [
-                {"$match": {
-                    "$expr": {"$and": [
-                        {"$eq": ["$repositoryId", "$$repo"]},
-                        {"$eq": ["$targetDigest", "$$digest"]}
-                    ]},
-                    "proofSha": {"$regex": "^[0-9a-f]{40}([0-9a-f]{24})?$"}
-                }},
+                {"$match": proof_lookup_filter()},
                 {"$limit": 1},
                 {"$project": {"_id": 0, "proofSha": 1}}
             ],
@@ -368,9 +359,11 @@ struct Reference {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RepositoryRow {
     id: String,
     url: String,
+    installation_id: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -408,14 +401,6 @@ struct DetailRow {
     references: Vec<Reference>,
     repository: RepositoryRow,
     target: Target,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProofRow {
-    proof_sha: String,
-    #[serde(default)]
-    run_url: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -498,7 +483,7 @@ pub(crate) fn github_link(
 fn proof_cursor(raw: Option<&str>) -> Result<Option<String>> {
     let mut before = None;
     for (key, value) in params(raw)? {
-        if key != "proofBefore" || before.is_some() || !oid(&value) {
+        if key != "proofBefore" || before.is_some() || !sha(&value) {
             return Err(INVALID_QUERY);
         }
         before = Some(value.into_owned());
@@ -532,13 +517,13 @@ async fn detail(
             "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
             "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
             "subjects": 1, "references": 1,
-            "repository.id": 1, "repository.url": 1, "target": 1
+            "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1
         })
         .max_time(MAX_TIME)
         .await?
         .ok_or(MISSING)?;
     let base = repository_url(&row.repository.url).ok_or(INVALID_RECORD)?;
-    if !oid(&row.target.baseline_sha) {
+    if !sha(&row.target.baseline_sha) {
         return Err(INVALID_RECORD);
     }
     let pinned = |path: &str| {
@@ -555,20 +540,24 @@ async fn detail(
         source_url: pinned(&row.target.source_path)?,
         proof_url: pinned(&row.target.proof_path)?,
     };
-    let proofs = app.store.db.collection::<ProofRow>("proofRecords");
-    let mut key = doc! {
-        "repositoryId": row.repository.id,
-        "targetDigest": &row.target.digest,
-        "proofSha": {"$regex": "^[0-9a-f]{40}([0-9a-f]{24})?$"}
-    };
+    let proofs = app.store.proof_records().await?;
+    let key = positive_proofs(proof_binding(
+        row.repository
+            .installation_id
+            .as_deref()
+            .unwrap_or_default(),
+        &row.repository.id,
+        &row.target.id,
+        &row.target.digest,
+        &row.target.baseline_sha,
+    ));
+    let mut page_key = key.clone();
     if let Some(before) = &before {
-        key.get_document_mut("proofSha")
-            .unwrap()
-            .insert("$lt", before);
+        page_key.insert("proofSha", doc! {"$lt": before});
     }
-    let mut history: Vec<ProofRow> = proofs
-        .find(key.clone())
-        .projection(doc! {"_id": 0, "proofSha": 1, "runUrl": 1})
+    let mut history: Vec<ProofRecord> = proofs
+        .find(page_key)
+        .projection(doc! {"_id": 0, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1})
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)
         .max_time(MAX_TIME)
@@ -583,7 +572,6 @@ async fn detail(
         .map(|proof| proof.proof_sha.clone());
     let mut proved = !history.is_empty();
     if !proved && before.is_some() {
-        key.get_document_mut("proofSha").unwrap().remove("$lt");
         proved = proofs
             .find_one(key)
             .projection(doc! {"_id": 0, "proofSha": 1})
@@ -594,18 +582,7 @@ async fn detail(
     let proofs = history
         .into_iter()
         .map(|proof| {
-            let run_url = proof
-                .run_url
-                .as_deref()
-                .and_then(external_url)
-                .filter(|url| {
-                    url.origin() == base.origin()
-                        && url
-                            .path()
-                            .strip_prefix(base.path())
-                            .is_some_and(|suffix| suffix.starts_with("/actions/runs/"))
-                })
-                .map(Into::into);
+            let run_url = proof.run_url(base.as_str());
             Ok(PublicProof {
                 commit_url: github_link(&base, ["commit", &proof.proof_sha])?,
                 proof_sha: proof.proof_sha,

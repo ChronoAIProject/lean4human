@@ -442,7 +442,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let problem = |number: i64, stage, repository, slug| {
         doc! {
             "number": number, "stage": stage, "title": format!("Problem {number}"),
-            "repository": {"id": repository, "url": format!("https://github.com/lean4human/{slug}")},
+            "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
             "target": {"id": "statement", "digest": "pinned", "baselineSha": &baseline,
                 "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
         }
@@ -461,7 +461,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     // Start with exactly the normalized fields from the proof producer.
     let proof = |repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str| {
         doc! {
-            "repositoryId": repository, "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
+            "repositoryId": repository, "installationId": "123", "verdict": "proved", "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
             "targetId": "statement", "targetDigest": "pinned", "baselineSha": &baseline,
             "runId": run, "runAttempt": attempt, "proofSha": sha,
         }
@@ -475,6 +475,12 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     wrong_target.insert("targetId", "other-statement");
     let mut wrong_digest = proof("100", "92", first_id, "40", 1, &"a".repeat(40));
     wrong_digest.insert("targetDigest", "other-digest");
+    let mut wrong_installation = proof("100", "94", first_id, "41", 1, &positive);
+    wrong_installation.insert("installationId", "124");
+    let mut rejected = proof("100", "95", first_id, "42", 1, &positive);
+    rejected.insert("verdict", "refuted");
+    let mut missing_verdict = proof("100", "96", first_id, "43", 1, &positive);
+    missing_verdict.remove("verdict");
     records
         .insert_many([
             proof("100", "42", first_id, "9", 3, &"c".repeat(40)),
@@ -488,6 +494,9 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
             wrong_baseline,
             wrong_target,
             wrong_digest,
+            wrong_installation,
+            rejected,
+            missing_verdict,
             unattributed,
         ])
         .await

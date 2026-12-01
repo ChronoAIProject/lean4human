@@ -7,6 +7,7 @@ mod identity;
 mod problems;
 mod publishing;
 mod provisioning;
+mod proofs;
 mod replay;
 mod store;
 
@@ -56,6 +57,8 @@ pub struct Application {
     org_base: url::Url,
     publisher_org: Option<String>,
     http: reqwest::Client,
+    github_webhook_key: Option<ring::hmac::Key>,
+    github_repository_webhook_key: Option<ring::hmac::Key>,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
@@ -82,11 +85,24 @@ impl Application {
             return Err("invalid L4H_PUBLISHER_ORG_ID".into());
         }
         let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
+        let app_secret = env
+            .get("GITHUB_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        let repository_secret = env
+            .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        if app_secret.is_some() && app_secret == repository_secret {
+            return Err("GitHub App and repository webhooks require distinct secrets".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
             problem_provisioner,
             http,
+            github_webhook_key: app_secret
+                .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
+            github_repository_webhook_key: repository_secret
+                .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             browser,
             github,
             org_base,
@@ -109,6 +125,7 @@ fn router(app: App) -> Router {
         .merge(problems::routes())
         .merge(publishing::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
+        .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

@@ -17,7 +17,6 @@ const BAD_RECORD: ApiError = ApiError(
 );
 const BINDING_CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "github_binding_changed");
 const DECIMAL: &str = r"^[1-9][0-9]{0,19}\z";
-const SHA: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
 
 #[derive(Default)]
 pub(crate) struct AccountContributions {
@@ -109,10 +108,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
     let mut filter = doc! {
         "author.githubId": github_id,
         "$expr": { "$eq": ["$author.githubId", github_id] },
-        "repositoryId": { "$regex": DECIMAL },
         "pullRequestNumber": { "$regex": DECIMAL },
-        "proofSha": { "$regex": SHA },
-        "baselineSha": { "$regex": SHA },
         "runId": { "$regex": DECIMAL },
         "runAttempt": { "$type": ["int", "long"], "$gt": 0 },
     };
@@ -123,12 +119,12 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
         ]);
     }
     vec![
-        doc! { "$match": filter },
+        doc! { "$match": proofs::positive_proofs(filter) },
         doc! { "$lookup": {
             "from": "proofProblems",
             "localField": "repositoryId",
             "foreignField": "repository.id",
-            "let": { "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha" },
+            "let": { "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha" },
             "pipeline": [
                 { "$match": {
                     "stage": "ready",
@@ -138,6 +134,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
                     "target.id": { "$type": "string", "$ne": "" },
                     "target.digest": { "$type": "string", "$ne": "" },
                     "$expr": { "$and": [
+                        { "$eq": ["$repository.installationId", "$$installation"] },
                         { "$eq": ["$target.id", "$$targetId"] },
                         { "$eq": ["$target.digest", "$$digest"] },
                         { "$eq": ["$target.baselineSha", "$$baseline"] },

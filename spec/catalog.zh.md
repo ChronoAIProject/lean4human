@@ -2,6 +2,16 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
+## 查询固定目标的已验证证明及贡献者
+
+`lean4human/proof-history`
+
+门户保存已发布目标的已验证证明提交，并提供原始 CI 运行次数和 PR 链接。
+
+- GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。公开历史在核对固定目标的正向回执后显示「已证明」。
+- 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
+- 以 PR 作者的 GitHub 数字 ID 补充署名，并匹配当前账户绑定。
+
 ## 从绿色模板首次安装
 
 `template/install-new-template-host`
@@ -146,4 +156,4 @@
 
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，选一个或多个学科，按证明状态和分页浏览。默认展示待证明题，只有已就绪的题可被访问。
 - 访客可分享带语言和题号的永久链接。详情显示冻结的题目原文、假设、完整 Lean 陈述和自由文本来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件和证明文件。
-- 已证明状态来自与仓库 ID 和固定目标摘要匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 已证明状态来自与登记的安装、仓库及固定目标 ID、摘要与基线 SHA匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
