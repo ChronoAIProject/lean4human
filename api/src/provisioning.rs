@@ -1,0 +1,370 @@
+mod github;
+
+use github::{Failure, FailureCode, GitHub, Repository, TemplatePin, ORGANIZATION};
+use mongodb::{
+    bson::{doc, oid::ObjectId, serialize_to_document},
+    options::{CollectionOptions, WriteConcern},
+    Collection, Database,
+};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+
+pub use github::ConfigError;
+
+pub struct ProblemProvisioner {
+    problems: Collection<Publication>,
+    github: Option<GitHub>,
+}
+
+#[derive(Debug)]
+pub enum ResumeError {
+    Database,
+    NotPublished,
+    Changed,
+}
+
+#[derive(Debug, Deserialize)]
+struct Publication {
+    number: i64,
+    provisioning: Option<Status>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Status {
+    revision: i64,
+    #[serde(flatten)]
+    checkpoint: Checkpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Failure>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "step",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum Checkpoint {
+    Preparing,
+    CreatingRepository {
+        intent: Intent,
+    },
+    VerifyingInitialTree {
+        intent: Intent,
+        repository_id: String,
+    },
+    AwaitingTarget {
+        intent: Intent,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Intent {
+    owner_id: String,
+    template: TemplatePin,
+    description: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifiedRepository {
+    id: String,
+    url: String,
+    default_branch: String,
+    initial_commit_sha: String,
+    initial_tree_sha: String,
+}
+
+impl ProblemProvisioner {
+    pub fn new(db: &Database, settings: &crate::Settings) -> Result<Self, ConfigError> {
+        let options = CollectionOptions::builder()
+            .write_concern(
+                WriteConcern::builder()
+                    .w(mongodb::options::Acknowledgment::Majority)
+                    .journal(true)
+                    .build(),
+            )
+            .build();
+        Ok(Self {
+            problems: db.collection_with_options("proofProblems", options),
+            github: GitHub::new(settings)?,
+        })
+    }
+
+    /// Called after the admin flow has authorized access and frozen a numbered publication.
+    /// An explicit retry resumes the persisted step for that same MongoDB object.
+    pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
+        let mut filter = doc! {
+            "_id": id,
+            "number": {"$type": "long", "$gt": 0_i64},
+            "stage": {"$in": ["queued", "provisioning", "failed"]},
+        };
+        let publication = self
+            .problems
+            .find_one(filter.clone())
+            .projection(doc! {"number": 1, "provisioning": 1})
+            .await
+            .map_err(|_| ResumeError::Database)?
+            .ok_or(ResumeError::NotPublished)?;
+        filter.insert("number", doc! {"$type": "long", "$eq": publication.number});
+        let status = match publication.provisioning {
+            Some(status) => {
+                filter.insert("provisioning.revision", status.revision);
+                status
+            }
+            None => {
+                filter.insert("provisioning", doc! {"$exists": false});
+                Status {
+                    revision: 0,
+                    checkpoint: Checkpoint::Preparing,
+                    error: None,
+                }
+            }
+        };
+        if matches!(status.checkpoint, Checkpoint::AwaitingTarget { .. }) {
+            return Ok(status);
+        }
+        let mut attempt = Attempt {
+            service: self,
+            name: format!("problem-{:06}", publication.number),
+            filter,
+            status,
+        };
+        match attempt.run().await {
+            Ok(status) => Ok(status),
+            Err(AttemptError::State(error)) => Err(error),
+            Err(AttemptError::GitHub(error)) => attempt.record_failure(error).await,
+        }
+    }
+}
+
+struct Attempt<'a> {
+    service: &'a ProblemProvisioner,
+    name: String,
+    filter: mongodb::bson::Document,
+    status: Status,
+}
+
+enum AttemptError {
+    State(ResumeError),
+    GitHub(Failure),
+}
+
+impl From<ResumeError> for AttemptError {
+    fn from(error: ResumeError) -> Self {
+        Self::State(error)
+    }
+}
+
+impl From<Failure> for AttemptError {
+    fn from(error: Failure) -> Self {
+        Self::GitHub(error)
+    }
+}
+
+impl From<FailureCode> for AttemptError {
+    fn from(error: FailureCode) -> Self {
+        Self::GitHub(error.into())
+    }
+}
+
+impl Attempt<'_> {
+    async fn run(&mut self) -> Result<Status, AttemptError> {
+        let github = self
+            .service
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let session = github.installation().await?;
+        let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
+            Checkpoint::Preparing => {
+                if session.repository(&self.name).await?.is_some() {
+                    return Err(FailureCode::RepositoryConflict.into());
+                }
+                let template = github.template_pin().await?;
+                let mut random = [0_u8; 16];
+                SystemRandom::new()
+                    .fill(&mut random)
+                    .map_err(|_| FailureCode::CreationIdentityUnavailable)?;
+                let description = format!(
+                    "Lean4Human publication {}",
+                    base64::Engine::encode(
+                        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                        random
+                    )
+                );
+                let intent = Intent {
+                    owner_id: session.owner_id.clone(),
+                    template,
+                    description,
+                };
+                // Only the writer of the durable intent may submit this creation request.
+                self.advance(Checkpoint::CreatingRepository {
+                    intent: intent.clone(),
+                })
+                .await?;
+                let repository = match session.generate(&self.name, &intent.description).await {
+                    Ok(repository) => repository,
+                    Err(error) if error.definitely_rejected() => {
+                        return self
+                            .persist(self.transition(Checkpoint::Preparing, Some(error)), None)
+                            .await
+                            .map_err(Into::into);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                (intent, repository, None)
+            }
+            Checkpoint::CreatingRepository { intent } => {
+                if session.owner_id != intent.owner_id {
+                    return Err(FailureCode::InstallationScope.into());
+                }
+                let repository = session
+                    .repository(&self.name)
+                    .await?
+                    .ok_or(FailureCode::CreationUnconfirmed)?;
+                (intent, repository, None)
+            }
+            Checkpoint::VerifyingInitialTree {
+                intent,
+                repository_id,
+            } => {
+                if session.owner_id != intent.owner_id {
+                    return Err(FailureCode::InstallationScope.into());
+                }
+                let repository = session
+                    .repository(&self.name)
+                    .await?
+                    .ok_or(FailureCode::RepositoryUnavailable)?;
+                (intent, repository, Some(repository_id))
+            }
+            Checkpoint::AwaitingTarget { .. } => unreachable!("resume returns the saved status"),
+        };
+
+        self.check_identity(&repository, &intent, expected_id.as_deref())?;
+        let repository_id = repository.id.to_string();
+        if expected_id.is_none() {
+            self.advance(Checkpoint::VerifyingInitialTree {
+                intent: intent.clone(),
+                repository_id: repository_id.clone(),
+            })
+            .await?;
+        }
+        let commit = session.initial_commit(&repository).await?;
+        if !commit.parents.is_empty() || commit.commit.tree.sha != intent.template.tree_sha {
+            return Err(FailureCode::InitialTreeMismatch.into());
+        }
+        let verified = VerifiedRepository {
+            id: repository_id,
+            url: format!("https://github.com/{ORGANIZATION}/{}", self.name),
+            default_branch: repository.default_branch,
+            initial_commit_sha: commit.sha,
+            initial_tree_sha: intent.template.tree_sha.clone(),
+        };
+        self.persist(
+            self.transition(Checkpoint::AwaitingTarget { intent }, None),
+            Some(verified),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    fn check_identity(
+        &self,
+        repository: &Repository,
+        intent: &Intent,
+        expected_id: Option<&str>,
+    ) -> Result<(), Failure> {
+        let identity_matches = repository.id != 0
+            && repository.owner.id.to_string() == intent.owner_id
+            && repository.owner.login == ORGANIZATION
+            && repository.full_name == format!("{ORGANIZATION}/{}", self.name)
+            && !repository.private
+            && repository
+                .visibility
+                .as_deref()
+                .is_none_or(|value| value == "public")
+            && repository
+                .template_repository
+                .as_ref()
+                .is_none_or(|template| template.id.to_string() == intent.template.id);
+        let creation_matches = match expected_id {
+            Some(id) => repository.id.to_string() == id,
+            None => repository.description.as_deref() == Some(intent.description.as_str()),
+        };
+        if identity_matches && creation_matches {
+            Ok(())
+        } else {
+            Err(FailureCode::RepositoryConflict.into())
+        }
+    }
+
+    async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {
+        self.status = self
+            .persist(self.transition(checkpoint, None), None)
+            .await?;
+        self.filter.remove("provisioning");
+        self.filter
+            .insert("provisioning.revision", self.status.revision);
+        Ok(())
+    }
+
+    fn transition(&self, checkpoint: Checkpoint, error: Option<Failure>) -> Status {
+        Status {
+            revision: self.status.revision + 1,
+            checkpoint,
+            error,
+        }
+    }
+
+    async fn record_failure(&self, error: Failure) -> Result<Status, ResumeError> {
+        // A failed read on another replica must leave a concurrent successful transition valid.
+        self.persist(
+            Status {
+                revision: self.status.revision,
+                checkpoint: self.status.checkpoint.clone(),
+                error: Some(error),
+            },
+            None,
+        )
+        .await
+    }
+
+    async fn persist(
+        &self,
+        status: Status,
+        repository: Option<VerifiedRepository>,
+    ) -> Result<Status, ResumeError> {
+        let stage = if status.error.is_some() {
+            "failed"
+        } else {
+            "provisioning"
+        };
+        let mut fields = doc! {
+            "stage": stage,
+            "provisioning": serialize_to_document(&status).map_err(|_| ResumeError::Database)?,
+        };
+        if let Some(repository) = repository {
+            fields.insert(
+                "repository",
+                serialize_to_document(&repository).map_err(|_| ResumeError::Database)?,
+            );
+        }
+        let result = self
+            .service
+            .problems
+            .update_one(self.filter.clone(), doc! {"$set": fields})
+            .await
+            .map_err(|_| ResumeError::Database)?;
+        if result.matched_count == 1 {
+            Ok(status)
+        } else {
+            Err(ResumeError::Changed)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/provisioning.rs"]
+mod tests;

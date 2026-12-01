@@ -87,6 +87,19 @@
       ]
     },
     {
+      "id": "app/numbered-repository-provisioning",
+      "title": "Provision a repository for a numbered problem",
+      "behavior": "Provision a public lean4human/problem-NNNNNN repository from the registered public proof template using the publishing organization's GitHub App. Keep the permanent problem number and durable creation evidence across retries.",
+      "acceptance": [
+        "Before generation, verify that the installation covers newly created repositories and that the source is a public template. Save its default-branch commit and tree alongside a creation identifier.",
+        "After an ambiguous generation response, recover the same repository only when remote metadata binds it to the persisted creation. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
+        "Record the positive repository ID as a decimal string and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/6"
+      ]
+    },
+    {
       "id": "app/nyx-assistant",
       "title": "Use Nyx Assistant for text, voice and portal actions",
       "behavior": "Visitors authorize an Assistant key for text chat and temporary voice, and can act on the portal through the same registered page tools in either mode.",

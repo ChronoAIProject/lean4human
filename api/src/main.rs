@@ -5,6 +5,7 @@ mod github;
 mod identity;
 mod problems;
 mod publishing;
+mod provisioning;
 mod replay;
 mod store;
 
@@ -41,9 +42,10 @@ const DENIED: ApiError = ApiError(StatusCode::FORBIDDEN, "forbidden");
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "visibility_conflict");
 const LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "sign_in_required");
 const METHOD: ApiError = ApiError(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
-struct Application {
+pub struct Application {
     config: catalog::AppConfig,
     spec: Value,
+    pub problem_provisioner: provisioning::ProblemProvisioner,
     store: store::Store,
     public_problems: problems::PublicProblems,
     identity: identity::Verifier,
@@ -77,9 +79,11 @@ impl Application {
         if publisher_org.as_deref().is_some_and(|id| !auth::org_id(id)) {
             return Err("invalid L4H_PUBLISHER_ORG_ID".into());
         }
+        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
         Ok(Arc::new(Self {
             config,
             spec,
+            problem_provisioner,
             http,
             browser,
             github,

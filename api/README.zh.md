@@ -107,3 +107,11 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其评论放在同一文档，使独立 MongoDB 实例也能以原子操作核对可见范围并写入。每个话题最多 1,000 条评论，每条最多 2,000 个 Unicode 码点。空数据库的 `GET /api/v1/threads?space=public` 返回空列表。每次代理调用都核对签名主体。签名主体与所属组织匹配时可读取组织内部话题。需要组织角色的写入还须转发 NyxID 访问令牌，API 核对令牌主体并查询当前成员角色。成员可在组织内部发帖和编辑自己的话题，管理员可以代表组织公开话题。上面的服务登记默认关闭访问令牌转发。网页写入使用浏览器会话。[浏览器 OAuth](oauth.zh.md) · [MongoDB 配置](../infra/chrono-cd/README.zh.md#mongodb)
 
 在 `api/` 目录运行 `cargo test --locked`。启动本地 MongoDB 和启用 AOF 的 Redis 后，运行 `TEST_MONGODB_URI=mongodb://127.0.0.1:27018 TEST_REDIS_URL=redis://127.0.0.1:26379 cargo test --locked -- --ignored` 验证数据库行为。CI 启动这两个服务，再通过实际 API 镜像读取公开话题列表。
+
+## 为编号命题创建证明仓库
+
+API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。为 API 服务同时配置三项即可启用。安装必须属于 `lean4human`，覆盖包括新仓在内的全部仓库，并具备 Administration 写入和 Contents 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
+
+#5 的管理员发布和重试处理程序应先保存已冻结的编号命题，再调用 `app.problem_provisioner.resume(problem_id)`。服务从 MongoDB 恢复并保存 `provisioning.step` 及当次 `provisioning.error`。建仓响应不明时，服务按原仓名读取 GitHub 仓库简介中的创建标识。GitHub 仍返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。若服务在记录意图后、发送请求前退出，处置前需先核实远端结果。
+
+仓库的无父初始提交与已保存的模板树一致后，服务记录仓库，后台可以显示 `awaiting_target`。接通发布流程、初始化及读回目标验证仍依赖 #5 和模板仓的工作区与固定目标接口。公共目录只展示 `ready` 的题目。[管理员发布](https://github.com/the-omega-institute/lean4human/issues/5) · [模板工作区](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [固定目标](https://github.com/the-omega-institute/lean4human-prover-template/issues/3)

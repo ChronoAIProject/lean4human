@@ -20,6 +20,7 @@
 | 公开题库页面 | `web/index.html`、`web/src/main.tsx`、`web/src/locale.ts`、`web/src/locale.test.ts`、`web/src/problems.ts`、`web/src/ProblemsPage.tsx`、`web/src/problems.css`、`web/src/messages/en/problems.json`、`web/src/messages/zh/problems.json` | 访客搜索题库，经带语言和编号的链接阅读题目原文、文献、固定版本的 GitHub 文件和已验证证明。已登记的网页检查覆盖语言链接和请求参数。 |
 | 讨论存储与路由 | `api/src/store.rs`、`api/src/discussions.rs`、`api/tests/behavior.rs` | MongoDB 驱动保存话题和评论。API 使用已存的所有者、当前角色及可见范围判定读写权限。Rust 验收用例在临时数据库核对持久化、角色变化、分页和并发公开 |
 | 事件溯源 | `api/Cargo.toml`、`api/Cargo.lock`、`api/src/replay.rs` | ReplayGuard 通过 chrono-kameo-es 执行命令。上游维护 EventStore、StateStore、异步写回队列及投影实现。宿主验证身份及重启恢复。 |
+| 编号仓库供应 | `api/src/main.rs`、`api/src/provisioning.rs`、`api/src/provisioning/github.rs`、`api/tests/provisioning.rs`、`api/README.md`、`api/README.zh.md`、`spec/catalog.json`、`spec/catalog.zh.md` | API 读取 `proofProblems` 中已授权发布的编号命题和 GitHub App 配置，为管理员发布与目标初始化流程保存建仓及初始树证据。登记的 API 检查用 Rust HTTP 模拟和临时 MongoDB 数据库验证重启、并发、GitHub 失败及元数据。 |
 | NyxID | `api/src/identity.rs`、`api/src/replay.rs`、`api/README.md`、`api/README.zh.md` | 校验代理签名断言并由 Kameo actor 和共享事件日志判重，支持 MongoDB 快照恢复及可选的空闲日志清理。应用开发者用接入指南配置服务和调用 /api/v1/me |
 | 镜像 | `.dockerignore`、`api/Dockerfile`、`web/Dockerfile`、`web/nginx.conf` | 从仓库根构建独立 web 和 API 镜像，由 CI 及发布工作流消费，运行时供平台探测并路由 |
 | 部署 | `infra/chrono-cd/release.mjs`、`.github/workflows/publish.yml`、`infra/chrono-cd/README.md`、`infra/chrono-cd/README.zh.md` | 开发者在派生仓指定目标，Actions 使用构建摘要生成创建规格和更新补丁。创建规格申请托管 MongoDB，并为 API 绑定数据库环境。工件保留 7 天，开发者可从运行 Summary 取得实际部署命令 |
