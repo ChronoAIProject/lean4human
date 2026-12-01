@@ -89,7 +89,7 @@ fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
         issuer: Some("https://issuer.test".into()),
     };
     let mut h = HeaderMap::new();
-    h.insert("origin", ORIGIN.parse().unwrap());
+    h.insert("origin", b.origin.parse().unwrap());
     h.insert(
         "cookie",
         format!(
