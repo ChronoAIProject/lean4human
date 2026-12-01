@@ -54,7 +54,7 @@
       "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
       "acceptance": [
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out. An unconfigured fork links to setup.",
-        "NyxID can discover OpenAPI operations and call the current-caller endpoint with verified proxy identity."
+        "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection."
       ]
     },
     {
@@ -64,7 +64,7 @@
       "acceptance": [
         "Anyone can read public threads and comments. Any signed-in browser user can reply, including people outside the publishing organization. Only the owner can access a private personal thread.",
         "Current organization viewers can read internal threads. Members can also create internal threads and comment. Admins can manage and publish organization threads. A revoked role loses its access, and an unavailable role lookup grants no organization privileges.",
-        "Thread lists, details and comments enforce the stored owner and audience. The API requires a same-origin signed-in browser for writes. A verified proxy identity can read the resources available to that subject.",
+        "Thread lists, details and comments enforce the stored owner and audience. Signed NyxID proxy subjects can create threads, reply and edit within the same ownership, organization role and audience rules. Deletion requires a same-origin signed-in browser.",
         "Unpublished replies remain confidential during concurrent publication and posting. Publishing an existing restricted thread requires deleting its comments first. The API rejects a reply or edit submitted with the previous audience.",
         "A standalone MongoDB persists threads across API restarts. One thread and its bounded comments share a document so a single write can check the audience and update the content together. CI exercises role changes, visibility races and pagination against MongoDB, and reads the public feed through the built API image."
       ],

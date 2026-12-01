@@ -12,7 +12,7 @@
 | 网页 | `web/package.json`、`web/package-lock.json`、`web/tsconfig.json`、`web/vite.config.ts`、`web/index.html` | npm 安装锁定依赖，Vite 在本地代理 /api，在发布时编译 TypeScript 并输出 dist |
 | 网页 | `web/src/main.tsx`、`web/src/LanguageSwitcher.tsx`、`web/src/AppPage.tsx`、`web/src/Studio.tsx`、`web/src/config.ts` | 浏览器以 /api/app 为默认值；首页按配置布局，工作室读写本地草稿并导出新仓配置 |
 | 网页 | `web/src/styles.css`, `web/src/corporate.css`, `web/src/navigation.css`、`web/src/Orbit.tsx`、`web/public/font-licenses.txt` | 布局、主题及画布读取当前选择；浏览器加载本地打包的字体，随网页提供字体许可 |
-| API | `api/Cargo.toml`、`api/Cargo.lock`、`api/rust-toolchain.toml`、`api/src/main.rs`、`api/src/catalog.rs`, `api/src/discussion-openapi.json` | Cargo 按锁文件构建 Axum 服务；配置驱动同源元数据、探针与供 NyxID 发现的操作 |
+| API | `api/Cargo.toml`、`api/Cargo.lock`、`api/rust-toolchain.toml`、`api/src/main.rs`、`api/src/catalog.rs`, `api/src/discussion-openapi.json` | Cargo 按锁文件构建 Axum 服务；配置驱动同源元数据、探针、完整 HTTP 参考及按同一套 OpenAPI 安全要求生成的 NyxID 发现文档 |
 | 讨论存储与路由 | `api/src/store.rs`、`api/src/discussions.rs`、`api/tests/behavior.rs` | MongoDB 驱动保存话题和评论。API 使用已存的所有者、当前角色及可见范围判定读写权限。Rust 验收用例在临时数据库核对持久化、角色变化、分页和并发公开 |
 | 事件溯源 | `api/Cargo.toml`、`api/Cargo.lock`、`api/src/replay.rs` | ReplayGuard 通过 chrono-kameo-es 执行命令。上游维护 EventStore、StateStore、异步写回队列及投影实现。宿主验证身份及重启恢复。 |
 | NyxID | `api/src/identity.rs`、`api/src/replay.rs`、`api/README.md`、`api/README.zh.md` | 校验代理签名断言并由 Kameo actor 和共享事件日志判重，支持 MongoDB 快照恢复及可选的空闲日志清理。应用开发者用接入指南配置服务和调用 /api/v1/me |
@@ -23,7 +23,7 @@
 | 部署检查 | `infra/chrono-cd/release.test.mjs`、`.github/workflows/deploy-check.yml` | 修改规格、发布流程或权限时，运行部署检查中登记的三个 Node 测试文件，验证目标、镜像、验收和权限边界 |
 | CD | `infra/chrono-cd/deploy.mjs`、`infra/chrono-cd/deploy.test.mjs` | production 作业消费本仓发布工件，通过受限 Key 对目标应用更新并验收实际运行的镜像；JavaScript 请求 mock 验证错误和重试行为 |
 | 凭据 | `infra/chrono-cd/scope.mjs`、`infra/chrono-cd/scope.test.mjs`、`infra/chrono-cd/credentials.md`、`infra/chrono-cd/credentials.zh.md` | 派生仓维护者通过线上规格与 NyxID 操作清单生成 Key 范围，Node 测试核对精确目标；生产 Key 只放 GitHub 环境 Secret |
-| 讨论身份 | `api/src/auth.rs`、`api/tests/behavior.rs` | API 接受已验证的浏览器会话或代理签名主体读取话题，核对 OAuth 主体并向 NyxID 查询当前组织角色。Rust 请求模拟覆盖角色和上游服务故障 |
+| 讨论身份 | `api/src/auth.rs`、`api/tests/behavior.rs` | API 接受已验证的浏览器会话或代理签名主体读取、发帖、回复和编辑，核对 OAuth 主体并向 NyxID 查询当前组织角色。Rust 请求模拟覆盖角色和上游服务故障 |
 | 浏览器登录 | `api/src/auth.rs`、`api/tests/behavior.rs`、`api/oauth.md`、`api/oauth.zh.md` | 开发者配置客户端，API 完成 OIDC 登录，将限时的组织查询授权加密存入 MongoDB，退出时删除授权。Rust 测试验证提供方响应、Cookie 和授权生命周期 |
 | 讨论区页面 | `web/src/DiscussionsPage.tsx`、`web/src/discussions.ts`、`web/src/discussions.test.ts`、`web/src/discussions.css`、`web/src/messages/en/discussions.json`、`web/src/messages/zh/discussions.json` | 浏览器读取当前身份、话题、回复及可用操作。用户在所选语言的页面切换空间、发布或回复。TypeScript 测试核对 API 请求、过期的可见范围及错误处理 |
 | 账号页面 | `web/src/AccountPage.tsx`、`web/src/account.ts`、`web/src/account.test.ts`、`web/src/useBrowserAccount.ts` | 门户和助手工具共用浏览器会话、登录及退出操作。TypeScript 测试核对会话响应及异常行为 |

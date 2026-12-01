@@ -31,7 +31,7 @@ manage_roadmap: true
 project_guide: '模板的前后端、chrono-cd 发布入口和验证命令见[应用登记](.chrono-harness/FILEMAP.md)。本地开发运行 `mise run app-dev`。'
 publisher_workflow: Release
 release_plan: {}
-repository: "ChronoAIProject/chrono-app-template"
+repository: "the-omega-institute/lean4human"
 required_check: check
 tool_install_channels: preview
 tool_versions: {}

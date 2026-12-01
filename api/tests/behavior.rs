@@ -17,8 +17,8 @@ const ORIGIN: &str = "https://portal.example";
 static SIGNER: LazyLock<jsonwebtoken::EncodingKey> = LazyLock::new(|| {
     let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
     let der: Pkcs8V1Der<'_> = key.as_der().unwrap();
-    let info = pkcs8::PrivateKeyInfo::try_from(der.as_ref()).unwrap();
-    jsonwebtoken::EncodingKey::from_rsa_der(info.private_key)
+    let info = pkcs8::PrivateKeyInfoRef::try_from(der.as_ref()).unwrap();
+    jsonwebtoken::EncodingKey::from_rsa_der(info.private_key.as_bytes())
 });
 fn signed(claims: &Value) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
@@ -107,6 +107,39 @@ async fn mongo_app() -> App {
         format!("rust_api_test_{}", ObjectId::new()),
     );
     Application::new(defaults(), &e).await.unwrap()
+}
+
+#[tokio::test]
+async fn nyxid_discovery_describes_proxy_calls() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let headers = HeaderMap::new();
+    let doc = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    let paths = &doc["paths"];
+    assert_eq!(paths["/api/v1/me"]["get"]["operationId"], "getMyIdentity");
+    assert_eq!(paths["/api/app"]["get"]["operationId"], "getAppConfig");
+    let thread = &paths["/api/v1/threads/{threadId}"];
+    assert_eq!(thread["get"]["operationId"], "getDiscussionThread");
+    assert_eq!(thread["parameters"][0]["name"], "threadId");
+    assert_eq!(thread["get"]["security"], json!([{}, {"NyxIDProxy": []}]));
+    for (path, method) in [
+        ("/api/v1/threads", "post"),
+        ("/api/v1/threads/{threadId}", "patch"),
+        ("/api/v1/threads/{threadId}/comments", "post"),
+        ("/api/v1/threads/{threadId}/comments/{commentId}", "patch"),
+    ] {
+        assert_eq!(paths[path][method]["security"], json!([{"NyxIDProxy": []}]));
+        assert!(paths[path].get("delete").is_none());
+    }
 }
 
 #[tokio::test]
@@ -244,7 +277,26 @@ async fn default_proxy_validates_signature_claims_and_single_use() {
 }
 
 async fn proxy_contract(redis_url: Option<String>) {
-    let keys = MockServer::start(Router::new().route("/keys", get(jwks))).await;
+    let keys = MockServer::start(
+        Router::new()
+            .route("/keys", get(jwks))
+            .route(
+                "/oauth/userinfo",
+                get(|| async { Json(json!({"sub":"alice"})) }),
+            )
+            .route(
+                "/api/v1/orgs/org/authorization",
+                get(|h: HeaderMap| async move {
+                    let role = match h["authorization"].to_str().unwrap() {
+                        "Bearer member-token" => "member",
+                        "Bearer viewer-token" => "viewer",
+                        _ => panic!("unexpected role credential"),
+                    };
+                    Json(json!({"id":"org","your_role":role}))
+                }),
+            ),
+    )
+    .await;
     let mut e: Settings = [
         ("NYXID_SERVICE_ID", "service"),
         ("NYXID_JWT_ISSUER", "https://id.example"),
@@ -267,10 +319,9 @@ async fn proxy_contract(redis_url: Option<String>) {
     }
     let replica = || async {
         let mut app = Application::new(defaults(), &e).await.unwrap();
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .identity
-            .test_key_url(keys.url.join("keys").unwrap());
+        let state = Arc::get_mut(&mut app).unwrap();
+        state.org_base = keys.url.clone();
+        state.identity.test_key_url(keys.url.join("keys").unwrap());
         app
     };
     let a = replica().await;
@@ -321,13 +372,105 @@ async fn proxy_contract(redis_url: Option<String>) {
     s.replace_range(i..i + 1, if &s[i..i + 1] == "A" { "B" } else { "A" });
     malformed.insert("x-nyxid-identity-token", s.parse().unwrap());
     expect(&a, M::GET, "/api/v1/me", &malformed, Value::Null, 401).await;
+    let fresh = |subject: &str| {
+        let mut c = claims.clone();
+        c["jti"] = json!(ObjectId::new().to_hex());
+        c["sub"] = json!(subject);
+        make(&c)
+    };
+    let create = json!({"title":"Agent topic","body":"first","ownerType":"personal"});
+    let first_call = fresh("alice");
+    let row = expect(
+        &a,
+        M::POST,
+        "/api/v1/threads",
+        &first_call,
+        create.clone(),
+        201,
+    )
+    .await;
+    expect(&a, M::POST, "/api/v1/threads", &first_call, create, 401).await;
+    let thread = &row["thread"];
+    assert_eq!(thread["ownerId"], "alice");
+    assert_eq!(
+        thread["permissions"],
+        json!({"edit":true,"changeVisibility":true,"comment":true,"delete":false})
+    );
+    let path = format!("/api/v1/threads/{}", thread["id"].as_str().unwrap());
+    let reply_path = format!("{path}/comments");
+    let edit = json!({"body":"edited","expectedVisibility":"private"});
+    expect(&a, M::PATCH, &path, &fresh("bob"), edit.clone(), 404).await;
+    expect(&a, M::PATCH, &path, &fresh("alice"), edit.clone(), 200).await;
+    let reply = expect(&a, M::POST, &reply_path, &fresh("alice"), edit.clone(), 201).await;
+    let comment = &reply["comment"];
+    assert_eq!(comment["permissions"], json!({"edit":true,"delete":false}));
+    let comment_path = format!("{reply_path}/{}", comment["id"].as_str().unwrap());
+    expect(
+        &a,
+        M::PATCH,
+        &comment_path,
+        &fresh("alice"),
+        json!({"body":"revised","expectedVisibility":"private"}),
+        200,
+    )
+    .await;
+    expect(
+        &a,
+        M::POST,
+        &reply_path,
+        &fresh("alice"),
+        json!({"body":"stale","expectedVisibility":"public"}),
+        409,
+    )
+    .await;
+    for target in [&path, &comment_path] {
+        expect(&a, M::DELETE, target, &fresh("alice"), Value::Null, 403).await;
+    }
+    let readback = expect(&a, M::GET, &reply_path, &fresh("alice"), Value::Null, 200).await;
+    assert_eq!(readback["comments"][0]["body"], "revised");
+    let org_create =
+        json!({"ownerType":"organization","orgId":"alice","title":"internal","body":"test"});
     expect(
         &a,
         M::POST,
         "/api/v1/threads",
-        &make(&claims),
-        Value::Null,
+        &fresh("alice"),
+        org_create,
         403,
+    )
+    .await;
+    let forwarded = |subject, token| {
+        let mut h = fresh(subject);
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h
+    };
+    let internal =
+        json!({"ownerType":"organization","orgId":"org","title":"internal","body":"text"});
+    expect(
+        &a,
+        M::POST,
+        "/api/v1/threads",
+        &forwarded("alice", "member-token"),
+        internal.clone(),
+        201,
+    )
+    .await;
+    expect(
+        &a,
+        M::POST,
+        "/api/v1/threads",
+        &forwarded("alice", "viewer-token"),
+        internal.clone(),
+        403,
+    )
+    .await;
+    expect(
+        &a,
+        M::POST,
+        "/api/v1/threads",
+        &forwarded("bob", "member-token"),
+        internal,
+        401,
     )
     .await;
     a.store.db.drop().await.unwrap();

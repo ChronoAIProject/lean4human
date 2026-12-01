@@ -2,20 +2,20 @@
 
 **English** · [简体中文](README.zh.md)
 
-Agents can read your app's published configuration and their verified identity through NyxID. The service describes these and its discoverable discussion operations at `GET /api/openapi.json`. When adding business operations, update the HTTP handler and OpenAPI definition in the same change. [HTTP routes](src/main.rs) · [OpenAPI definition](src/catalog.rs) · [Browser sign-in](oauth.md)
+Agents can read your app's published configuration and their verified identity through NyxID. Register `GET /api/nyxid/openapi.json` to expose operations whose OpenAPI security allows public or signed proxy calls. The portal’s full HTTP reference, including browser-session operations, is at `GET /api/openapi.json`. When adding business operations, update the HTTP handler and OpenAPI definition in the same change. [HTTP routes](src/main.rs) · [OpenAPI definition](src/catalog.rs) · [Browser sign-in](oauth.md)
 
 ## Register the connection
 
-Set `APP_URL` to the HTTPS origin in chrono-cd's deployment response, without the trailing slash. Choose a `SERVICE_SLUG`. Use `nyxid service list --output json` to check for an existing connection with that slug and endpoint. You can configure an existing connection directly. For a new organization connection, get its UUID from `nyxid org list --output json` and add `--org <organization UUID>` to the add command. [Deploy your app](../infra/chrono-cd/README.md)
+Set `APP_URL` to the HTTPS origin in chrono-cd's deployment response, without the trailing slash. Choose a `SERVICE_SLUG`. Use `nyxid service list --output json` to check for an existing connection with that slug and endpoint. For an existing connection, use its ID with `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"` after the new URL is deployed. This retains the connection ID and its grants. For a new organization connection, get its UUID from `nyxid org list --output json` and add `--org <organization UUID>` to the add command. [Deploy your app](../infra/chrono-cd/README.md)
 
 ```sh
 nyxid service add --custom --slug "$SERVICE_SLUG" --label "$SERVICE_SLUG" \
-  --endpoint-url "$APP_URL" --openapi-spec-url "$APP_URL/api/openapi.json" \
+  --endpoint-url "$APP_URL" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json" \
   --auth-method none --output json
 nyxid catalog endpoints "$SERVICE_SLUG" --output json
 ```
 
-Save the creation response's `id` as `SERVICE_ID`. Discovery should include `GET /api/app`, `GET /api/v1/me` and the published discussion reads. Run `nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json` to check the deployed name, layout and theme.
+Save the creation response's `id` as `SERVICE_ID`. Discovery should include `GET /api/app`, `GET /api/v1/me` and the published discussion reads, posts and edits. Run `nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json` to check the deployed name, layout and theme.
 
 Sign in to NyxID as the connection's owner or an organization admin. Open `https://nyxid.ai/keys/<SERVICE_ID>`. The console’s authenticated connection API accepts the JWT propagation settings. In that console page's developer tools, replace the two example values and run the request. A successful response returns HTTP 200, your connection ID, `jwt` and your app's HTTPS origin as the audience. [NyxID connection API](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/handlers/keys.rs) · [Console authentication](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/frontend/src/lib/api-client.ts)
 
@@ -57,7 +57,19 @@ jq -n --arg service "$API_SERVICE" --arg issuer "$ISSUER" --arg keys "$JWKS" \
 Once chrono-cd reports the API ready, request your identity through the connection. The response contains the calling NyxID `subject` and the registered `serviceId`.
 
 ```sh
+nyxid mcp discover --output json | jq --arg slug "$SERVICE_SLUG" --arg id "$SERVICE_ID" '.services[] | select(.service_slug == $slug and .service_id == $id) | .endpoints[] | {method, path}'
 nyxid proxy request "$SERVICE_SLUG" api/v1/me --via-service "$SERVICE_ID" --output json
+nyxid proxy request "$SERVICE_SLUG" 'api/v1/threads?space=public' --via-service "$SERVICE_ID" --output json
+```
+
+The public feed returns a `threads` array, which can be empty. Use the calling agent’s credential when checking MCP discovery. With a key authorized for this connection and its write operations, an external agent can create a private thread as its verified subject. Use the returned thread ID to reply or edit. Read its current visibility before supplying `expectedVisibility`. The example below creates a private thread and adds its first reply.
+
+```bash
+THREAD_ID=$(nyxid proxy request "$SERVICE_SLUG" api/v1/threads --via-service "$SERVICE_ID" \
+  --method POST --header 'Content-Type:application/json' --data '{"ownerType":"personal","visibility":"private","title":"Draft","body":"First version"}' \
+  --output json | jq -er '.thread.id') &&
+nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-service "$SERVICE_ID" \
+  --method POST --header 'Content-Type:application/json' --data '{"body":"First reply","expectedVisibility":"private"}' --output json
 ```
 
 A direct request to a configured `/api/v1/me` returns 401. With all four identity environment variables unset it returns 503, while public pages and configuration remain available. [NyxID assertion claims](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/backend/src/services/identity_service.rs)
@@ -78,7 +90,7 @@ On the first rollout from the in-memory version, earlier claims exist only in th
 
 ## Discussion spaces
 
-Visitors use `/en/#discussions`. The API checks each thread's stored owner and visibility for list, detail and comment access. Creating, editing, deleting, publishing and commenting require a signed-in browser session and a request from this app's origin.
+Visitors use `/en/#discussions`. The API checks each thread's stored owner and visibility for list, detail and comment access. A signed proxy identity can post, reply and edit with the permissions shown for the resource. Browser writes check the session and origin. Deletions require this browser session.
 
 | Space | Who can read | Who can participate |
 | --- | --- | --- |
@@ -90,6 +102,6 @@ An existing private or internal thread with comments cannot become public. To pu
 
 The Assistant’s public read tools fetch without cookies. To use a private read or a write tool, connect a personal Assistant key belonging to the browser account on the official NyxID service. The browser sends `X-Chrono-Expected-Subject` to bind an authorized request to the account it observed. The API compares it with the current authenticated subject and checks the official discovery authority. A mismatch returns `409 account_changed`. For deletion, the portal asks the visitor to confirm the target and its audience. Thread edits, replies and Assistant deletions use `expectedVisibility` to detect audience changes. [How Assistant tools use identity](../docs/identity.md#let-the-assistant-use-the-portal)
 
-The API stores a thread and its replies in one MongoDB document in `discussionThreads`. A write can check the parent audience and change its content atomically on standalone MongoDB. Each thread holds up to 1,000 comments of up to 2,000 Unicode code points each. On a new empty deployment, `GET /api/v1/threads?space=public` returns an empty list. The API checks signed proxy identities on read operations. An organization-owned key can read a thread that belongs to its verified organization subject. A personal proxy caller needs a NyxID access token for the same subject to prove membership for an internal read. The service registration above keeps access-token forwarding disabled. Interactive writes use the browser session. [Browser OAuth setup](oauth.md) · [MongoDB provisioning](../infra/chrono-cd/README.md#mongodb)
+The API stores a thread and its replies in one MongoDB document in `discussionThreads`. A write can check the parent audience and change its content atomically on standalone MongoDB. Each thread holds up to 1,000 comments of up to 2,000 Unicode code points each. On a new empty deployment, `GET /api/v1/threads?space=public` returns an empty list. The API verifies the signed proxy subject on each call. A signed organization subject can read its own internal threads. For writes that require an organization role, the API verifies the subject of a forwarded NyxID access token and checks current membership. Members can post internally and edit their own threads. Admins can publish for the organization. The service registration above keeps access-token forwarding disabled. Interactive writes use the browser session. [Browser OAuth setup](oauth.md) · [MongoDB provisioning](../infra/chrono-cd/README.md#mongodb)
 
 From the `api/` directory run `cargo test --locked`. With local MongoDB and AOF-enabled Redis running, use `TEST_MONGODB_URI=mongodb://127.0.0.1:27018 TEST_REDIS_URL=redis://127.0.0.1:26379 cargo test --locked -- --ignored` for database acceptance. CI provisions both services and also reads the public feed through the built API container.

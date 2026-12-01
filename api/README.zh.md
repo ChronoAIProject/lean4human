@@ -2,22 +2,22 @@
 
 [English](README.md) · **简体中文**
 
-应用上线后，Agent 可以通过 NyxID 读取应用配置和当前调用者的身份。服务在 `GET /api/openapi.json` 发布这些操作和可供发现的讨论读取操作。新增业务接口时，在同一提交中更新路由和操作说明。[HTTP 路由](src/main.rs) · [OpenAPI 定义](src/catalog.rs)
+应用上线后，Agent 可以通过 NyxID 读取应用配置和当前调用者的身份。将 `GET /api/nyxid/openapi.json` 登记到 NyxID，Agent 即可发现 OpenAPI 中允许公开调用或接受代理签名身份的操作。门户提供的 `GET /api/openapi.json` 是完整 HTTP 参考，也包含需要浏览器会话的操作。新增业务接口时，在同一提交中更新路由和操作说明。[HTTP 路由](src/main.rs) · [OpenAPI 定义](src/catalog.rs)
 
 需要让访客在网页上登录，见[浏览器 OAuth 客户端配置](oauth.zh.md)。
 
 ## 登记自己的连接
 
-从 chrono-cd 部署响应的 `url` 复制应用根地址到 `APP_URL`，去掉末尾的斜杠。为自己的连接选一个 `SERVICE_SLUG`。先用 `nyxid service list --output json` 查找对应的 slug 和 `endpoint_url`。已有连接可以直接进入身份配置。创建组织连接时，先用 `nyxid org list --output json` 查出自己管理的组织，在添加命令末尾加 `--org <组织 UUID>`。[部署步骤](../infra/chrono-cd/README.zh.md)
+从 chrono-cd 部署响应的 `url` 复制应用根地址到 `APP_URL`，去掉末尾的斜杠。为自己的连接选一个 `SERVICE_SLUG`。先用 `nyxid service list --output json` 查找对应的 slug 和 `endpoint_url`。已有连接先等新地址部署就绪，再用该连接的 ID 运行 `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"`，沿用原连接 ID 和授权。创建组织连接时，先用 `nyxid org list --output json` 查出自己管理的组织，在添加命令末尾加 `--org <组织 UUID>`。[部署步骤](../infra/chrono-cd/README.zh.md)
 
 ```sh
 nyxid service add --custom --slug "$SERVICE_SLUG" --label "$SERVICE_SLUG" \
-  --endpoint-url "$APP_URL" --openapi-spec-url "$APP_URL/api/openapi.json" \
+  --endpoint-url "$APP_URL" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json" \
   --auth-method none --output json
 nyxid catalog endpoints "$SERVICE_SLUG" --output json
 ```
 
-创建响应中的 `id` 是 `SERVICE_ID`。端点列表应包含 `GET /api/app`、`GET /api/v1/me` 和已发布的讨论读取操作。用 `nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json` 核对部署的名称、布局和配色。把同一 HTTPS 应用根地址用作 JWT audience。
+创建响应中的 `id` 是 `SERVICE_ID`。端点列表应包含 `GET /api/app`、`GET /api/v1/me` 和已发布的讨论读取、发帖、回复及修改操作。用 `nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json` 核对部署的名称、布局和配色。把同一 HTTPS 应用根地址用作 JWT audience。
 
 在 NyxID 网页登录该连接的个人账号或所属组织的管理员账号，打开连接详情 `https://nyxid.ai/keys/<SERVICE_ID>`。CLI 0.71 没有用于设置身份传播模式和 audience 的选项。在**该控制台页面**的浏览器开发者工具中执行下面的请求，替换两处示例值。请求使用控制台当前会话调用 `PUT /api/v1/keys/{service_id}`。成功返回 200，日志应显示该连接的 ID、`jwt` 和你填写的 audience。[NyxID 自助连接更新接口](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/handlers/keys.rs) · [控制台认证请求](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/frontend/src/lib/api-client.ts)
 
@@ -59,7 +59,19 @@ jq -n --arg service "$API_SERVICE" --arg issuer "$ISSUER" --arg keys "$JWKS" \
 chrono-cd 报告新 API 副本就绪后，使用该连接读取身份。响应里的 `subject` 是当前调用者的 NyxID 主体，`serviceId` 应与你登记的 `SERVICE_ID` 相同。
 
 ```sh
+nyxid mcp discover --output json | jq --arg slug "$SERVICE_SLUG" --arg id "$SERVICE_ID" '.services[] | select(.service_slug == $slug and .service_id == $id) | .endpoints[] | {method, path}'
 nyxid proxy request "$SERVICE_SLUG" api/v1/me --via-service "$SERVICE_ID" --output json
+nyxid proxy request "$SERVICE_SLUG" 'api/v1/threads?space=public' --via-service "$SERVICE_ID" --output json
+```
+
+使用调用方 Agent 的凭据检查 MCP 发现结果。公开列表返回 `threads` 数组，空数组也是有效结果。允许访问该连接及其写操作的 Agent Key 可以用已核验的主体创建私有话题，再用返回的 ID 回复或修改。编辑已有内容时，先读取当前可见范围，并在请求中填写 `expectedVisibility`。下面的示例创建私有话题并添加第一条回复。
+
+```bash
+THREAD_ID=$(nyxid proxy request "$SERVICE_SLUG" api/v1/threads --via-service "$SERVICE_ID" \
+  --method POST --header 'Content-Type:application/json' --data '{"ownerType":"personal","visibility":"private","title":"Draft","body":"First version"}' \
+  --output json | jq -er '.thread.id') &&
+nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-service "$SERVICE_ID" \
+  --method POST --header 'Content-Type:application/json' --data '{"body":"First reply","expectedVisibility":"private"}' --output json
 ```
 
 直接访问配置完成的 `/api/v1/me` 会返回 401。四个身份环境变量均未设置时，该接口返回 503，公开页面和配置接口仍可使用。[NyxID 签名字段](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/backend/src/services/identity_service.rs)
@@ -80,7 +92,7 @@ nyxid proxy request "$SERVICE_SLUG" api/v1/me --via-service "$SERVICE_ID" --outp
 
 ## 讨论空间
 
-打开 `/zh/#discussions` 可进入讨论区。列表、详情和评论读取都根据数据库中保存的话题所有者和可见范围判定。创建、编辑、删除、公开话题和发表评论，都要求浏览器已登录且请求来自本站。
+打开 `/zh/#discussions` 可进入讨论区。列表、详情和评论读取都根据数据库中保存的话题所有者和可见范围判定。签名代理主体可以按资源权限发帖、回复和修改。浏览器写入时核对已登录会话及本站来源，删除需要该浏览器会话。
 
 | 空间 | 谁能读取 | 谁能参与 |
 | --- | --- | --- |
@@ -92,6 +104,6 @@ nyxid proxy request "$SERVICE_SLUG" api/v1/me --via-service "$SERVICE_ID" --outp
 
 助手工具匿名读取公开内容时不携带 Cookie。要通过助手读取私有内容或写入，需连接官方 NyxID 中属于当前网页登录用户的个人助手 Key。浏览器发送 `X-Chrono-Expected-Subject` 将获准的请求绑定到已观察的账户。API 检查官方发现地址并与当前已登录主体比较，不匹配时返回 `409 account_changed`。通过助手删除时，页面展示要删除的目标和可见范围，请访客确认。话题修改、评论写入以及由助手发起的删除会使用 `expectedVisibility` 检测可见范围变化。[助手工具怎样核对身份](../docs/identity.zh.md#让助手操作门户)
 
-API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其评论放在同一文档，使独立 MongoDB 实例也能以原子操作核对可见范围并写入。每个话题最多 1,000 条评论，每条最多 2,000 个 Unicode 码点。空数据库的 `GET /api/v1/threads?space=public` 返回空列表。代理读取时，服务端核对签名身份。组织 Key 的签名主体与话题所属组织匹配时可读取。个人代理调用者要读取内部话题，还需要同一主体的 NyxID 访问令牌来证明成员身份。上面的服务登记默认关闭访问令牌转发。网页写入使用浏览器会话。[浏览器 OAuth](oauth.zh.md) · [MongoDB 配置](../infra/chrono-cd/README.zh.md#mongodb)
+API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其评论放在同一文档，使独立 MongoDB 实例也能以原子操作核对可见范围并写入。每个话题最多 1,000 条评论，每条最多 2,000 个 Unicode 码点。空数据库的 `GET /api/v1/threads?space=public` 返回空列表。每次代理调用都核对签名主体。签名主体与所属组织匹配时可读取组织内部话题。需要组织角色的写入还须转发 NyxID 访问令牌，API 核对令牌主体并查询当前成员角色。成员可在组织内部发帖和编辑自己的话题，管理员可以代表组织公开话题。上面的服务登记默认关闭访问令牌转发。网页写入使用浏览器会话。[浏览器 OAuth](oauth.zh.md) · [MongoDB 配置](../infra/chrono-cd/README.zh.md#mongodb)
 
 在 `api/` 目录运行 `cargo test --locked`。启动本地 MongoDB 和启用 AOF 的 Redis 后，运行 `TEST_MONGODB_URI=mongodb://127.0.0.1:27018 TEST_REDIS_URL=redis://127.0.0.1:26379 cargo test --locked -- --ignored` 验证数据库行为。CI 启动这两个服务，再通过实际 API 镜像读取公开话题列表。
