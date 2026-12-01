@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { authNotice, requestSession } from './account.ts'
+import { authNotice, githubNotice, requestGitHubAccount, requestSession } from './account.ts'
 
 const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
@@ -49,4 +49,38 @@ test('assistant account calls bind the request to the verified subject', async (
       return Response.json(signedOut)
     }, 'Ada/甲')
   }
+})
+
+test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
+  const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh', unlink: '/api/auth/github/identity' }
+  const methods = { status: 'GET', start: 'POST', unlink: 'DELETE' }
+  const status = { enabled: true, identity: { githubId: '9007199254740993', login: 'ada' } }
+  const authorizeUrl = 'https://github.com/login/oauth/authorize?state=fixture'
+  const requestFor = (action: keyof typeof urls): typeof fetch => async (url, init) => {
+    assert.equal(url, urls[action])
+    assert.equal(init?.method, methods[action])
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+    if (action === 'status') return Response.json(status)
+    if (action === 'start') return Response.json({ authorizeUrl })
+    return new Response(null, { status: 204 })
+  }
+  assert.deepEqual(await requestGitHubAccount('status', 'Ada/甲', { request: requestFor('status') }), status)
+  assert.equal(await requestGitHubAccount('start', 'Ada/甲', { locale: 'zh', request: requestFor('start') }), authorizeUrl)
+  assert.equal(await requestGitHubAccount('unlink', 'Ada/甲', { request: requestFor('unlink') }), undefined)
+})
+
+test('the GitHub account client accepts only confirmed status and GitHub authorization redirects', async () => {
+  assert.equal(githubNotice('conflict'), 'githubConflict')
+  assert.equal(githubNotice('arbitrary message'), '')
+  await assert.rejects(requestGitHubAccount('status', 'ada', {
+    request: async () => Response.json({ enabled: true, identity: { githubId: 123, login: 'ada' } }),
+  }))
+  await assert.rejects(requestGitHubAccount('unlink', 'ada', {
+    request: async () => Response.json({}),
+  }))
+  await assert.rejects(requestGitHubAccount('start', 'ada', {
+    request: async () => Response.json({ authorizeUrl: 'https://outside.example/login/oauth/authorize' }),
+  }))
 })

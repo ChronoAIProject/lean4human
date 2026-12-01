@@ -73,7 +73,9 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health,app_config,me),components(schemas(Health,AppConfig,Identity)),servers((url="/")))]
+#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback),
+    components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity)),
+    servers((url = "/")))]
 struct Catalog;
 pub fn document(config: &AppConfig) -> Value {
     let mut spec =
