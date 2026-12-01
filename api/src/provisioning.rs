@@ -1,6 +1,8 @@
 mod github;
 
-use github::{Failure, FailureCode, GitHub, Repository, TemplatePin, ORGANIZATION};
+use github::{
+    Failure, FailureCode, GitHub, Repository, Session, TemplatePin, WorkflowHook, ORGANIZATION,
+};
 use mongodb::{
     bson::{doc, oid::ObjectId, serialize_to_document},
     options::{CollectionOptions, WriteConcern},
@@ -8,8 +10,10 @@ use mongodb::{
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 pub use github::ConfigError;
+const CREATION_PREFIX: &str = "Lean4Human publication ";
 
 pub struct ProblemProvisioner {
     problems: Collection<Publication>,
@@ -27,6 +31,7 @@ pub enum ResumeError {
 struct Publication {
     number: i64,
     provisioning: Option<Status>,
+    repository: Option<VerifiedRepository>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -53,8 +58,14 @@ enum Checkpoint {
         intent: Intent,
         repository_id: String,
     },
+    ConfiguringWorkflowHook {
+        intent: Intent,
+        verified: Box<VerifiedRepository>,
+        url: Url,
+    },
     AwaitingTarget {
         intent: Intent,
+        workflow_hook_id: Option<String>,
     },
 }
 
@@ -66,7 +77,7 @@ struct Intent {
     description: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VerifiedRepository {
     id: String,
@@ -104,7 +115,7 @@ impl ProblemProvisioner {
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(doc! {"number": 1, "provisioning": 1})
+            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1})
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
@@ -123,7 +134,13 @@ impl ProblemProvisioner {
                 }
             }
         };
-        if matches!(status.checkpoint, Checkpoint::AwaitingTarget { .. }) {
+        if matches!(
+            status.checkpoint,
+            Checkpoint::AwaitingTarget {
+                workflow_hook_id: Some(_),
+                ..
+            }
+        ) {
             return Ok(status);
         }
         let mut attempt = Attempt {
@@ -132,7 +149,7 @@ impl ProblemProvisioner {
             filter,
             status,
         };
-        match attempt.run().await {
+        match attempt.run(publication.repository).await {
             Ok(status) => Ok(status),
             Err(AttemptError::State(error)) => Err(error),
             Err(AttemptError::GitHub(error)) => attempt.record_failure(error).await,
@@ -171,12 +188,19 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    async fn run(&mut self) -> Result<Status, AttemptError> {
+    async fn run(
+        &mut self,
+        saved_repository: Option<VerifiedRepository>,
+    ) -> Result<Status, AttemptError> {
         let github = self
             .service
             .github
             .as_ref()
             .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let hook = github
+            .workflow_hook
+            .as_ref()
+            .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let session = github.installation().await?;
         let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
             Checkpoint::Preparing => {
@@ -189,7 +213,7 @@ impl Attempt<'_> {
                     .fill(&mut random)
                     .map_err(|_| FailureCode::CreationIdentityUnavailable)?;
                 let description = format!(
-                    "Lean4Human publication {}",
+                    "{CREATION_PREFIX}{}",
                     base64::Engine::encode(
                         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
                         random
@@ -240,7 +264,31 @@ impl Attempt<'_> {
                     .ok_or(FailureCode::RepositoryUnavailable)?;
                 (intent, repository, Some(repository_id))
             }
-            Checkpoint::AwaitingTarget { .. } => unreachable!("resume returns the saved status"),
+            Checkpoint::ConfiguringWorkflowHook {
+                intent,
+                verified,
+                url,
+            } => {
+                if Self::hook_url(hook, &intent)? != url {
+                    return Err(FailureCode::WorkflowHookConflict.into());
+                }
+                let repository = self
+                    .verified_repository(&session, &intent, &verified)
+                    .await?;
+                return self
+                    .finish_workflow_hook(&session, &repository, *verified, intent, &url, hook)
+                    .await;
+            }
+            Checkpoint::AwaitingTarget { intent, .. } => {
+                // A publication created before hook provisioning already has initial-tree evidence.
+                let verified = saved_repository.ok_or(FailureCode::RepositoryUnavailable)?;
+                let repository = self
+                    .verified_repository(&session, &intent, &verified)
+                    .await?;
+                return self
+                    .start_workflow_hook(&session, &repository, verified, intent, hook)
+                    .await;
+            }
         };
 
         self.check_identity(&repository, &intent, expected_id.as_deref())?;
@@ -258,14 +306,82 @@ impl Attempt<'_> {
         }
         let verified = VerifiedRepository {
             id: repository_id,
-            installation_id: session.installation_id,
+            installation_id: session.installation_id.clone(),
             url: format!("https://github.com/{ORGANIZATION}/{}", self.name),
-            default_branch: repository.default_branch,
+            default_branch: repository.default_branch.clone(),
             initial_commit_sha: commit.sha,
             initial_tree_sha: intent.template.tree_sha.clone(),
         };
+        self.start_workflow_hook(&session, &repository, verified, intent, hook)
+            .await
+    }
+
+    fn hook_url(hook: &WorkflowHook, intent: &Intent) -> Result<Url, FailureCode> {
+        // The existing random creation identifier keeps each managed hook URL distinct.
+        let publication = intent
+            .description
+            .strip_prefix(CREATION_PREFIX)
+            .filter(|value| !value.is_empty())
+            .ok_or(FailureCode::CreationIdentityUnavailable)?;
+        Ok(hook.url(publication))
+    }
+
+    async fn verified_repository(
+        &self,
+        session: &Session<'_>,
+        intent: &Intent,
+        verified: &VerifiedRepository,
+    ) -> Result<Repository, AttemptError> {
+        if session.owner_id != intent.owner_id
+            || session.installation_id != verified.installation_id
+        {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        let repository = session
+            .repository(&self.name)
+            .await?
+            .ok_or(FailureCode::RepositoryUnavailable)?;
+        self.check_identity(&repository, intent, Some(&verified.id))?;
+        Ok(repository)
+    }
+
+    async fn start_workflow_hook(
+        &mut self,
+        session: &Session<'_>,
+        repository: &Repository,
+        verified: VerifiedRepository,
+        intent: Intent,
+        hook: &WorkflowHook,
+    ) -> Result<Status, AttemptError> {
+        let url = Self::hook_url(hook, &intent)?;
+        self.advance(Checkpoint::ConfiguringWorkflowHook {
+            intent: intent.clone(),
+            verified: Box::new(verified.clone()),
+            url: url.clone(),
+        })
+        .await?;
+        self.finish_workflow_hook(session, repository, verified, intent, &url, hook)
+            .await
+    }
+
+    async fn finish_workflow_hook(
+        &self,
+        session: &Session<'_>,
+        repository: &Repository,
+        verified: VerifiedRepository,
+        intent: Intent,
+        url: &Url,
+        hook: &WorkflowHook,
+    ) -> Result<Status, AttemptError> {
+        let hook_id = session.ensure_workflow_hook(repository, url, hook).await?;
         self.persist(
-            self.transition(Checkpoint::AwaitingTarget { intent }, None),
+            self.transition(
+                Checkpoint::AwaitingTarget {
+                    intent,
+                    workflow_hook_id: Some(hook_id.to_string()),
+                },
+                None,
+            ),
             Some(verified),
         )
         .await
