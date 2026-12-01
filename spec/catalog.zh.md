@@ -63,6 +63,14 @@
 - 两个 NyxID 主体并发绑定同一个 GitHub ID，或一个主体尝试绑定不同 GitHub ID 时，唯一索引保护已有归属。再次授权同一 GitHub ID 时更新展示用户名。
 - MongoDB 仅保存已验证的 NyxID 签发方和主体、十进制字符串形式的 GitHub ID，以及展示用户名。访问令牌仅用于读取本次授权的 GitHub 用户。[需求 #8](https://github.com/the-omega-institute/lean4human/issues/8)
 
+## 在账户页查找自己已验证的 Lean 证明贡献
+
+`lean4human/account-proof-contributions`
+
+- 登录后按 NyxID 签发方和主体读取当前 GitHub 绑定。绑定前已验证的贡献会显示，GitHub 改名后仍按数字 ID 匹配。解绑立即移除贡献视图，新绑定显示对应账号的历史。
+- 只显示已发布目标的正向证明，同一仓库和 PR 只显示一条。每条链接到已就绪的题目、PR、通过验证的提交和原验证运行的具体尝试。
+- 重复记录不会跨页重复显示，后续失败不会移除先前已通过的证据。解绑保留公开证明的署名。[需求 #10](https://github.com/the-omega-institute/lean4human/issues/10)
+
 ## 在公开、个人及组织空间讨论
 
 `app/discussions`

@@ -453,7 +453,7 @@ fn external_url(text: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn repository_url(text: &str) -> Option<Url> {
+pub(crate) fn repository_url(text: &str) -> Option<Url> {
     let mut base = external_url(text)?;
     if base.origin().ascii_serialization() != "https://github.com"
         || base.query().is_some()
@@ -477,7 +477,10 @@ fn repository_url(text: &str) -> Option<Url> {
     Some(base)
 }
 
-fn github_link(root: &Url, parts: impl IntoIterator<Item = impl AsRef<str>>) -> Result<String> {
+pub(crate) fn github_link(
+    root: &Url,
+    parts: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Result<String> {
     let mut link = root.clone();
     {
         let mut path = link.path_segments_mut().map_err(|_| INVALID_RECORD)?;

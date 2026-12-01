@@ -240,6 +240,13 @@ button:focus-visible, a:focus-visible, .choice:has(input:focus-visible) { outlin
 .account-details dd { overflow-wrap: anywhere; }
 .account-links { display: grid; gap: 10px; }
 .account-links a { display: inline-flex; width: fit-content; align-items: center; gap: 8px; color: var(--text-accent); }
+.account-contributions { grid-column: 1 / -1; }
+.account-contributions h2 { margin-top: 0; }
+.account-contribution-list { list-style: none; padding: 0; margin: 0; }
+.account-contribution-list li { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.account-contribution-list a { color: var(--text-accent); overflow-wrap: anywhere; }
+.account-contribution-links { display: flex; gap: 8px 20px; flex-wrap: wrap; }
+.account-contribution-list .account-contribution-links { margin-top: 6px; }
 @media (max-width: 720px) { .account-grid { grid-template-columns: 1fr; } }
 @media (max-width: 580px) {
   .topbar-inner { flex-wrap: wrap; row-gap: 0; }
