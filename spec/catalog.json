@@ -58,6 +58,20 @@
       ]
     },
     {
+      "id": "app/github-account-binding",
+      "title": "Link a GitHub account to a NyxID browser session",
+      "behavior": "Signed-in participants link or unlink the GitHub account they use to submit proofs from the Account page. Contribution queries can match authors by GitHub's numeric account ID.",
+      "acceptance": [
+        "The account page reads the current link on return from GitHub and when reopened. Unlink removes the current account's mapping.",
+        "The provider callback needs the exact browser session that started same-origin authorization. Its ten-minute state is consumed once and the authorization code exchange uses S256 PKCE.",
+        "Unique indexes preserve ownership when two NyxID principals try to bind one GitHub ID or one principal tries to bind two GitHub IDs. Verified reauthorization with the same ID updates the display login.",
+        "The saved mapping contains the verified NyxID issuer and subject, a decimal string GitHub ID, and the display login. The access token is used only to read the authorized GitHub user."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/8"
+      ]
+    },
+    {
       "id": "app/discussions",
       "title": "Discuss in public, personal and organization spaces",
       "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",

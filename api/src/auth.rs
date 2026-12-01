@@ -48,6 +48,8 @@ pub struct User {
 struct Session {
     user: User,
     grant: Option<String>,
+    #[serde(default)]
+    issuer: Option<String>,
 }
 fn random<const N: usize>() -> [u8; N] {
     let mut data = [0; N];
@@ -56,10 +58,16 @@ fn random<const N: usize>() -> [u8; N] {
         .expect("system randomness");
     data
 }
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     B64.encode(random::<32>())
 }
+pub(crate) fn sha256(value: &str) -> String {
+    B64.encode(digest::digest(&digest::SHA256, value.as_bytes()))
+}
 fn account(lang: Option<&str>, status: Option<&str>) -> String {
+    account_return(lang, "auth", status)
+}
+pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option<&str>) -> String {
     let registry: Value =
         serde_json::from_str(include_str!("../../locales.json")).expect("locale registry");
     let lang = lang
@@ -73,10 +81,12 @@ fn account(lang: Option<&str>, status: Option<&str>) -> String {
         .unwrap_or(registry["defaultLocale"].as_str().unwrap());
     format!(
         "/{lang}/{}#account",
-        status.map(|s| format!("?auth={s}")).unwrap_or_default()
+        status
+            .map(|s| format!("?{parameter}={s}"))
+            .unwrap_or_default()
     )
 }
-fn redirect(url: &str) -> Response {
+pub(crate) fn redirect(url: &str) -> Response {
     (StatusCode::FOUND, [(LOCATION, url)], "").into_response()
 }
 fn cookie(r: &mut Response, value: String) {
@@ -200,20 +210,26 @@ impl Browser {
             .flat_map(|s| s.split(';'))
             .filter_map(|p| p.trim().split_once('='))
     }
-    fn read<T: serde::de::DeserializeOwned>(&self, h: &HeaderMap, purpose: &str) -> Option<T> {
+    fn cookie_value<'a>(&self, h: &'a HeaderMap, purpose: &str) -> Option<&'a str> {
         let key = format!("{}{purpose}", self.prefix());
         let mut matches = self.cookies(h).filter(|(k, _)| *k == key);
         let (_, value) = matches.next()?;
         if matches.next().is_some() || value.len() > 4096 {
             return None;
         }
-        self.open(purpose, value)
+        Some(value)
     }
-    fn origin(&self, h: &HeaderMap) -> Result<()> {
+    fn read<T: serde::de::DeserializeOwned>(&self, h: &HeaderMap, purpose: &str) -> Option<T> {
+        self.open(purpose, self.cookie_value(h, purpose)?)
+    }
+    pub(crate) fn origin(&self, h: &HeaderMap) -> Result<()> {
         if one(h, "origin")? != Some(&self.origin) {
             return Err(ApiError(StatusCode::FORBIDDEN, "invalid_origin"));
         }
         Ok(())
+    }
+    pub(crate) fn public_origin(&self) -> &str {
+        &self.origin
     }
     fn callback(&self) -> String {
         format!("{}/api/auth/nyxid/callback", self.origin)
@@ -227,7 +243,7 @@ impl Browser {
             .collect()
     }
 }
-fn valid_state(s: &str) -> bool {
+pub(crate) fn valid_state(s: &str) -> bool {
     s.len() == 43
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
@@ -248,7 +264,7 @@ pub async fn login(
     let state = secret();
     let nonce = secret();
     let verifier = secret();
-    let challenge = B64.encode(digest::digest(&digest::SHA256, verifier.as_bytes()));
+    let challenge = sha256(&verifier);
     let mut url = provider.authorization_endpoint.clone();
     url.query_pairs_mut().extend_pairs([
         ("client_id", b.client.as_str()),
@@ -358,7 +374,15 @@ async fn exchange(
     let grant=async{a.store.grants().await?.insert_one(doc!{"_id":&id,"subject":sub,"ciphertext":cipher,"expiresAt":DateTime::from_millis(exp as i64 *1000)}).await?;Ok::<_,ApiError>(id)}.await.ok();
     Ok(b.cookie(
         "session",
-        &b.seal("session", Session { user, grant }, until),
+        &b.seal(
+            "session",
+            Session {
+                user,
+                grant,
+                issuer: Some(p.issuer.clone()),
+            },
+            until,
+        ),
         until - now,
     ))
 }
@@ -416,25 +440,61 @@ fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Resul
             .as_ref()
             .is_some_and(|b| b.discovery.as_str() == DISCOVERY)
             && !proxy
-            && subject.is_some_and(|s| {
-                let encoded = s
-                    .bytes()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&c) {
-                            (c as char).to_string()
-                        } else {
-                            format!("%{c:02X}")
-                        }
-                    })
-                    .collect::<String>();
-                value == encoded
-            })
+            && subject.is_some_and(|s| value == encoded_subject(s))
     };
     if matches {
         Ok(())
     } else {
         Err(ApiError(StatusCode::CONFLICT, "account_changed"))
     }
+}
+fn encoded_subject(subject: &str) -> String {
+    subject
+        .bytes()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&c) {
+                (c as char).to_string()
+            } else {
+                format!("%{c:02X}")
+            }
+        })
+        .collect()
+}
+
+pub(crate) struct VerifiedBrowserSession {
+    pub issuer: String,
+    pub subject: String,
+    pub fingerprint: String,
+}
+
+pub(crate) fn verified_browser_session<'a>(
+    app: &'a App,
+    headers: &HeaderMap,
+) -> Result<(&'a Browser, VerifiedBrowserSession)> {
+    if headers.contains_key("authorization") || headers.contains_key("x-nyxid-identity-token") {
+        return Err(LOGIN);
+    }
+    let browser = app.browser.as_ref().ok_or(LOGIN)?;
+    let session_cookie = browser.cookie_value(headers, "session").ok_or(LOGIN)?;
+    let session: Session = browser.open("session", session_cookie).ok_or(LOGIN)?;
+    let subject = session.user.subject;
+    if one(headers, "x-chrono-expected-subject")?
+        .is_some_and(|value| value != encoded_subject(&subject))
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+    }
+    let issuer = session.issuer.ok_or(ApiError(
+        StatusCode::UNAUTHORIZED,
+        "reauthentication_required",
+    ))?;
+    Ok((
+        browser,
+        VerifiedBrowserSession {
+            issuer,
+            subject,
+            fingerprint: sha256(session_cookie),
+        },
+    ))
 }
 pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let s = a
@@ -465,6 +525,7 @@ pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
         if let Some(Session {
             user,
             grant: Some(id),
+            ..
         }) = session
         {
             a.store

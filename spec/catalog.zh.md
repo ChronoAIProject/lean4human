@@ -52,6 +52,17 @@
 - 配置保密 OAuth 客户端后，网页以授权码与 PKCE 登录，显示验证的主体并可退出。未配置的派生仓能进入设置说明。
 - NyxID 从登记的 OpenAPI 地址发现公开操作和接受代理身份的操作。需要浏览器会话的操作收录在完整 HTTP 参考。获准的 Agent 可以通过连接验证调用者主体和服务 ID，并读取公开讨论列表。同一断言跨副本及重启只接受一次。actor 通过 chrono-kameo-es 执行命令。站点用选型表对照 MongoDB CRUD、纯内存、异步写回、持久化优先、MongoDB 和 Elasticsearch 投影的应答、恢复与扩容边界。指南说明异步写回队列可独立选择有界内存（默认）、Redis Streams 或 Kafka，并给出确认时刻和流的所有权约束。默认用 MongoDB 存事件和快照，事件也可使用 Redis Streams。从快照恢复后重放后续事件，按配置在空闲时回收快照已覆盖的日志。
 
+## 将 GitHub 账户绑定到 NyxID
+
+`app/github-account-binding`
+
+参与者在登录后的账户页绑定或解绑用于提交证明的 GitHub 账户。贡献查询使用 GitHub 数字账号 ID 关联作者。
+
+- 从 GitHub 返回或重新打开账户页时读取实际绑定。解绑移除当前账户的映射。
+- 同源请求发起授权。回调核对原浏览器会话并原子消费十分钟有效的 state，使用 S256 PKCE 交换授权码。
+- 两个 NyxID 主体并发绑定同一个 GitHub ID，或一个主体尝试绑定不同 GitHub ID 时，唯一索引保护已有归属。再次授权同一 GitHub ID 时更新展示用户名。
+- MongoDB 仅保存已验证的 NyxID 签发方和主体、十进制字符串形式的 GitHub ID，以及展示用户名。访问令牌仅用于读取本次授权的 GitHub 用户。[需求 #8](https://github.com/the-omega-institute/lean4human/issues/8)
+
 ## 在公开、个人及组织空间讨论
 
 `app/discussions`

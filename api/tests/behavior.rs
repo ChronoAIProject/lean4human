@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "github.rs"]
+mod github_tests;
 use aws_lc_rs::{
     encoding::{AsDer, Pkcs8V1Der},
     rsa::{KeyPair, KeySize},
@@ -83,6 +86,7 @@ fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
             name: None,
         },
         grant,
+        issuer: Some("https://issuer.test".into()),
     };
     let mut h = HeaderMap::new();
     h.insert("origin", ORIGIN.parse().unwrap());
@@ -539,6 +543,9 @@ async fn oidc_login_pkce_org_roles_and_logout() {
         session.split(';').next().unwrap().parse().unwrap(),
     );
     h.insert("origin", ORIGIN.parse().unwrap());
+    let (_, verified) = verified_browser_session(&a, &h).unwrap();
+    assert_eq!(verified.issuer, "https://identity.example");
+    assert_eq!(verified.subject, "alice");
     let db = a.store.grants().await.unwrap();
     let rec = db
         .find_one(doc! {"subject":"alice"})
