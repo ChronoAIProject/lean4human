@@ -25,4 +25,4 @@ utoipa = { package = "meteroid-utoipa", version = "5.6", features = ["axum_extra
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 aws-lc-rs = "1"
-pkcs8 = "0.10"
+pkcs8 = "0.11"
