@@ -56,3 +56,13 @@ nyxid developer-app create --name 'My Nyx app' --client-type confidential \
 API 将 OAuth 访问令牌加密存入 MongoDB 的 `discussionOAuthGrants` 集合。授权绑定主体、客户端和当前部署，有效期取会话与访问令牌中较早到期者。MongoDB 通过 TTL 索引清理过期记录。API 在使用前检查到期时间，向 `/oauth/userinfo` 核对令牌主体，再向 NyxID 读取当前组织列表或角色。仅含个人资料的旧会话可重新登录以打开组织讨论区。NyxID 无法核验角色时，依赖该角色的操作暂停。[讨论区权限](README.zh.md#讨论空间)
 
 在账户页选择**退出登录**，会删除服务端授权记录并清除本站浏览器会话。若删除授权时 MongoDB 临时不可用，退出操作会返回 503，待数据库恢复后可重新退出。
+
+## 绑定 GitHub 账户
+
+将 GitHub App 的用户授权回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`。这里的站点来源与 NyxID 登录相同。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，并从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。两个变量都设置后即可发起绑定。API 仅用用户访问令牌调用一次 GitHub 的 `GET /user`，随后丢弃所有返回的令牌。[GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+
+登录 NyxID，打开**账户**页并选择**绑定 GitHub**，使用同一浏览器授权。重新打开账户页会读取当前绑定。选择**解绑 GitHub**即可移除绑定。切换 GitHub 账户时先解绑，再授权所需账户。选择**更新 GitHub 用户名**并重新授权同一 GitHub 账户即可更新展示用户名。如果仍在使用此功能上线前建立的 NyxID 会话，重新登录即可取得包含已验证签发方的会话。
+
+证明贡献查询先通过 `auth::verified_browser_session` 核验当前浏览器会话，再用 `app.github.identity(&session)` 查当前绑定。MongoDB 的 `githubIdentities` 保存四个字符串字段。 `issuer` 和 `subject` 是已验证的 NyxID OIDC 签发方和主体，`githubId` 是 GitHub 正整数账号 ID 的十进制字符串，`login` 用于展示。唯一索引分别覆盖 `(issuer, subject)` 和 `githubId`。按 `githubId` 关联证明作者。解绑删除映射，因此查询 NyxID 用户的贡献时读取当前绑定。
+
+`GET /api/auth/github/identity` 为当前 NyxID 浏览器会话返回 `{enabled, identity}`，其中 `identity` 为 `{githubId, login}` 或 `null`。`POST /api/auth/github/start?lang=zh` 返回 `{authorizeUrl}`。`DELETE /api/auth/github/identity` 在绑定已移除时返回 HTTP 204。两项写操作都要求来源与站点匹配。回调核对发起授权的有效浏览器会话，并在交换授权码前原子消费十分钟有效的 state，交换使用 S256 PKCE。登录后的账户页加载 `web/src/GitHubAccount.tsx`。[HTTP 参考](src/github.rs)

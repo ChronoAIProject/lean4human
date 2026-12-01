@@ -1,6 +1,7 @@
 mod auth;
 mod catalog;
 mod discussions;
+mod github;
 mod identity;
 mod problems;
 mod provisioning;
@@ -48,6 +49,7 @@ pub struct Application {
     public_problems: problems::PublicProblems,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
+    github: github::GitHub,
     org_base: url::Url,
     http: reqwest::Client,
 }
@@ -71,12 +73,14 @@ impl Application {
         }
         let store = store::Store::new(env).await?;
         let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
+        let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
         Ok(Arc::new(Self {
             config,
             spec,
             problem_provisioner,
             http,
             browser,
+            github,
             org_base,
             identity: identity::Verifier::new(env, &store.db)?,
             store,
@@ -90,6 +94,7 @@ fn router(app: App) -> Router {
         .route("/api/auth/nyxid/callback", get(auth::callback))
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/logout", post(auth::logout))
+        .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())
         .fallback(|| async { MISSING })

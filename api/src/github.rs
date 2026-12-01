@@ -1,0 +1,451 @@
+use super::*;
+use crate::{
+    auth::{
+        account_return, redirect, secret, sha256, valid_state, verified_browser_session, Browser,
+        VerifiedBrowserSession,
+    },
+    identity::now,
+};
+use axum::{extract::Query, http::header::USER_AGENT};
+use mongodb::{
+    bson::{doc, DateTime},
+    error::{ErrorKind, WriteFailure},
+    options::IndexOptions,
+    Collection, Database, IndexModel,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use tokio::sync::OnceCell;
+use url::Url;
+use utoipa::ToSchema;
+
+const FLOW_LIFETIME: u64 = 600;
+const CALLBACK: &str = "/api/auth/github/callback";
+const AUTHORIZE: &str = "https://github.com/login/oauth/authorize";
+const UNAVAILABLE: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "github_binding_unavailable",
+);
+const AUTHORIZATION_FAILED: ApiError =
+    ApiError(StatusCode::BAD_GATEWAY, "github_authorization_failed");
+
+struct OAuth {
+    client: String,
+    secret: String,
+    callback: String,
+    http: reqwest::Client,
+    #[cfg(test)]
+    mock_provider: Option<(reqwest::Client, Url)>,
+}
+
+fn provider_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+}
+
+impl OAuth {
+    async fn json<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        #[cfg(not(test))]
+        let response = request.send().await;
+        #[cfg(test)]
+        let response = match &self.mock_provider {
+            Some((http, base)) => {
+                let mut request = request.build().map_err(|_| AUTHORIZATION_FAILED)?;
+                *request.url_mut() = base.join(request.url().path()).unwrap();
+                http.execute(request).await
+            }
+            None => request.send().await,
+        };
+
+        let response = response.map_err(|_| AUTHORIZATION_FAILED)?;
+        if !response.status().is_success() {
+            return Err(AUTHORIZATION_FAILED);
+        }
+        response.json().await.map_err(|_| AUTHORIZATION_FAILED)
+    }
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = GitHubIdentity)]
+pub(crate) struct Identity {
+    /// GitHub's positive numeric user ID, preserved as a decimal string.
+    pub github_id: String,
+    pub login: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = GitHubBindingStatus)]
+pub(crate) struct Status {
+    enabled: bool,
+    identity: Option<Identity>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = GitHubAuthorization)]
+pub(crate) struct Authorization {
+    authorize_url: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Flow {
+    #[serde(rename = "_id")]
+    state_hash: String,
+    session: String,
+    verifier: String,
+    lang: Option<String>,
+    expires_at: DateTime,
+}
+
+pub(crate) struct GitHub {
+    oauth: Option<OAuth>,
+    db: Database,
+    identities: OnceCell<Collection<Identity>>,
+    flows: OnceCell<Collection<Flow>>,
+}
+
+impl GitHub {
+    pub(crate) fn new(
+        env: &Settings,
+        browser: Option<&Browser>,
+        db: &Database,
+    ) -> std::result::Result<Self, Box<dyn Error>> {
+        let client = env.get("GITHUB_APP_CLIENT_ID");
+        let secret = env.get("GITHUB_APP_CLIENT_SECRET");
+        let oauth = match (client, secret) {
+            (None, None) => None,
+            (Some(client), Some(secret))
+                if !client.trim().is_empty() && !secret.trim().is_empty() =>
+            {
+                let browser = browser.ok_or("GitHub binding requires NyxID browser sign-in")?;
+                Some(OAuth {
+                    client: client.clone(),
+                    secret: secret.clone(),
+                    callback: format!("{}{CALLBACK}", browser.public_origin()),
+                    http: provider_client().https_only(true).build()?,
+                    #[cfg(test)]
+                    mock_provider: None,
+                })
+            }
+            _ => {
+                return Err(
+                    "configure both GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET".into(),
+                )
+            }
+        };
+        Ok(Self {
+            oauth,
+            db: db.clone(),
+            identities: OnceCell::new(),
+            flows: OnceCell::new(),
+        })
+    }
+
+    async fn identities(&self) -> Result<&Collection<Identity>> {
+        self.identities
+            .get_or_try_init(|| async {
+                let collection = self.db.collection("githubIdentities");
+                collection
+                    .create_indexes([
+                        IndexModel::builder()
+                            .keys(doc! {"issuer": 1, "subject": 1})
+                            .options(
+                                IndexOptions::builder()
+                                    .name("nyxid_principal".to_owned())
+                                    .unique(true)
+                                    .build(),
+                            )
+                            .build(),
+                        IndexModel::builder()
+                            .keys(doc! {"githubId": 1})
+                            .options(
+                                IndexOptions::builder()
+                                    .name("github_account".to_owned())
+                                    .unique(true)
+                                    .build(),
+                            )
+                            .build(),
+                    ])
+                    .await?;
+                Ok(collection)
+            })
+            .await
+    }
+
+    async fn flows(&self) -> Result<&Collection<Flow>> {
+        self.flows
+            .get_or_try_init(|| async {
+                let collection = self.db.collection("githubOAuthStates");
+                collection
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! {"expiresAt": 1})
+                            .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                            .build(),
+                    )
+                    .await?;
+                Ok(collection)
+            })
+            .await
+    }
+
+    pub(crate) async fn identity(
+        &self,
+        session: &VerifiedBrowserSession,
+    ) -> Result<Option<Identity>> {
+        Ok(self
+            .identities()
+            .await?
+            .find_one(principal(session))
+            .await?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock_provider(&mut self, base: &Url) {
+        let oauth = self.oauth.as_mut().unwrap();
+        let http = provider_client().no_proxy().build().unwrap();
+        oauth.mock_provider = Some((http, base.clone()));
+    }
+
+    async fn bind(&self, session: &VerifiedBrowserSession, identity: Identity) -> Result<()> {
+        let collection = self.identities().await?;
+        let mut exact = principal(session);
+        exact.insert("githubId", identity.github_id);
+        let update = doc! {"$set": {"login": identity.login}};
+        match collection
+            .update_one(exact.clone(), update.clone())
+            .upsert(true)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error)
+                if matches!(error.kind.as_ref(),
+                    ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000
+                ) =>
+            {
+                // A concurrent insert of this exact pair may have won. Refresh only that pair.
+                if collection.update_one(exact, update).await?.matched_count == 1 {
+                    return Ok(());
+                }
+                Err(ApiError(StatusCode::CONFLICT, "github_identity_conflict"))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn principal(session: &VerifiedBrowserSession) -> mongodb::bson::Document {
+    doc! {"issuer": &session.issuer, "subject": &session.subject}
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/auth/github/identity", get(status).delete(unlink))
+        .route("/api/auth/github/start", post(start))
+        .route(CALLBACK, get(callback).head(|| async { METHOD }))
+}
+
+/// Read the signed-in user's GitHub link.
+#[utoipa::path(get, path = "/api/auth/github/identity", security(("BrowserSession" = [])),
+    responses((status = 200, body = Status), (status = 401, description = "NyxID sign-in required"),
+        (status = 409, description = "Current subject does not match the expected subject"),
+        (status = 503, description = "Database unavailable")))]
+pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Status>> {
+    let (_, session) = verified_browser_session(&app, &headers)?;
+    Ok(Json(Status {
+        enabled: app.github.oauth.is_some(),
+        identity: app.github.identity(&session).await?,
+    }))
+}
+
+/// Remove the signed-in user's GitHub link.
+#[utoipa::path(delete, path = "/api/auth/github/identity", security(("BrowserSession" = [])),
+    responses((status = 204, description = "GitHub link absent"),
+        (status = 401, description = "NyxID sign-in required"),
+        (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
+        (status = 409, description = "Current subject does not match the expected subject"),
+        (status = 503, description = "Database unavailable")))]
+pub(crate) async fn unlink(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode> {
+    let (browser, session) = verified_browser_session(&app, &headers)?;
+    browser.origin(&headers)?;
+    app.github
+        .identities()
+        .await?
+        .delete_one(principal(&session))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StartQuery {
+    lang: Option<String>,
+}
+
+/// Start GitHub App user authorization for the current browser session.
+#[utoipa::path(post, path = "/api/auth/github/start", security(("BrowserSession" = [])),
+    params(("lang" = Option<String>, Query, description = "Account page locale for the return redirect")),
+    responses((status = 200, body = Authorization),
+        (status = 401, description = "NyxID sign-in required"),
+        (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
+        (status = 409, description = "Current subject does not match the expected subject"),
+        (status = 503, description = "GitHub authorization or database unavailable")))]
+pub(crate) async fn start(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<StartQuery>,
+) -> Result<Json<Authorization>> {
+    let (browser, session) = verified_browser_session(&app, &headers)?;
+    browser.origin(&headers)?;
+    let oauth = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
+    let state = secret();
+    let verifier = secret();
+    let mut url = Url::parse(AUTHORIZE).expect("GitHub authorize URL");
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", oauth.client.as_str()),
+        ("redirect_uri", &oauth.callback),
+        ("state", &state),
+        ("code_challenge", &sha256(&verifier)),
+        ("code_challenge_method", "S256"),
+    ]);
+    app.github
+        .flows()
+        .await?
+        .insert_one(Flow {
+            state_hash: sha256(&state),
+            session: session.fingerprint,
+            verifier,
+            lang: query.lang.filter(|lang| lang.len() < 24),
+            expires_at: DateTime::from_millis((now() + FLOW_LIFETIME) as i64 * 1000),
+        })
+        .await?;
+    Ok(Json(Authorization {
+        authorize_url: url.into(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CallbackQuery {
+    state: Option<String>,
+    code: Option<String>,
+    error: Option<String>,
+}
+
+/// Verify the one-time GitHub authorization and return to the account page.
+#[utoipa::path(get, path = "/api/auth/github/callback", security(("BrowserSession" = [])),
+    params(("state" = String, Query), ("code" = Option<String>, Query), ("error" = Option<String>, Query)),
+    responses((status = 302, description = "Redirect to the account page with the authorization outcome")))]
+pub(crate) async fn callback(
+    State(app): State<App>,
+    headers: HeaderMap,
+    query: std::result::Result<Query<CallbackQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let account = |lang, marker| redirect(&account_return(lang, "github", Some(marker)));
+    let (Ok((browser, session)), Ok(Query(query))) =
+        (verified_browser_session(&app, &headers), query)
+    else {
+        return account(None, "failed");
+    };
+    // Top-level redirects from GitHub omit Origin. If supplied, require this app's origin.
+    if headers.contains_key("origin") && browser.origin(&headers).is_err() {
+        return account(None, "failed");
+    }
+    let Some(oauth) = &app.github.oauth else {
+        return account(None, "unavailable");
+    };
+    let Some(state) = query.state.as_deref().filter(|s| valid_state(s)) else {
+        return account(None, "failed");
+    };
+    let flow = async {
+        app.github
+            .flows()
+            .await?
+            .find_one_and_delete(doc! {
+                "_id": sha256(state),
+                "session": &session.fingerprint,
+                "expiresAt": {"$gt": DateTime::now()},
+            })
+            .await
+            .map_err(ApiError::from)
+    }
+    .await;
+    let flow = match flow {
+        Ok(Some(flow)) => flow,
+        Ok(None) => return account(None, "failed"),
+        Err(_) => return account(None, "unavailable"),
+    };
+    let lang = flow.lang.as_deref();
+    let code = match (query.error.as_deref(), query.code.as_deref()) {
+        (None, Some(code)) if !code.is_empty() && code.len() <= 2048 => code,
+        (Some("access_denied"), None) => return account(lang, "cancelled"),
+        _ => return account(lang, "failed"),
+    };
+    let result = async {
+        let identity = fetch_identity(oauth, code, &flow.verifier).await?;
+        app.github.bind(&session, identity).await
+    }
+    .await;
+    let marker = match result {
+        Ok(()) => "linked",
+        Err(ApiError(StatusCode::CONFLICT, _)) => "conflict",
+        Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) => "unavailable",
+        Err(_) => "failed",
+    };
+    account(lang, marker)
+}
+
+#[derive(Deserialize)]
+struct Token {
+    access_token: String,
+    token_type: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubUser {
+    id: u64,
+    login: String,
+}
+
+async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Identity> {
+    let exchange = oauth
+        .http
+        .post("https://github.com/login/oauth/access_token")
+        .header("accept", "application/json")
+        .form(&[
+            ("client_id", oauth.client.as_str()),
+            ("client_secret", &oauth.secret),
+            ("code", code),
+            ("redirect_uri", &oauth.callback),
+            ("code_verifier", verifier),
+        ]);
+    let token: Token = oauth.json(exchange).await?;
+    if !token.token_type.eq_ignore_ascii_case("bearer")
+        || token.access_token.is_empty()
+        || !token.access_token.bytes().all(|c| c.is_ascii_graphic())
+    {
+        return Err(AUTHORIZATION_FAILED);
+    }
+    let user = oauth
+        .http
+        .get("https://api.github.com/user")
+        .header(USER_AGENT, "lean4human")
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .bearer_auth(token.access_token);
+    let user: GitHubUser = oauth.json(user).await?;
+    if user.id == 0
+        || user.login.is_empty()
+        || user.login.len() > 255
+        || !user
+            .login
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(AUTHORIZATION_FAILED);
+    }
+    Ok(Identity {
+        github_id: user.id.to_string(),
+        login: user.login,
+    })
+}
