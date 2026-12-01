@@ -14,6 +14,10 @@ async fn publishing_requires_browser_sign_in() {
             M::POST,
             "/api/v1/admin/problems/000000000000000000000001/publish",
         ),
+        (
+            M::POST,
+            "/api/v1/admin/problems/000000000000000000000001/recover",
+        ),
     ] {
         expect(&app, method, path, &HeaderMap::new(), json!({}), 401).await;
     }
@@ -29,6 +33,14 @@ async fn publishing_requires_browser_sign_in() {
     assert_eq!(
         full["paths"][PROBLEMS]["post"]["security"],
         json!([{"BrowserSession": []}])
+    );
+    assert_eq!(
+        full["paths"]["/api/v1/admin/problems/{id}/recover"]["post"]["security"],
+        json!([{"BrowserSession": []}])
+    );
+    assert_eq!(
+        full["paths"]["/api/v1/problems/{number}"]["get"]["operationId"],
+        "getProofProblem"
     );
     let discovery = expect(
         &app,
@@ -244,6 +256,9 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 
     let first_path = format!("{PROBLEMS}/{first_id}");
     let first_publish = format!("{first_path}/publish");
+    let recover_path = format!("{first_path}/recover");
+    let unpublished = expect(&app, M::POST, &recover_path, &headers, Value::Null, 409).await;
+    assert_eq!(unpublished["error"], "problem_not_published");
     let second_publish = format!("{PROBLEMS}/{}/publish", second["id"].as_str().unwrap());
     assert_eq!(
         expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await,
@@ -330,19 +345,56 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert!(!stored.contains_key("target"));
     assert_eq!(stored.get_array("references").unwrap().len(), 2);
 
+    let anonymous = HeaderMap::new();
+    let public_list = "/api/v1/problems?status=all";
+    let public_subjects = "/api/v1/problems/subjects";
+    let public_path = format!("/api/v1/problems/{}", stored.get_i64("number").unwrap());
+    let queued = expect(&app, M::GET, public_list, &anonymous, Value::Null, 200).await;
+    assert_eq!(queued["problems"], json!([]));
+    let subjects = expect(&app, M::GET, public_subjects, &anonymous, Value::Null, 200).await;
+    assert_eq!(subjects["subjects"], json!([]));
+    expect(&app, M::GET, &public_path, &anonymous, Value::Null, 404).await;
+
     // Model the downstream worker having bound the repo and target.
     let repository =
         doc! {"id": "9007199254740999", "url": "https://github.com/lean4human/problem"};
-    let target = doc! {"id": "proof", "digest": "digest", "baselineSha": "sha", "sourcePath": "Target.lean", "proofPath": "Proof.lean"};
+    let target = doc! {"id": "proof", "digest": "digest", "baselineSha": "a".repeat(40), "sourcePath": "Target.lean", "proofPath": "Proof.lean"};
     collection
         .update_one(
             doc! {"_id": first_id},
             doc! {"$set": {
-                "repository": &repository, "target": &target, "stage": "ready"
+                "repository": &repository, "target": &target, "stage": "ready",
+                "statement": "A stale copy of the statement",
             }},
         )
         .await
         .unwrap();
+    let listed = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?subject=Physics",
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(listed["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        listed["problems"][0]["subjects"],
+        revised["content"]["subjects"]
+    );
+    let original_detail = expect(&app, M::GET, &public_path, &anonymous, Value::Null, 200).await;
+    assert_eq!(
+        original_detail["references"],
+        revised["content"]["references"]
+    );
+    assert_eq!(
+        original_detail["number"],
+        stored.get_i64("number").unwrap().to_string()
+    );
+    assert_eq!(original_detail["repository"]["id"], "9007199254740999");
+    assert_eq!(original_detail["target"]["baselineSha"], "a".repeat(40));
+    assert!(original_detail.get("publishedBy").is_none());
     let meta_path = format!("{first_path}/metadata");
     expect(
         &app,
@@ -367,6 +419,16 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         edited["content"]["references"][0]["citation"],
         "arXiv:2401.12345v3"
     );
+    let detail = expect(&app, M::GET, &public_path, &anonymous, Value::Null, 200).await;
+    for key in ["number", "target", "repository", "status"] {
+        assert_eq!(detail[key], original_detail[key]);
+    }
+    for key in ["statement", "source", "assumptions", "leanStatement"] {
+        assert_eq!(detail[key], frozen.get_str(key).unwrap());
+    }
+    for key in ["title", "subjects", "references"] {
+        assert_eq!(detail[key], edited["content"][key]);
+    }
     let stored = collection
         .find_one(doc! {"_id": first_id})
         .await
@@ -397,6 +459,41 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         different
     );
     publish_revision(&restarted, &headers, &first_publish, 3, 409).await;
+    let recovered = expect(
+        &restarted,
+        M::POST,
+        &recover_path,
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(recovered, edited);
+    let no_origin = {
+        let mut headers = headers.clone();
+        headers.remove("origin");
+        headers
+    };
+    expect(
+        &restarted,
+        M::POST,
+        &recover_path,
+        &no_origin,
+        Value::Null,
+        403,
+    )
+    .await;
+    *role.lock().unwrap() = Some("member");
+    expect(
+        &restarted,
+        M::POST,
+        &recover_path,
+        &headers,
+        Value::Null,
+        403,
+    )
+    .await;
+    *role.lock().unwrap() = Some("admin");
     let visible = expect(&restarted, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
     assert_eq!(visible["problems"].as_array().unwrap().len(), 3);
     let legacy = ObjectId::new();
@@ -419,7 +516,15 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "stage": "failed",
         "provisioning": {"step": "preparing", "error": {"code": "template_not_enabled", "httpStatus": 422}},
     }}).await.unwrap();
-    let failed = publish_revision(&restarted, &headers, &second_publish, 1, 200).await;
+    let failed = expect(
+        &restarted,
+        M::POST,
+        &format!("{PROBLEMS}/{second_id}/recover"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
     assert_eq!(failed["stage"], "failed");
     assert_eq!(failed["number"], different["number"]);
     assert_eq!(

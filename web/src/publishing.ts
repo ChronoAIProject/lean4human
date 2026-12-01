@@ -73,5 +73,6 @@ export function publishingApi(subject: string, request: typeof fetch = fetch) {
     },
     publish: (signal: AbortSignal, { id, revision }: Pick<Problem, 'id' | 'revision'>) =>
       call<Problem>(path(id) + '/publish', signal, 'POST', { revision }),
+    recover: (signal: AbortSignal, id: string) => call<Problem>(path(id) + '/recover', signal, 'POST'),
   }
 }

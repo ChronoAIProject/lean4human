@@ -29,6 +29,19 @@ test('publishing uses the saved revision only and binds the browser subject', as
   assert.deepEqual(await api.publish(signal, draft), queued)
 })
 
+test('recovering a numbered publication sends its internal ID without an editor revision', async () => {
+  const signal = new AbortController().signal
+  const failed = { ...draft, stage: 'failed', publishedRevision: 2, number: 'L4H-1000000' }
+  const api = publishingApi('admin', async (path, options) => {
+    assert.equal(path, '/api/v1/admin/problems/abc123/recover')
+    assert.equal(options?.method, 'POST')
+    assert.equal(options?.body, undefined)
+    assert.equal(new Headers(options?.headers).get('x-chrono-expected-subject'), 'admin')
+    return Response.json(failed)
+  })
+  assert.deepEqual(await api.recover(signal, draft.id), failed)
+})
+
 test('draft and published edits send the correct fields and surface stale revisions', async () => {
   const signal = new AbortController().signal
   const calls: { path: string; method?: string; body: unknown }[] = []

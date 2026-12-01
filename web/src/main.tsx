@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, BookOpen, CircleAlert, Command, MessagesSquare, PanelsTopLeft, SlidersHorizontal, UserRound } from 'lucide-react'
+import { ArrowUpRight, BookOpen, CircleAlert, LibraryBig, MessagesSquare, PanelsTopLeft, SlidersHorizontal, UserRound } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import { AppPage } from './AppPage'
+import { ProblemsPage } from './ProblemsPage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Studio } from './Studio'
 import { Account } from './AccountPage'
@@ -27,6 +28,7 @@ import './corporate.css'
 const draftKey = 'chrono-app:studio-draft'
 const languageKey = 'chrono-app:language'
 const pages = [
+  { id: 'problems', icon: LibraryBig },
   { id: 'overview', icon: PanelsTopLeft },
   { id: 'discussions', icon: MessagesSquare },
   { id: 'developers', icon: BookOpen },
@@ -56,7 +58,7 @@ function Application() {
   const [attempt, setAttempt] = useState(0)
   const t = messages(locale, 'shell')
   const topic = isDeveloperTopic(page) ? page : undefined
-  const section = topic ? 'developers' : page
+  const section = topic ? 'developers' : page === 'publishing' ? 'account' : page
   const title = topic ? messages(locale, 'developers')[topic] : page === 'publishing' ? messages(locale, 'publishing').heading : t[page]
   const previousPage = useRef(page)
   const links = resourceLinks(locale)
@@ -65,9 +67,13 @@ function Application() {
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
+    let previousHash = location.hash
     function navigate() {
       setRoute(readRoute())
-      if (location.hash !== '#settings') window.scrollTo(0, 0)
+      const catalogList = (hash: string) => !hash || /^#problems(?:\?|$)/.test(hash)
+      if (location.hash !== previousHash && location.hash !== '#settings'
+        && !(catalogList(previousHash) && catalogList(location.hash))) window.scrollTo(0, 0)
+      previousHash = location.hash
     }
     window.addEventListener('popstate', navigate)
     window.addEventListener('hashchange', navigate)
@@ -78,8 +84,8 @@ function Application() {
   }, [])
 
   useEffect(() => {
-    document.title = title + ' · ' + (base?.name ?? t.portal)
-  }, [title, t.portal, base?.name])
+    document.title = title + ' · ' + (page === 'problems' ? 'Lean4Human' : base?.name ?? t.portal)
+  }, [title, t.portal, page, base?.name])
 
   useEffect(() => {
     if (previousPage.current !== page && section === 'developers') {
@@ -174,19 +180,21 @@ function Application() {
     },
     logout: account.logout,
   } : null
+  const isCatalog = page === 'problems'
   const theme = (page === 'studio' ? draft : base)?.theme ?? 'nyx'
-  return <div className="site" data-theme={theme}>
+  return <div className={isCatalog ? "site catalog-site" : "site"} data-theme={theme}>
     <header className="topbar portal-header"><div className="topbar-inner">
-      <a className="brand portal-brand" href="#" aria-label={t.home}><span className="brand-mark"><Command size={21} strokeWidth={2.4} /></span><span>chrono</span><span className="portal-label">{t.portal}</span></a>
+      <a className="brand portal-brand" href="#" aria-label={t.home}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
       <nav className="main-nav" aria-label={t.nav}>
         {pages.map(({ id, icon: Icon }) => <a key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} href={pageHash(id)}><Icon size={15} aria-hidden="true" />{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
-        <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>
+        {!isCatalog && <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>}
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
       </div>
     </div></header>
-    {page === 'discussions' ? <Discussions key={account.session?.user?.subject} locale={locale} hash={location.hash} />
+    {isCatalog ? <ProblemsPage locale={locale} hash={location.hash} />
+      : page === 'discussions' ? <Discussions key={account.session?.user?.subject} locale={locale} hash={location.hash} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : page === 'account' ? <Account appName={base?.name} locale={locale} account={account} />
       : page === 'publishing' ? <PublishingPage locale={locale} account={account} />
@@ -196,7 +204,7 @@ function Application() {
       : !base || !draft ? <main className="shell state-panel" role="status">{t.loading}</main>
       : page === 'studio' ? <Studio locale={locale} draft={draft} update={select} reset={reset} device={device} setDevice={setDevice} notice={notice} download={download} />
       : <main className="shell overview"><div className="page-heading"><h2>{t.overview}</h2><span className="connected"><i />{t.connected}</span></div><AppPage config={base} locale={locale} /></main>}
-    <footer className="footer"><span>{t.template}</span><a href={links.source} target="_blank" rel="noreferrer">{t.source} <ArrowUpRight size={12} /></a></footer>
+    <footer className="footer"><span>{isCatalog ? "Lean4Human" : t.template}</span><a href={isCatalog ? "https://github.com/the-omega-institute/lean4human" : links.source} target="_blank" rel="noreferrer">{isCatalog ? "GitHub" : t.source} <ArrowUpRight size={12} /></a></footer>
     {portal && (account.session || account.error) && <Assistant portal={portal}
       key={JSON.stringify(account.session?.user?.subject ?? null)} subject={account.session?.user?.subject ?? null} />}
   </div>

@@ -76,7 +76,9 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
 #[openapi(paths(health,app_config,me),components(schemas(Health,AppConfig,Identity)),servers((url="/")))]
 struct Catalog;
 pub fn document(config: &AppConfig) -> Value {
-    let mut spec = serde_json::to_value(Catalog::openapi()).unwrap();
+    let mut spec =
+        serde_json::to_value(Catalog::openapi().merge_from(problems::ProblemCatalog::openapi()))
+            .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
     let mut discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");

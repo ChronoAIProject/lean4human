@@ -85,6 +85,22 @@
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemPublishRevision"}}}}
       }
     },
+    "/api/v1/admin/problems/{id}/recover": {
+      "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
+      "post": {
+        "summary": "Recover the original numbered publication by its internal ID",
+        "operationId": "recoverProblemPublication",
+        "security": [{"BrowserSession": []}],
+        "responses": {
+          "200": {"description": "The existing publication and current provisioning state. Recovery uses the original published revision and permanent number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Recovery requires the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "409": {"description": "The browser account changed or the problem has no prior publication to recover.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
     "/api/v1/admin/problems/{id}/metadata": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "patch": {

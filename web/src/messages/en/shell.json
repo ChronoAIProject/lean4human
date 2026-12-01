@@ -1,10 +1,11 @@
 {
+  "problems": "Problems",
   "overview": "Overview",
   "discussions": "Discussions",
   "developers": "Developer Center",
   "studio": "Studio",
   "account": "Account",
-  "home": "Developer portal home",
+  "home": "Lean4Human home",
   "portal": "Developer portal",
   "nav": "Main navigation",
   "language": "Language",

@@ -151,6 +151,12 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             {row && <span>{copy[row.stage]}</span>}
             {row && <button className="secondary-button" disabled={busy}
               onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
+            {row?.number && row.publishedRevision !== null && row.stage !== 'ready' &&
+              <button className="secondary-button" disabled={busy || dirty}
+                onClick={() => void run(async signal => {
+                  const next = await api.recover(signal, row.id)
+                  if (!signal.aborted) update(next, 'recovered')
+                })}>{copy.recover}</button>}
           </header>
           {row?.stage === 'queued' && <p>{copy.queuedHelp}</p>}
           {row?.stage === 'failed' && <p>{copy.failedHelp}</p>}

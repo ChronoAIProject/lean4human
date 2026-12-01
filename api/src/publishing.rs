@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
         .route("/api/v1/admin/problems", get(list).post(create))
         .route("/api/v1/admin/problems/{id}", get(read).put(save))
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
+        .route("/api/v1/admin/problems/{id}/recover", post(recover))
         .route(
             "/api/v1/admin/problems/{id}/metadata",
             axum::routing::patch(edit_metadata),
@@ -297,6 +298,19 @@ async fn load(a: &App, id: ObjectId) -> Result<Document> {
 async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET).await?;
     view(load(&a, parse_id(&id)?).await?)
+}
+
+async fn recover(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::POST).await?;
+    let row = load(&a, parse_id(&id)?).await?;
+    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
+        return Err(ApiError(StatusCode::CONFLICT, "problem_not_published"));
+    }
+    view(row)
 }
 
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {

@@ -110,6 +110,7 @@
         "Check the browser origin on each mutation and retrieve the current role from NyxID for the configured organization. Deny anonymous users, members and administrators of an unrelated organization.",
         "Require a title, original statement and Lean statement at publication. Preserve the exact saved statement, source, assumptions and Lean text in the frozen inputs together with the saved title and publishing subject.",
         "Assign a permanent positive BSON int64 from one server sequence only when saving a publication. Display L4H- with at least six digits. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
+        "An administrator can recover an existing numbered publication and its current provisioning state by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records. Only the downstream provisioning path can make a problem publicly visible by marking it ready."
       ],
@@ -127,6 +128,21 @@
       "acceptance": [
         "Navigation, studio, identity, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
         "Provide linked English and Chinese repository guides. Adding a language requires a registry entry and translated resources without application logic changes."
+      ]
+    },
+    {
+      "id": "lean4human/public-proof-catalog",
+      "title": "Find a published Lean problem and its verified proof evidence",
+      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by decimal problem number.",
+      "acceptance": [
+        "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
+        "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the source and proof paths pinned to the baseline.",
+        "Report a proof only for a positive record that matches the repository ID and pinned target digest. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/7",
+        "https://github.com/the-omega-institute/lean4human/issues/14",
+        "https://github.com/the-omega-institute/lean4human/issues/15"
       ]
     }
   ],
