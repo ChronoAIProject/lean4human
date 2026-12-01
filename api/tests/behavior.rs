@@ -720,3 +720,6 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
     expect(&a, M::GET, &path, &guest, Value::Null, 404).await;
     a.store.db.drop().await.unwrap();
 }
+
+#[path = "publishing.rs"]
+mod publishing;

@@ -2,6 +2,7 @@ mod auth;
 mod catalog;
 mod discussions;
 mod identity;
+mod publishing;
 mod replay;
 mod store;
 
@@ -45,6 +46,7 @@ struct Application {
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     org_base: url::Url,
+    publisher_org: Option<String>,
     http: reqwest::Client,
 }
 impl Application {
@@ -66,12 +68,17 @@ impl Application {
             return Err("NYXID_BASE_URL must be an origin".into());
         }
         let store = store::Store::new(env).await?;
+        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID").cloned();
+        if publisher_org.as_deref().is_some_and(|id| !auth::org_id(id)) {
+            return Err("invalid L4H_PUBLISHER_ORG_ID".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
             http,
             browser,
             org_base,
+            publisher_org,
             identity: identity::Verifier::new(env, &store.db)?,
             store,
         }))
@@ -84,6 +91,7 @@ fn router(app: App) -> Router {
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/logout", post(auth::logout))
         .merge(discussions::routes())
+        .merge(publishing::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

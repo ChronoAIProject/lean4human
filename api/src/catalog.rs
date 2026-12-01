@@ -80,21 +80,19 @@ pub fn document(config: &AppConfig) -> Value {
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
     let mut discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
-    for path in ["/paths", "/components/schemas"] {
-        spec.pointer_mut(path)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .append(
-                discussions
-                    .pointer_mut(path)
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap(),
-            );
-    }
     for k in ["securitySchemes", "responses"] {
         spec["components"][k] = discussions["components"][k].take();
+    }
+    let publishing: Value = serde_json::from_str(include_str!("publishing-openapi.json"))
+        .expect("problem publishing catalog");
+    for mut feature in [discussions, publishing] {
+        for path in ["/paths", "/components/schemas"] {
+            spec.pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .append(feature.pointer_mut(path).unwrap().as_object_mut().unwrap());
+        }
     }
     spec
 }

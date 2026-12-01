@@ -97,3 +97,15 @@
 
 - 导航、界面工作室、身份与账户页以及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
 - 仓库指南提供英文、简体中文及语言切换入口。增加语言只需登记代码及翻译资源，无需增加业务分支。
+
+## 发布已保存的 Lean 命题
+
+`lean4human/problem-publishing`
+
+部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可从账户页进入命题发布，使用英文或简体中文保存、重开并预览草稿。每次请求都重新查询组织角色，写请求同时校验浏览器来源。
+
+- 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。
+- 所有学科共用同一序列。数据库用 BSON int64 存储题号，显示时在 `L4H-` 后补足至少六位。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。序列允许跳号。
+- 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
+- 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
+- 建仓流程消费 `proofProblems` 中的 `stage: queued` 记录，使用 BSON ObjectId `_id` 与 `publishedRevision` 定位发布，读取 `frozen` 作为初始化输入，并从数字 `number` 生成 `problem-{number:06}`。建仓流程写入仓库和目标身份，读回确认后才设置 `stage: ready`。 [发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

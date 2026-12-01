@@ -46,6 +46,7 @@ export function Account({ appName, locale, account }: { appName?: string; locale
             <dt>{copy.accountId}</dt><dd><code>{session.user.subject}</code></dd>
           </dl>
           <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} />{leaving ? copy.signingOut : copy.signOut}</button>
+          <div className="account-links"><a href={pageHash('publishing')}>{messages(locale, 'publishing').heading}</a></div>
         </> : session.enabled ? <>
           <p>{copy.signInDescription.replace('{appName}', () => displayName)}</p>
           <a className="primary-button" id="nyxid-sign-in" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}><LogIn size={15} /> {copy.signIn}</a>
