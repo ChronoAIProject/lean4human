@@ -59,6 +59,7 @@ struct Mock {
     repository: Option<Value>,
     template_disabled: bool,
     selected_repositories: bool,
+    invalid_installation_permissions: bool,
     lose_response: bool,
     reject_creation: bool,
     replace_tree: bool,
@@ -113,7 +114,11 @@ async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) ->
             Json(json!({
                 "id": 20, "app_id": 10, "account": {"login": "lean4human", "id": 42, "type": "Organization"},
                 "repository_selection": if mock.selected_repositories { "selected" } else { "all" },
-                "permissions": {"administration": "write", "contents": "write"}, "suspended_at": null
+                "permissions": {
+                    "metadata": "read",
+                    "contents": "read",
+                    "repository_creation": if mock.invalid_installation_permissions { "read" } else { "write" }
+                }, "suspended_at": null
             })).into_response()
         }
         ("POST", "/app/installations/20/access_tokens") => {
@@ -121,7 +126,9 @@ async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) ->
             assert_eq!(
                 serde_json::from_slice::<Value>(&body).unwrap(),
                 json!({
-                    "permissions": {"administration": "write", "contents": "read"}
+                    "permissions": {
+                        "metadata": "read", "contents": "read", "repository_creation": "write"
+                    }
                 })
             );
             (
@@ -276,7 +283,8 @@ impl Fixture {
         assert_eq!(
             saved.get_document("repository").unwrap(),
             &doc! {
-                "id": REPOSITORY.to_string(), "url": format!("https://github.com/lean4human/{NAME}"),
+                "id": REPOSITORY.to_string(), "installationId": "20",
+                "url": format!("https://github.com/lean4human/{NAME}"),
                 "defaultBranch": "main", "initialCommitSha": INITIAL_COMMIT, "initialTreeSha": PINNED_TREE
             }
         );
@@ -327,6 +335,7 @@ async fn lost_generation_response_is_recovered_after_restart() {
         .get_document("template")
         .unwrap();
     assert_eq!(template.get_str("commitSha").unwrap(), TEMPLATE_COMMIT);
+    fixture.mock.lock().await.repository.as_mut().unwrap()["template_repository"] = Value::Null;
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.service().resume(fixture.id).await.unwrap();
@@ -378,6 +387,12 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
         failure(&service.resume(fixture.id).await.unwrap()),
         FailureCode::TemplateNotEnabled
     );
+    fixture.mock.lock().await.invalid_installation_permissions = true;
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::InstallationScope
+    );
+    fixture.mock.lock().await.invalid_installation_permissions = false;
     {
         let mut mock = fixture.mock.lock().await;
         mock.template_disabled = false;
@@ -472,6 +487,26 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
         FailureCode::CreationUnconfirmed
     );
     fixture.mock.lock().await.repository = Some(repository(123, "different description", true));
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::RepositoryConflict);
+    let saved = fixture.saved().await;
+    assert!(!saved.contains_key("repository"));
+    let progress = saved.get_document("provisioning").unwrap();
+    assert_eq!(progress.get_str("step").unwrap(), "creating_repository");
+    let marker = progress
+        .get_document("intent")
+        .unwrap()
+        .get_str("description")
+        .unwrap();
+    let mut wrong_owner = repository(123, marker, true);
+    wrong_owner["owner"]["id"] = json!(43);
+    fixture.mock.lock().await.repository = Some(wrong_owner);
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::RepositoryConflict);
+
+    let mut wrong_template = repository(123, marker, true);
+    wrong_template["template_repository"]["id"] = json!(TEMPLATE_ID + 1);
+    fixture.mock.lock().await.repository = Some(wrong_template);
     let result = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&result), FailureCode::RepositoryConflict);
     assert!(!fixture.saved().await.contains_key("repository"));

@@ -107,8 +107,9 @@ struct InstallationAccount {
 
 #[derive(Deserialize)]
 struct Permissions {
-    administration: String,
-    contents: String,
+    metadata: Option<String>,
+    contents: Option<String>,
+    repository_creation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +184,7 @@ pub struct Session<'a> {
     github: &'a GitHub,
     token: String,
     pub owner_id: String,
+    pub installation_id: String,
 }
 
 impl GitHub {
@@ -253,8 +255,12 @@ impl GitHub {
             || installation.app_id.to_string() != self.app_id
             || installation.repository_selection != "all"
             || installation.suspended_at.is_some()
-            || installation.permissions.administration != "write"
-            || !matches!(installation.permissions.contents.as_str(), "read" | "write")
+            || installation.permissions.metadata.as_deref() != Some("read")
+            || installation.permissions.repository_creation.as_deref() != Some("write")
+            || !matches!(
+                installation.permissions.contents.as_deref(),
+                Some("read" | "write")
+            )
         {
             return Err(FailureCode::InstallationScope.into());
         }
@@ -262,7 +268,11 @@ impl GitHub {
             self.request(Method::POST, &format!("{path}/access_tokens"))
                 .bearer_auth(&jwt)
                 .json(&serde_json::json!({
-                    "permissions": {"administration": "write", "contents": "read"}
+                    "permissions": {
+                        "metadata": "read",
+                        "contents": "read",
+                        "repository_creation": "write"
+                    }
                 })),
             StatusCode::CREATED,
             FailureCode::InstallationTokenUnavailable,
@@ -275,6 +285,7 @@ impl GitHub {
             github: self,
             token: token.token,
             owner_id: installation.account.owner.id.to_string(),
+            installation_id: installation.id.to_string(),
         })
     }
 
