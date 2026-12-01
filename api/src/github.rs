@@ -13,7 +13,7 @@ use mongodb::{
     options::IndexOptions,
     Collection, Database, IndexModel,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::sync::OnceCell;
 use url::Url;
 use utoipa::ToSchema;
@@ -25,13 +25,44 @@ const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "github_binding_unavailable",
 );
+const AUTHORIZATION_FAILED: ApiError =
+    ApiError(StatusCode::BAD_GATEWAY, "github_authorization_failed");
 
 struct OAuth {
     client: String,
     secret: String,
     callback: String,
-    token_url: Url,
-    user_url: Url,
+    http: reqwest::Client,
+    #[cfg(test)]
+    mock_provider: Option<(reqwest::Client, Url)>,
+}
+
+fn provider_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+}
+
+impl OAuth {
+    async fn json<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        #[cfg(not(test))]
+        let response = request.send().await;
+        #[cfg(test)]
+        let response = match &self.mock_provider {
+            Some((http, base)) => {
+                let mut request = request.build().map_err(|_| AUTHORIZATION_FAILED)?;
+                *request.url_mut() = base.join(request.url().path()).unwrap();
+                http.execute(request).await
+            }
+            None => request.send().await,
+        };
+
+        let response = response.map_err(|_| AUTHORIZATION_FAILED)?;
+        if !response.status().is_success() {
+            return Err(AUTHORIZATION_FAILED);
+        }
+        response.json().await.map_err(|_| AUTHORIZATION_FAILED)
+    }
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -93,8 +124,9 @@ impl GitHub {
                     client: client.clone(),
                     secret: secret.clone(),
                     callback: format!("{}{CALLBACK}", browser.public_origin()),
-                    token_url: Url::parse("https://github.com/login/oauth/access_token")?,
-                    user_url: Url::parse("https://api.github.com/user")?,
+                    http: provider_client().https_only(true).build()?,
+                    #[cfg(test)]
+                    mock_provider: None,
                 })
             }
             _ => {
@@ -173,8 +205,8 @@ impl GitHub {
     #[cfg(test)]
     pub(crate) fn mock_provider(&mut self, base: &Url) {
         let oauth = self.oauth.as_mut().unwrap();
-        oauth.token_url = base.join("access_token").unwrap();
-        oauth.user_url = base.join("user").unwrap();
+        let http = provider_client().no_proxy().build().unwrap();
+        oauth.mock_provider = Some((http, base.clone()));
     }
 
     async fn bind(&self, session: &VerifiedBrowserSession, identity: Identity) -> Result<()> {
@@ -350,7 +382,7 @@ pub(crate) async fn callback(
         _ => return account(lang, "failed"),
     };
     let result = async {
-        let identity = fetch_identity(&app.http, oauth, code, &flow.verifier).await?;
+        let identity = fetch_identity(oauth, code, &flow.verifier).await?;
         app.github.bind(&session, identity).await
     }
     .await;
@@ -375,15 +407,10 @@ struct GitHubUser {
     login: String,
 }
 
-async fn fetch_identity(
-    http: &reqwest::Client,
-    oauth: &OAuth,
-    code: &str,
-    verifier: &str,
-) -> Result<Identity> {
-    let failure = ApiError(StatusCode::BAD_GATEWAY, "github_authorization_failed");
-    let token: Token = http
-        .post(oauth.token_url.clone())
+async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Identity> {
+    let exchange = oauth
+        .http
+        .post("https://github.com/login/oauth/access_token")
         .header("accept", "application/json")
         .form(&[
             ("client_id", oauth.client.as_str()),
@@ -391,35 +418,22 @@ async fn fetch_identity(
             ("code", code),
             ("redirect_uri", &oauth.callback),
             ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| failure)?
-        .error_for_status()
-        .map_err(|_| failure)?
-        .json()
-        .await
-        .map_err(|_| failure)?;
+        ]);
+    let token: Token = oauth.json(exchange).await?;
     if !token.token_type.eq_ignore_ascii_case("bearer")
         || token.access_token.is_empty()
         || !token.access_token.bytes().all(|c| c.is_ascii_graphic())
     {
-        return Err(failure);
+        return Err(AUTHORIZATION_FAILED);
     }
-    let user: GitHubUser = http
-        .get(oauth.user_url.clone())
+    let user = oauth
+        .http
+        .get("https://api.github.com/user")
         .header(USER_AGENT, "lean4human")
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
-        .bearer_auth(token.access_token)
-        .send()
-        .await
-        .map_err(|_| failure)?
-        .error_for_status()
-        .map_err(|_| failure)?
-        .json()
-        .await
-        .map_err(|_| failure)?;
+        .bearer_auth(token.access_token);
+    let user: GitHubUser = oauth.json(user).await?;
     if user.id == 0
         || user.login.is_empty()
         || user.login.len() > 255
@@ -428,7 +442,7 @@ async fn fetch_identity(
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
     {
-        return Err(failure);
+        return Err(AUTHORIZATION_FAILED);
     }
     Ok(Identity {
         github_id: user.id.to_string(),

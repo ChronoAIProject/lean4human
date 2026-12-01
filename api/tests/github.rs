@@ -85,6 +85,7 @@ async fn github_browser_authorization_boundaries() {
 struct ProviderCalls {
     challenges: Mutex<HashMap<String, String>>,
     exchanged: std::sync::atomic::AtomicUsize,
+    redirected: std::sync::atomic::AtomicUsize,
 }
 
 async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
@@ -92,7 +93,7 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
 
     let calls = Arc::new(ProviderCalls::default());
     let provider = MockServer::start(
-        Router::new().route("/access_token", post({
+        Router::new().route("/login/oauth/access_token", post({
             let calls = calls.clone();
             move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
                 let calls = calls.clone();
@@ -105,7 +106,11 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
                     assert_eq!(form["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
                     let expected = calls.challenges.lock().unwrap().remove(code).unwrap();
                     assert_eq!(sha256(&form["code_verifier"]), expected);
-                    Json(json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "refresh_token":"fixture-refresh"}))
+                    let token = Json(json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "refresh_token":"fixture-refresh"}));
+                    if code == "redirect-token" {
+                        return (StatusCode::TEMPORARY_REDIRECT, [("location", "/redirected")], token).into_response();
+                    }
+                    token.into_response()
                 }
             }
         }))
@@ -115,11 +120,25 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
             let token = headers["authorization"].to_str().unwrap();
             let code = token.strip_prefix("Bearer fixture-").unwrap();
             if code == "non-numeric-id" {
-                return Json(json!({"id":"9007199254740993", "login":"wrong-id-type"}));
+                return Json(json!({"id":"9007199254740993", "login":"wrong-id-type"})).into_response();
             }
             let id = if code == "other-account" { 777 } else { 9_007_199_254_740_993_u64 };
             let login = if code == "rename" { "new-login" } else { "original" };
-            Json(json!({"id":id, "login":login, "email":"unused@example.test"}))
+            let user = Json(json!({"id":id, "login":login, "email":"unused@example.test"}));
+            if code == "redirect-user" {
+                return (StatusCode::TEMPORARY_REDIRECT, [("location", "/redirected")], user).into_response();
+            }
+            user.into_response()
+        }))
+        .route("/redirected", axum::routing::any({
+            let calls = calls.clone();
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.redirected.fetch_add(1, SeqCst);
+                    StatusCode::BAD_REQUEST
+                }
+            }
         }))
     ).await;
     let mut env = settings();
@@ -258,6 +277,15 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
         "/en/?github=failed#account"
     );
     assert_eq!(calls.exchanged.load(SeqCst), 2);
+
+    for code in ["redirect-token", "redirect-user"] {
+        let state = github_start(&app, &ada, &calls, code).await;
+        assert_eq!(
+            github_callback(&app, &ada, &state, &format!("code={code}")).await,
+            "/zh/?github=failed#account"
+        );
+    }
+    assert_eq!(calls.redirected.load(SeqCst), 0);
     app.store.db.drop().await.unwrap();
 }
 
