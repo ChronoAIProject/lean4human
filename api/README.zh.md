@@ -110,8 +110,10 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 
 ## 为编号命题创建证明仓库
 
-API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。为 API 服务同时配置三项即可启用。安装必须属于 `lean4human`，覆盖包括新仓在内的全部仓库，并具备 Repository creation 写入、Contents 读取和 Metadata 读取权限。每个安装令牌只按这三项权限签发。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
+API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。安装必须属于 `lean4human` 并覆盖包括新仓在内的全部仓库。建仓令牌只申请 Repository creation 写入、Contents 读取和 Metadata 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
 
 #5 的管理员发布和重试处理程序应先保存已冻结的编号命题，再调用 `app.problem_provisioner.resume(problem_id)`。服务从 MongoDB 恢复并保存 `provisioning.step` 及当次 `provisioning.error`。建仓响应不明时，服务核对仓库身份，并要求 GitHub 简介与保存的创建标识一致。GitHub 返回模板 ID 时也必须与模板固定值一致。GitHub 仍返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。若服务在记录意图后、发送请求前退出，处置前需先核实远端结果。
 
-仓库的无父初始提交与已保存的模板树一致后，服务记录仓库，同时按证明接收接口的要求将 `repository.installationId` 保存为十进制字符串。后台可以显示 `awaiting_target`。接通发布流程、初始化及读回目标验证仍依赖 #5 和模板仓的工作区与固定目标接口。公共目录只展示 `ready` 的题目。[管理员发布](https://github.com/the-omega-institute/lean4human/issues/5) · [模板工作区](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [固定目标](https://github.com/the-omega-institute/lean4human-prover-template/issues/3)
+将 `PUBLIC_BASE_URL` 设为门户的 HTTPS 来源，由 API 密钥存储注入 `GITHUB_REPOSITORY_WEBHOOK_SECRET`。核对仓库身份和初始树后，服务另行签发仅对该仓库 ID 有 Webhooks 写入权限的令牌，并向门户的 `/api/github/webhook` 配置启用的 JSON `workflow_run` webhook。投递 URL 携带发布标识，重试可据此在原仓找回 webhook 并重新写入签名密钥。发现配置冲突时，发布保留在 `configuring_workflow_hook` 并记录错误。[仓库 webhook](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
+
+服务将 `provisioning.workflowHookId` 和 `repository.installationId` 保存为十进制字符串，然后进入 `awaiting_target`。初始化及读回目标验证仍依赖 #5 和模板仓的工作区与固定目标接口。公共目录只展示 `ready` 的题目。已签名的投递进入证明接收流程，公开状态以核验后的 `proved` 回执为准。[管理员发布](https://github.com/the-omega-institute/lean4human/issues/5) · [固定目标](https://github.com/the-omega-institute/lean4human-prover-template/issues/3) · [证明接收](https://github.com/the-omega-institute/lean4human/pull/17)

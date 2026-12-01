@@ -24,6 +24,10 @@ const INITIAL_COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const PINNED_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const OTHER_TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const SOURCE: &str = "/repos/the-omega-institute/lean4human-prover-template";
+const PORTAL: &str = "https://portal.example.test";
+const HOOK_ID: u64 = 81;
+static HOOK_SECRET: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
+static HOOK_TOKEN: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
 
 static SIGNER: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
     let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
@@ -43,6 +47,11 @@ fn settings() -> crate::Settings {
         ("GITHUB_APP_ID".into(), "10".into()),
         ("GITHUB_APP_INSTALLATION_ID".into(), "20".into()),
         ("GITHUB_APP_PRIVATE_KEY".into(), SIGNER.0.clone()),
+        ("PUBLIC_BASE_URL".into(), PORTAL.into()),
+        (
+            "GITHUB_REPOSITORY_WEBHOOK_SECRET".into(),
+            HOOK_SECRET.clone(),
+        ),
     ]
     .into()
 }
@@ -65,6 +74,11 @@ struct Mock {
     replace_tree: bool,
     has_parent: bool,
     initial_tree_unavailable: bool,
+    hooks_denied: bool,
+    hook_create_calls: u32,
+    hook_patch_calls: u32,
+    hook: Option<Value>,
+    lose_hook_response: bool,
     gate: Option<Arc<Gate>>,
 }
 
@@ -117,14 +131,34 @@ async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) ->
                 "permissions": {
                     "metadata": "read",
                     "contents": "read",
-                    "repository_creation": if mock.invalid_installation_permissions { "read" } else { "write" }
+                    "repository_creation": if mock.invalid_installation_permissions { "read" } else { "write" },
+                    "repository_hooks": "write"
                 }, "suspended_at": null
             })).into_response()
         }
         ("POST", "/app/installations/20/access_tokens") => {
             assert_app_jwt(&auth);
+            let input = serde_json::from_slice::<Value>(&body).unwrap();
+            if input.get("repository_ids").is_some() {
+                assert_eq!(
+                    input,
+                    json!({
+                        "repository_ids": [REPOSITORY],
+                        "permissions": {"repository_hooks": "write"}
+                    })
+                );
+                assert!(mock.repository.is_some());
+                if mock.hooks_denied {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token": HOOK_TOKEN.as_str()})),
+                )
+                    .into_response();
+            }
             assert_eq!(
-                serde_json::from_slice::<Value>(&body).unwrap(),
+                input,
                 json!({
                     "permissions": {
                         "metadata": "read", "contents": "read", "repository_creation": "write"
@@ -208,6 +242,56 @@ async fn mock_github(State(state): State<Arc<Mutex<Mock>>>, request: Request) ->
             };
             Json(commit(INITIAL_COMMIT, tree, parents)).into_response()
         }
+        ("GET", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut hooks = vec![json!({
+                "id": 78, "name": "web", "active": true, "events": ["workflow_run"],
+                "config": {"url": format!("{PORTAL}/api/github/webhook"), "content_type": "json"}
+            })];
+            hooks.extend(mock.hook.clone());
+            Json(hooks).into_response()
+        }
+        ("POST", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut input: Value = serde_json::from_slice(&body).unwrap();
+            let secret = input["config"].as_object_mut().unwrap().remove("secret");
+            assert!(secret.as_ref().and_then(Value::as_str) == Some(HOOK_SECRET.as_str()));
+            let publication = mock.repository.as_ref().unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("Lean4Human publication ")
+                .unwrap();
+            assert_eq!(
+                input,
+                json!({
+                    "name": "web", "active": true, "events": ["workflow_run"],
+                    "config": {"url": format!("{PORTAL}/api/github/webhook?publication={publication}"),
+                        "content_type": "json", "insecure_ssl": "0"}
+                })
+            );
+            mock.hook_create_calls += 1;
+            if mock.hook.is_some() {
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            }
+            input["id"] = json!(HOOK_ID);
+            mock.hook = Some(input.clone());
+            if mock.lose_hook_response {
+                let lost = futures_util::stream::once(async {
+                    Err::<String, _>(std::io::Error::other("mock hook response interrupted"))
+                });
+                return (StatusCode::CREATED, Body::from_stream(lost)).into_response();
+            }
+            (StatusCode::CREATED, Json(input)).into_response()
+        }
+        ("PATCH", p) if p == format!("/repos/lean4human/{NAME}/hooks/{HOOK_ID}/config") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut input: Value = serde_json::from_slice(&body).unwrap();
+            let secret = input.as_object_mut().unwrap().remove("secret");
+            assert!(secret.as_ref().and_then(Value::as_str) == Some(HOOK_SECRET.as_str()));
+            assert_eq!(input, json!({}));
+            mock.hook_patch_calls += 1;
+            Json(mock.hook.as_ref().unwrap()["config"].clone()).into_response()
+        }
         _ => panic!("unexpected GitHub request {method} {path}"),
     }
 }
@@ -279,6 +363,7 @@ impl Fixture {
         assert_eq!(saved.get_str("stage").unwrap(), "provisioning");
         let provisioning = saved.get_document("provisioning").unwrap();
         assert_eq!(provisioning.get_str("step").unwrap(), "awaiting_target");
+        assert_eq!(provisioning.get_str("workflowHookId").ok(), Some("81"));
         assert!(!provisioning.contains_key("error"));
         assert_eq!(
             saved.get_document("repository").unwrap(),
@@ -299,6 +384,66 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook() {
+    let fixture = Fixture::new(Mock {
+        hooks_denied: true,
+        lose_hook_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookTokenUnavailable);
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "failed");
+    let progress = saved.get_document("provisioning").unwrap();
+    assert_eq!(
+        progress.get_str("step").unwrap(),
+        "configuring_workflow_hook"
+    );
+    assert!(!saved.contains_key("repository"));
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.hooks_denied = false;
+        mock.initial_tree_unavailable = true;
+    }
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookUnconfirmed);
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "failed");
+
+    fixture.mock.lock().await.hook.as_mut().unwrap()["active"] = json!(false);
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "failed");
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.hook_patch_calls, 0);
+        mock.hook.as_mut().unwrap()["active"] = json!(true);
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.hook_create_calls, 1);
+        assert_eq!(mock.hook_patch_calls, 1);
+    }
+
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id": fixture.id},
+            doc! {"$unset": {"provisioning.workflowHookId": ""}},
+        )
+        .await
+        .unwrap();
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
+    fixture.finish(1).await;
+}
+
 fn failure(status: &Status) -> FailureCode {
     status.error.as_ref().unwrap().code
 }
@@ -314,6 +459,28 @@ fn github_configuration_is_optional_and_partial_or_invalid_values_are_rejected()
     config = settings();
     config.insert("GITHUB_APP_PRIVATE_KEY".into(), "malformed".into());
     assert!(GitHub::new(&config).is_err());
+
+    config = settings();
+    config.remove("GITHUB_REPOSITORY_WEBHOOK_SECRET");
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
+    config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), "http://localhost:5173".into());
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
+    config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), format!("{PORTAL}/nested"));
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
 }
 
 #[tokio::test]

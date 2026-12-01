@@ -84,6 +84,7 @@
 - 建仓前核对安装覆盖新仓并授予 Repository creation 写入及 Contents 读取，令牌限定为这两项及 Metadata 读取。核对源仓是公开模板，保存模板默认分支的提交和树及本次创建标识。
 - 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。
 - 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID 和 App 安装 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
+- 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置启用的 JSON `workflow_run` webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
 
 ## 用 Nyx Assistant 文字聊天、语音通话和操作门户
 

@@ -6,6 +6,7 @@ use url::Url;
 
 pub const ORGANIZATION: &str = "lean4human";
 const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
+const WORKFLOW_EVENT: &str = "workflow_run";
 
 pub struct GitHub {
     pub(super) origin: Url,
@@ -13,6 +14,7 @@ pub struct GitHub {
     app_id: String,
     installation_id: String,
     key: EncodingKey,
+    pub(super) workflow_hook: Option<WorkflowHook>,
 }
 
 #[derive(Debug)]
@@ -41,6 +43,12 @@ pub enum FailureCode {
     CreationUnconfirmed,
     InitialTreeUnavailable,
     InitialTreeMismatch,
+    WorkflowHookNotConfigured,
+    WorkflowHookScope,
+    WorkflowHookTokenUnavailable,
+    WorkflowHookUnavailable,
+    WorkflowHookConflict,
+    WorkflowHookUnconfirmed,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -110,11 +118,77 @@ struct Permissions {
     metadata: Option<String>,
     contents: Option<String>,
     repository_creation: Option<String>,
+    repository_hooks: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Token {
     token: String,
+}
+
+pub(super) struct WorkflowHook {
+    endpoint: Url,
+    secret: String,
+}
+
+impl WorkflowHook {
+    fn from_settings(settings: &crate::Settings) -> Option<Self> {
+        let mut endpoint =
+            crate::identity::endpoint(settings.get("PUBLIC_BASE_URL")?, false).ok()?;
+        let secret = settings.get("GITHUB_REPOSITORY_WEBHOOK_SECRET")?;
+        if endpoint.path() != "/" || secret.trim().is_empty() {
+            return None;
+        }
+        endpoint.set_path("/api/github/webhook");
+        Some(Self {
+            endpoint,
+            secret: secret.clone(),
+        })
+    }
+
+    pub(super) fn url(&self, publication: &str) -> Url {
+        let mut url = self.endpoint.clone();
+        url.query_pairs_mut()
+            .append_pair("publication", publication);
+        url
+    }
+}
+
+#[derive(Deserialize)]
+struct Hook {
+    id: u64,
+    name: String,
+    active: bool,
+    events: Vec<String>,
+    config: HookConfig,
+}
+
+impl Hook {
+    fn matches(&self, url: &Url) -> bool {
+        self.id != 0
+            && self.name == "web"
+            && self.active
+            && self.events == [WORKFLOW_EVENT]
+            && self.config.matches(url)
+    }
+}
+
+#[derive(Deserialize)]
+struct HookConfig {
+    url: Option<String>,
+    content_type: Option<String>,
+    insecure_ssl: Option<serde_json::Value>,
+}
+
+impl HookConfig {
+    fn matches(&self, url: &Url) -> bool {
+        self.url.as_deref() == Some(url.as_str())
+            && self.content_type.as_deref() == Some("json")
+            && self
+                .insecure_ssl
+                .as_ref()
+                .is_none_or(|value| value.as_str() == Some("0") || value.as_u64() == Some(0))
+    }
 }
 
 #[derive(Deserialize)]
@@ -183,6 +257,7 @@ struct Claims<'a> {
 pub struct Session<'a> {
     github: &'a GitHub,
     token: String,
+    jwt: String,
     pub owner_id: String,
     pub installation_id: String,
 }
@@ -214,6 +289,7 @@ impl GitHub {
             app_id: app_id.clone(),
             installation_id: installation_id.clone(),
             key,
+            workflow_hook: WorkflowHook::from_settings(settings),
         }))
     }
 
@@ -264,6 +340,9 @@ impl GitHub {
         {
             return Err(FailureCode::InstallationScope.into());
         }
+        if installation.permissions.repository_hooks.as_deref() != Some("write") {
+            return Err(FailureCode::WorkflowHookScope.into());
+        }
         let token: Token = read(
             self.request(Method::POST, &format!("{path}/access_tokens"))
                 .bearer_auth(&jwt)
@@ -284,6 +363,7 @@ impl GitHub {
         Ok(Session {
             github: self,
             token: token.token,
+            jwt,
             owner_id: installation.account.owner.id.to_string(),
             installation_id: installation.id.to_string(),
         })
@@ -400,6 +480,99 @@ impl Session<'_> {
                 FailureCode::InitialTreeUnavailable,
             )
             .await
+    }
+
+    pub(super) async fn ensure_workflow_hook(
+        &self,
+        repository: &Repository,
+        url: &Url,
+        settings: &WorkflowHook,
+    ) -> Result<u64, Failure> {
+        let path = format!("app/installations/{}/access_tokens", self.installation_id);
+        let token: Token = read(
+            self.github
+                .request(Method::POST, &path)
+                .bearer_auth(&self.jwt)
+                .json(&serde_json::json!({
+                    "repository_ids": [repository.id],
+                    "permissions": {"repository_hooks": "write"}
+                })),
+            StatusCode::CREATED,
+            FailureCode::WorkflowHookTokenUnavailable,
+        )
+        .await?;
+        if token.token.is_empty() {
+            return Err(FailureCode::WorkflowHookTokenUnavailable.into());
+        }
+
+        // GitHub's documented hooks route uses the name. The token confines writes to the ID.
+        let path = format!("repos/{}/hooks", repository.full_name);
+        let mut existing = None;
+        for page in 1.. {
+            const PAGE_SIZE: usize = 100;
+            let hooks: Vec<Hook> = read(
+                self.github
+                    .request(Method::GET, &path)
+                    .bearer_auth(&token.token)
+                    .query(&[("per_page", PAGE_SIZE), ("page", page)]),
+                StatusCode::OK,
+                FailureCode::WorkflowHookUnavailable,
+            )
+            .await?;
+            for hook in &hooks {
+                if hook.config.url.as_deref() == Some(url.as_str()) {
+                    if existing.is_some() || !hook.matches(url) {
+                        return Err(FailureCode::WorkflowHookConflict.into());
+                    }
+                    existing = Some(hook.id);
+                }
+            }
+            if hooks.len() < PAGE_SIZE {
+                break;
+            }
+        }
+
+        let error = FailureCode::WorkflowHookUnconfirmed;
+        if let Some(id) = existing {
+            // GitHub masks the secret on read. Reapply it only to this publication's hook.
+            let config: HookConfig = read(
+                self.github
+                    .request(Method::PATCH, &format!("{path}/{id}/config"))
+                    .bearer_auth(&token.token)
+                    .json(&serde_json::json!({"secret": settings.secret})),
+                StatusCode::OK,
+                error,
+            )
+            .await?;
+            return if config.matches(url) {
+                Ok(id)
+            } else {
+                Err(FailureCode::WorkflowHookConflict.into())
+            };
+        }
+
+        // GitHub rejects overlapping events for the same configuration. If the result
+        // is ambiguous, the next explicit resume reads the hooks before trying again.
+        let hook: Hook = read(
+            self.github
+                .request(Method::POST, &path)
+                .bearer_auth(&token.token)
+                .json(&serde_json::json!({
+                    "name": "web", "active": true, "events": [WORKFLOW_EVENT],
+                    "config": {
+                        "url": url.as_str(), "content_type": "json", "insecure_ssl": "0",
+                        "secret": settings.secret
+                    }
+                })),
+            StatusCode::CREATED,
+            error,
+        )
+        .await?;
+        if hook.matches(url) {
+            Ok(hook.id)
+        } else {
+            Err(error.into())
+        }
     }
 }
 
