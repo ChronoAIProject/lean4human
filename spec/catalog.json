@@ -110,6 +110,21 @@
         "Navigation, studio, identity, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
         "Provide linked English and Chinese repository guides. Adding a language requires a registry entry and translated resources without application logic changes."
       ]
+    },
+    {
+      "id": "lean4human/proof-history",
+      "title": "Read verified proofs and their contributors",
+      "behavior": "The portal keeps verified proof commits for a published target and links each commit to the original CI run attempt and PR.",
+      "acceptance": [
+        "A signed completed workflow event for a registered installation and repository is retained once per run attempt. Only a verified positive receipt for the frozen target makes the public history show proved.",
+        "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
+        "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/9",
+        "https://github.com/the-omega-institute/lean4human/issues/10",
+        "https://github.com/the-omega-institute/lean4human-prover-template/issues/4"
+      ]
     }
   ],
   "deliveries": []

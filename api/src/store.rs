@@ -10,6 +10,8 @@ pub struct Store {
     pub db: Database,
     threads: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
+    proof_attempts: OnceCell<Collection<Document>>,
+    proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
 impl Store {
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
@@ -32,6 +34,8 @@ impl Store {
             db,
             threads: OnceCell::new(),
             grants: OnceCell::new(),
+            proof_attempts: OnceCell::new(),
+            proof_records: OnceCell::new(),
         })
     }
     pub async fn threads(&self) -> Result<&Collection<Document>> {
@@ -61,6 +65,38 @@ impl Store {
                     IndexModel::builder()
                         .keys(doc! {"expiresAt":1})
                         .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                        .build(),
+                )
+                .await?;
+                Ok(coll)
+            })
+            .await
+    }
+
+    pub async fn proof_attempts(&self) -> Result<&Collection<Document>> {
+        self.proof_attempts
+            .get_or_try_init(|| async {
+                let coll = self.db.collection("proofWorkflowAttempts");
+                coll.create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"expiresAt": 1})
+                        .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                        .build(),
+                )
+                .await?;
+                Ok(coll)
+            })
+            .await
+    }
+
+    pub async fn proof_records(&self) -> Result<&Collection<proofs::ProofRecord>> {
+        self.proof_records
+            .get_or_try_init(|| async {
+                let coll = self.db.collection("proofRecords");
+                coll.create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"repositoryId": 1, "targetDigest": 1, "proofSha": 1})
+                        .options(IndexOptions::builder().unique(true).build())
                         .build(),
                 )
                 .await?;

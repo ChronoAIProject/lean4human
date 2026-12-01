@@ -2,6 +2,7 @@ mod auth;
 mod catalog;
 mod discussions;
 mod identity;
+mod proofs;
 mod replay;
 mod store;
 
@@ -46,6 +47,7 @@ struct Application {
     browser: Option<auth::Browser>,
     org_base: url::Url,
     http: reqwest::Client,
+    github_webhook_key: Option<ring::hmac::Key>,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
@@ -70,6 +72,10 @@ impl Application {
             config,
             spec,
             http,
+            github_webhook_key: env
+                .get("GITHUB_WEBHOOK_SECRET")
+                .filter(|secret| !secret.is_empty())
+                .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             browser,
             org_base,
             identity: identity::Verifier::new(env, &store.db)?,
@@ -84,6 +90,7 @@ fn router(app: App) -> Router {
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/logout", post(auth::logout))
         .merge(discussions::routes())
+        .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(
