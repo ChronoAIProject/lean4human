@@ -98,6 +98,54 @@ pub fn document(config: &AppConfig) -> Value {
     }
     spec
 }
+
+// OpenAPI security alternatives are OR-ed. Schemes within an alternative are AND-ed.
+fn nyxid_security(requirement: &Value) -> bool {
+    requirement.as_object().is_some_and(|schemes| {
+        schemes.is_empty()
+            || (schemes.len() == 1
+                && schemes
+                    .get("NyxIDProxy")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty))
+    })
+}
+
+fn nyxid_document(mut spec: Value) -> Value {
+    let default_security = spec.get("security").cloned();
+    // Each published operation below carries its effective security, including inherited rules.
+    spec.as_object_mut().unwrap().remove("security");
+    spec["paths"].as_object_mut().unwrap().retain(|_, item| {
+        let mut has_operation = false;
+        item.as_object_mut().unwrap().retain(|method, operation| {
+            if !matches!(
+                method.as_str(),
+                "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"
+            ) {
+                return true;
+            }
+            if let Some(security) = operation.get("security").or(default_security.as_ref()) {
+                let Some(alternatives) = security.as_array() else {
+                    return false;
+                };
+                let allowed: Vec<_> = alternatives
+                    .iter()
+                    .filter(|rule| nyxid_security(rule))
+                    .cloned()
+                    .collect();
+                if !alternatives.is_empty() && allowed.is_empty() {
+                    return false;
+                }
+                operation["security"] = Value::Array(allowed);
+            }
+            has_operation = true;
+            true
+        });
+        has_operation
+    });
+    spec
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/healthz", get(health))
@@ -107,4 +155,34 @@ pub fn routes() -> Router<App> {
             "/api/openapi.json",
             get(|State(a): State<App>| async move { Json(a.spec.clone()) }),
         )
+        .route(
+            "/api/nyxid/openapi.json",
+            get(|State(a): State<App>| async move { Json(nyxid_document(a.spec.clone())) }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_respects_inherited_security_and_operation_overrides() {
+        let spec = json!({
+            "security": [{"BrowserSession": []}],
+            "paths": { "/entries": {
+                "get": {},
+                "post": {"security": [{"NyxIDProxy": []}]},
+                "put": {"security": [{"NyxIDProxy": [], "BrowserSession": []}]},
+                "head": {"security": []}
+            }}
+        });
+        let catalog = nyxid_document(spec);
+        assert_eq!(
+            catalog["paths"]["/entries"],
+            json!({
+                "post": {"security": [{"NyxIDProxy": []}]},
+                "head": {"security": []}
+            })
+        );
+    }
 }

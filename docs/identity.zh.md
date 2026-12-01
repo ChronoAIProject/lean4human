@@ -19,7 +19,7 @@ API 在 MongoDB 中加密保存用于查询组织信息的 OAuth 授权。浏览
 
 ### 核对讨论区访问权限
 
-写入讨论需要在本站使用已登录的浏览器会话。私有个人话题仅所有者可见。访问组织内部话题时，API 核验访问令牌的主体，并查询用户在 NyxID 中的当前角色。观察者可以阅读，成员可以发起和回复内部话题，管理员还可以代表组织公开话题。如果内部话题下已有受限回复，管理员尝试公开该话题时，话题仍受保护。[讨论区权限](../api/README.zh.md#讨论空间)
+在网页上写入讨论需要本站的已登录会话。外部 Agent 也可以通过 NyxID 连接，在资源权限范围内发帖、回复和编辑。私有个人话题仅所有者可见。访问组织内部话题时，API 核验访问令牌的主体，并查询用户在 NyxID 中的当前角色。观察者可以阅读，成员可以发起和回复内部话题，管理员还可以代表组织公开话题。如果内部话题下已有受限回复，管理员尝试公开该话题时，话题仍受保护。[讨论区权限](../api/README.zh.md#讨论空间)
 
 </details>
 
@@ -77,7 +77,7 @@ API 在 MongoDB 中加密保存用于查询组织信息的 OAuth 授权。浏览
 ## 登记 API 供智能体调用
 
 1. 在门户打开「OpenAPI 规范」，也可以在自己的部署上请求 `GET /api/openapi.json`。这个公开目录包含应用配置操作（`getAppConfig`）、可发现的讨论操作以及受保护的调用者身份操作（`getMyIdentity`）。
-2. 将部署的 HTTPS 源地址和完整 OpenAPI URL 登记为 NyxID 自定义服务。将 `SERVICE_SLUG` 设为服务 slug，将 `SERVICE_ID` 设为登记时返回的连接 ID。运行 `nyxid catalog endpoints "$SERVICE_SLUG" --output json` 检查操作发现结果。在连接上开启签名身份传递，并为 API 配置签发方、JWKS 地址、受众及服务连接 ID。[登记与配置服务连接](../api/README.zh.md)
+2. 将部署的 HTTPS 源地址和供代理发现的 `/api/nyxid/openapi.json` 完整地址 登记为 NyxID 自定义服务。将 `SERVICE_SLUG` 设为服务 slug，将 `SERVICE_ID` 设为登记时返回的连接 ID。运行 `nyxid catalog endpoints "$SERVICE_SLUG" --output json` 检查操作发现结果。在连接上开启签名身份传递，并为 API 配置签发方、JWKS 地址、受众及服务连接 ID。[登记与配置服务连接](../api/README.zh.md)
 3. API 就绪后，使用获准访问该连接的 NyxID CLI 会话，通过代理调用 `GET /api/v1/me`。
 
    ```sh

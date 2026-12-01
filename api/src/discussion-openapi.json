@@ -60,8 +60,8 @@
       "post": {
         "operationId": "createDiscussionThread",
         "summary": "Create a personal or organization thread",
-        "description": "The browser owns a personal thread. Organization members and admins may create internal threads. Publishing an organization thread requires an admin. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
-        "security": [{"BrowserSession": []}],
+        "description": "The authenticated subject owns a personal thread. Organization members and admins may create internal threads. Publishing an organization thread requires an admin. Requires a same-origin browser session or a signed NyxID proxy identity with access to this resource.",
+        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}],
         "responses": {
           "201": {
             "description": "Create a personal or organization thread",
@@ -136,8 +136,8 @@
       "patch": {
         "operationId": "updateDiscussionThread",
         "summary": "Edit a thread or change its visibility",
-        "description": "Ownership is immutable. A restricted thread with existing comments cannot be published. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
-        "security": [{"BrowserSession": []}],
+        "description": "Ownership is immutable. A restricted thread with existing comments cannot be published. Requires a same-origin browser session or a signed NyxID proxy identity with access to this resource.",
+        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}],
         "responses": {
           "200": {
             "description": "Edit a thread or change its visibility",
@@ -177,7 +177,7 @@
       "delete": {
         "operationId": "deleteDiscussionThread",
         "summary": "Delete a thread and its comments",
-        "description": "Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "description": "Requires a signed-in browser session and matching Origin.",
         "security": [{"BrowserSession": []}],
         "responses": {
           "204": {"description": "Delete a thread and its comments"},
@@ -238,8 +238,8 @@
       "post": {
         "operationId": "createDiscussionComment",
         "summary": "Add a comment to a thread",
-        "description": "Any signed-in browser user may reply to a public thread, including viewers and users outside its owning organization. The observed audience must still match. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
-        "security": [{"BrowserSession": []}],
+        "description": "Any authenticated subject may reply to a public thread, including viewers and users outside its owning organization. The observed audience must still match. Requires a same-origin browser session or a signed NyxID proxy identity with access to this resource.",
+        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}],
         "responses": {
           "201": {
             "description": "Add a comment to a thread",
@@ -297,8 +297,8 @@
       "patch": {
         "operationId": "updateDiscussionComment",
         "summary": "Edit a comment",
-        "description": "The author can edit their comment while they retain permission to comment. Supply the observed thread visibility. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
-        "security": [{"BrowserSession": []}],
+        "description": "The author can edit their comment while they retain permission to comment. Supply the observed thread visibility. Requires a same-origin browser session or a signed NyxID proxy identity with access to this resource.",
+        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}],
         "responses": {
           "200": {
             "description": "Edit a comment",
@@ -338,7 +338,7 @@
       "delete": {
         "operationId": "deleteDiscussionComment",
         "summary": "Delete a comment",
-        "description": "Authorized authors, thread owners or organization admins can remove a comment according to its returned delete permission. Requires a signed-in browser and matching Origin. NyxID proxy identities have read access only.",
+        "description": "Authorized authors, thread owners or organization admins can remove a comment according to its returned delete permission. Requires a signed-in browser session and matching Origin.",
         "security": [{"BrowserSession": []}],
         "responses": {
           "204": {"description": "Delete a comment"},

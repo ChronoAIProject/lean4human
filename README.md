@@ -23,7 +23,7 @@ Open <http://localhost:5173>. The first start installs both packages. Vite forwa
 
 ## Connect identity
 
-Choose **API, identity and Assistant** in the developer center to follow a request from a browser or an agent and see which identity reaches the app. Open **Account** to try NyxID sign-in. Use your deployment's own OAuth client for browser sessions and register its OpenAPI document so authorized agents can invoke `getAppConfig` and `getMyIdentity`. [Identity guide](docs/identity.md) · [中文身份指南](docs/identity.zh.md) · [Browser OAuth setup](api/oauth.md) · [Register your API](api/README.md)
+Choose **API, identity and Assistant** in the developer center to follow a request from a browser or an agent and see which identity reaches the app. Open **Account** to try NyxID sign-in. Use your deployment's own OAuth client for browser sessions and register its `/api/nyxid/openapi.json` document so authorized agents can invoke `getAppConfig` and `getMyIdentity`. [Identity guide](docs/identity.md) · [中文身份指南](docs/identity.zh.md) · [Browser OAuth setup](api/oauth.md) · [Register your API](api/README.md)
 
 ## Use Nyx Assistant
 

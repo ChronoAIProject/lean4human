@@ -2,7 +2,10 @@ use super::*;
 use crate::identity::{endpoint, now, one, Keys, BAD};
 use axum::{
     extract::Query,
-    http::header::{LOCATION, SET_COOKIE},
+    http::{
+        header::{LOCATION, SET_COOKIE},
+        Method,
+    },
 };
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
@@ -489,13 +492,14 @@ pub struct Actor {
     #[serde(skip)]
     grant: Option<String>,
 }
-pub async fn actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
+pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+    let write = method != Method::GET;
     let actor = if h.contains_key("x-nyxid-identity-token") || h.contains_key("authorization") {
         if !h.contains_key("x-nyxid-identity-token") {
             return Err(BAD);
         }
         let c = a.identity.verify(&a.http, h).await?;
-        if write {
+        if method == Method::DELETE {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
         let token = one(h, "authorization")?
@@ -620,7 +624,9 @@ impl Actor {
             return Ok(None);
         }
         if self.kind == "proxy" && self.token.is_none() && self.user.subject == id {
-            return Ok(Some("admin".into()));
+            // A matching signed subject proves access to its organization’s reads.
+            // Grant organizational write roles only from a live membership response.
+            return Ok(Some("viewer".into()));
         }
         let row = read_org(
             a,

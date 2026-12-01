@@ -101,6 +101,7 @@ async fn role(a: &App, who: Option<&Actor>, org: &str) -> Result<Option<String>>
 }
 struct Access {
     edit: bool,
+    browser: bool,
     manage: bool,
     comment: bool,
 }
@@ -122,14 +123,13 @@ async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> 
     }
     let manager = own || role.as_deref() == Some("admin");
     let contributor = matches!(role.as_deref(), Some("member" | "admin"));
-    let writes = who.is_some_and(|w| w.kind == "browser");
+    let browser = who.is_some_and(|w| w.kind == "browser");
     Ok(Access {
-        edit: writes
-            && (manager
-                || (contributor
-                    && who.is_some_and(|w| author_subject(row) == Some(&w.user.subject)))),
-        manage: writes && manager,
-        comment: writes && (public || own || contributor),
+        browser,
+        edit: manager
+            || (contributor && who.is_some_and(|w| author_subject(row) == Some(&w.user.subject))),
+        manage: manager,
+        comment: who.is_some() && (public || own || contributor),
     })
 }
 fn view(mut row: Document) -> Result<Value> {
@@ -147,13 +147,12 @@ fn view(mut row: Document) -> Result<Value> {
 fn thread_view(mut row: Document, p: &Access) -> Result<Value> {
     row.remove("comments");
     let mut value = view(row)?;
-    value["permissions"] =
-        json!({"edit":p.edit,"delete":p.edit,"changeVisibility":p.manage,"comment":p.comment});
+    value["permissions"] = json!({"edit":p.edit,"delete":p.browser && p.edit,"changeVisibility":p.manage,"comment":p.comment});
     Ok(value)
 }
 fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access) -> (bool, bool) {
     let edit = p.comment && who.is_some_and(|u| author_subject(row) == Some(&u.user.subject));
-    (edit, edit || p.manage)
+    (edit, p.browser && (edit || p.manage))
 }
 fn reply_view(row: Document, who: Option<&Actor>, p: &Access) -> Result<Value> {
     let (edit, delete) = reply_rights(&row, who, p);
@@ -168,7 +167,7 @@ fn page(key: &str, mut rows: Vec<Value>) -> Json<Value> {
     Json(json!({(key):rows,"nextCursor":cursor}))
 }
 async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
-    let who = auth::actor(&a, &h, false).await?;
+    let who = auth::actor(&a, &h, &Method::GET).await?;
     let orgs = match &who {
         Some(w) => w.organizations(&a).await,
         None => Ok(vec![]),
@@ -179,7 +178,7 @@ async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     ))
 }
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Result<Json<Value>> {
-    let who = auth::actor(&a, &h, false).await?;
+    let who = auth::actor(&a, &h, &Method::GET).await?;
     let mut filter = match q.get("space").map(String::as_str).unwrap_or("public") {
         "public" => doc! {"visibility":"public"},
         space => {
@@ -215,7 +214,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
     ))
 }
 async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Response> {
-    let who = auth::actor(&a, &h, true).await?.ok_or(LOGIN)?;
+    let who = auth::actor(&a, &h, &Method::POST).await?.ok_or(LOGIN)?;
     let data = input(
         &h,
         &body,
@@ -251,7 +250,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
     a.store.threads().await?.insert_one(&row).await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"thread":thread_view(row,&Access{edit:true,manage:manager,comment:true})?})),
+        Json(json!({"thread":thread_view(row,&Access{edit:true,browser:who.kind=="browser",manage:manager,comment:true})?})),
     )
         .into_response())
 }
@@ -288,7 +287,7 @@ async fn thread(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, method != Method::GET).await?;
+    let who = auth::actor(&a, &h, &method).await?;
     let (row, p, mut guard) = load(&a, who.as_ref(), &key, doc! {"comments":0}).await?;
     if method == Method::GET {
         return Ok(Json(json!({"thread":thread_view(row,&p)?})).into_response());
@@ -355,7 +354,7 @@ async fn comments(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, method != Method::GET).await?;
+    let who = auth::actor(&a, &h, &method).await?;
     if method == Method::GET {
         let cond = before(&q)?
             .map(|id| Bson::Document(doc! {"$lt":["$$c.id",id.to_hex()]}))
@@ -410,7 +409,7 @@ async fn comment(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, true).await?;
+    let who = auth::actor(&a, &h, &method).await?;
     id(&cid)?;
     let (row, p, mut guard) = load(
         &a,
