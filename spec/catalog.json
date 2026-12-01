@@ -104,9 +104,9 @@
       "title": "Provision a repository for a numbered problem",
       "behavior": "Provision a public lean4human/problem-NNNNNN repository from the registered public proof template using the publishing organization's GitHub App. Keep the permanent problem number and durable creation evidence across retries.",
       "acceptance": [
-        "Before generation, verify that the installation covers newly created repositories and that the source is a public template. Save its default-branch commit and tree alongside a creation identifier.",
-        "After an ambiguous generation response, recover the same repository only when remote metadata binds it to the persisted creation. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
-        "Record the positive repository ID as a decimal string and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified."
+        "Before generation, verify that the installation covers newly created repositories and grants Repository creation write and Contents read. Mint a token scoped to those permissions and Metadata read. Verify the public template and save its default-branch commit and tree alongside a creation identifier.",
+        "After an ambiguous generation response, check the public repository identity and creation identifier, and verify the template ID whenever GitHub supplies it. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
+        "Record the positive repository and App installation IDs as decimal strings and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/6"

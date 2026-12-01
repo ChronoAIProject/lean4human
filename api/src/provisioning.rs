@@ -70,6 +70,7 @@ struct Intent {
 #[serde(rename_all = "camelCase")]
 struct VerifiedRepository {
     id: String,
+    installation_id: String,
     url: String,
     default_branch: String,
     initial_commit_sha: String,
@@ -257,6 +258,7 @@ impl Attempt<'_> {
         }
         let verified = VerifiedRepository {
             id: repository_id,
+            installation_id: session.installation_id,
             url: format!("https://github.com/{ORGANIZATION}/{}", self.name),
             default_branch: repository.default_branch,
             initial_commit_sha: commit.sha,
@@ -289,6 +291,7 @@ impl Attempt<'_> {
                 .template_repository
                 .as_ref()
                 .is_none_or(|template| template.id.to_string() == intent.template.id);
+        // The saved creation marker binds the generation request before we know the repository ID.
         let creation_matches = match expected_id {
             Some(id) => repository.id.to_string() == id,
             None => repository.description.as_deref() == Some(intent.description.as_str()),
