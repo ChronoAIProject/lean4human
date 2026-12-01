@@ -909,3 +909,6 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(bad["error"], "invalid_catalog_query");
     app.store.db.drop().await.unwrap();
 }
+
+#[path = "publishing.rs"]
+mod publishing;

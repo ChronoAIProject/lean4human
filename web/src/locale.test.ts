@@ -25,7 +25,8 @@ test('localizing a legacy OAuth return preserves the status, query parameters an
 })
 
 test('switching language round-trips each portal page', () => {
-  for (const hash of ['', '#studio', '#settings', '#account', '#discussions/thread/123', '#identity', '#developers',
+  assert.equal(resolveRoute(new URL('https://app.test/zh/#publishing'), 'en').page, 'publishing')
+  for (const hash of ['', '#studio', '#settings', '#account', '#publishing', '#discussions/thread/123', '#identity', '#developers',
     '#developers/quickstart', '#developers/identity', '#developers/architecture', '#developers/deployment']) {
     const original = new URL('https://app.test/en/' + hash)
     const translated = new URL(languageLocation(original, 'zh'), original)

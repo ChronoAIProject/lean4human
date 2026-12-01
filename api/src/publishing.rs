@@ -1,0 +1,419 @@
+use super::*;
+use axum::{
+    extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
+    http::Method,
+};
+use futures_util::TryStreamExt;
+use mongodb::{
+    bson::{self, doc, oid::ObjectId, DateTime, Document},
+    options::ReturnDocument,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+const PAGE_SIZE: usize = 20;
+const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
+const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revision_conflict");
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/v1/admin/problems", get(list).post(create))
+        .route("/api/v1/admin/problems/{id}", get(read).put(save))
+        .route("/api/v1/admin/problems/{id}/publish", post(publish))
+        .route("/api/v1/admin/problems/{id}/recover", post(recover))
+        .route(
+            "/api/v1/admin/problems/{id}/metadata",
+            axum::routing::patch(edit_metadata),
+        )
+        .layer(DefaultBodyLimit::max(256 * 1024))
+}
+
+type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+fn input<T>(body: Body<T>) -> Result<T> {
+    body.map(|Json(value)| value)
+        .map_err(|error| match error.status() {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError(error.status(), "expected_json"),
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError(error.status(), "input_too_large"),
+            _ => invalid("invalid_problem_input"),
+        })
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Reference {
+    citation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Content {
+    title: String,
+    statement: String,
+    source: String,
+    assumptions: String,
+    lean_statement: String,
+    subjects: Vec<String>,
+    references: Vec<Reference>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftEdit {
+    revision: i64,
+    content: Content,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MetadataEdit {
+    #[serde(skip_serializing)]
+    revision: i64,
+    title: String,
+    subjects: Vec<String>,
+    references: Vec<Reference>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publish {
+    revision: i64,
+}
+
+fn validate_text(text: &str, max: usize) -> Result<()> {
+    if text.len() > max
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid("invalid_problem_input"));
+    }
+    Ok(())
+}
+
+fn normalize_metadata(
+    title: &mut String,
+    subjects: &mut Vec<String>,
+    references: &mut [Reference],
+) -> Result<()> {
+    validate_text(title, 320)?;
+    *title = title.trim().to_owned();
+    if subjects.len() > 32 || references.len() > 32 {
+        return Err(invalid("too_many_subjects_or_references"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for subject in subjects.iter_mut() {
+        *subject = subject.trim().to_owned();
+        validate_text(subject, 192)?;
+        if subject.is_empty() || subject.chars().any(char::is_control) {
+            return Err(invalid("invalid_subject"));
+        }
+    }
+    subjects.retain(|subject| seen.insert(subject.clone()));
+    for reference in references {
+        reference.citation = reference.citation.trim().to_owned();
+        validate_text(&reference.citation, 2048)?;
+        if reference.citation.is_empty() {
+            return Err(invalid("reference_citation_required"));
+        }
+        if let Some(locator) = &mut reference.locator {
+            *locator = locator.trim().to_owned();
+            validate_text(locator, 512)?;
+        }
+        reference.locator = reference.locator.take().filter(|text| !text.is_empty());
+        if let Some(link) = &mut reference.url {
+            *link = link.trim().to_owned();
+            validate_text(link, 2048)?;
+            if !link.is_empty() {
+                let url = url::Url::parse(link).map_err(|_| invalid("invalid_reference_url"))?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || url.host_str().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || link.chars().any(char::is_whitespace)
+                {
+                    return Err(invalid("invalid_reference_url"));
+                }
+            }
+        }
+        reference.url = reference.url.take().filter(|text| !text.is_empty());
+    }
+    Ok(())
+}
+
+impl Content {
+    fn normalized(mut self) -> Result<Self> {
+        normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
+        validate_text(&self.statement, 32 * 1024)?;
+        validate_text(&self.source, 8192)?;
+        validate_text(&self.assumptions, 32 * 1024)?;
+        validate_text(&self.lean_statement, 64 * 1024)?;
+        Ok(self)
+    }
+
+    fn frozen(self) -> Result<Document> {
+        if self.title.is_empty()
+            || self.statement.trim().is_empty()
+            || self.lean_statement.trim().is_empty()
+        {
+            return Err(invalid("incomplete_problem"));
+        }
+        Ok(doc! {
+            "title": self.title,
+            "statement": self.statement,
+            "source": self.source,
+            "assumptions": self.assumptions,
+            "leanStatement": self.lean_statement,
+        })
+    }
+}
+
+fn document<T: Serialize>(value: &T) -> Result<Document> {
+    bson::serialize_to_document(value).map_err(|_| BAD_DATA)
+}
+
+fn from_fields<T: DeserializeOwned>(row: &Document, fields: &[&str]) -> Result<T> {
+    let data: Document = fields
+        .iter()
+        .filter_map(|key| row.get(*key).map(|value| (key.to_string(), value.clone())))
+        .collect();
+    bson::deserialize_from_document(data).map_err(|_| BAD_DATA)
+}
+
+fn content(row: &Document) -> Result<Content> {
+    from_fields(
+        row,
+        &[
+            "title",
+            "statement",
+            "source",
+            "assumptions",
+            "leanStatement",
+            "subjects",
+            "references",
+        ],
+    )
+}
+
+fn number(row: &Document) -> Option<i64> {
+    row.get_i64("number").ok().filter(|n| *n > 0)
+}
+
+fn summary(row: &Document) -> Result<Value> {
+    Ok(json!({
+        "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
+        "revision": row.get_i64("revision").unwrap_or(0),
+        "number": number(row).map(|n| format!("L4H-{n:06}")),
+        "stage": row.get_str("stage").map_err(|_| BAD_DATA)?,
+        "title": row.get_str("title").unwrap_or_default(),
+    }))
+}
+
+fn view(row: Document) -> Result<Json<Value>> {
+    let mut value = summary(&row)?;
+    value["content"] = serde_json::to_value(content(&row)?).map_err(|_| BAD_DATA)?;
+    value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
+    value["provisioning"] = row.get_document("provisioning").ok().map_or(Value::Null, |progress| {
+        json!({
+            "step": progress.get_str("step").ok(),
+            "errorCode": progress.get_document("error").ok().and_then(|error| error.get_str("code").ok()),
+        })
+    });
+    Ok(Json(value))
+}
+
+fn parse_id(id: &str) -> Result<ObjectId> {
+    ObjectId::parse_str(id).map_err(|_| MISSING)
+}
+
+fn revision_filter(id: ObjectId, revision: i64) -> Result<Document> {
+    if !(0..9_007_199_254_740_991).contains(&revision) {
+        return Err(invalid("invalid_problem_revision"));
+    }
+    let mut filter = doc! {"_id": id, "revision": revision};
+    if revision == 0 {
+        filter.remove("revision");
+        filter.insert(
+            "$or",
+            [
+                doc! {"revision": 0_i64},
+                doc! {"revision": {"$exists": false}},
+            ],
+        );
+    }
+    Ok(filter)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    before: Option<String>,
+}
+
+async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::GET).await?;
+    let filter = match q.before {
+        Some(id) => doc! {"_id": {"$lt": parse_id(&id)?}},
+        None => doc! {},
+    };
+    let rows: Vec<_> = a
+        .store
+        .problems()
+        .await?
+        .find(filter)
+        .projection(doc! {"revision": 1, "number": 1, "stage": 1, "title": 1})
+        .sort(doc! {"_id": -1})
+        .limit((PAGE_SIZE + 1) as i64)
+        .await?
+        .try_collect()
+        .await?;
+    let results: Vec<_> = rows
+        .iter()
+        .take(PAGE_SIZE)
+        .map(summary)
+        .collect::<Result<_>>()?;
+    let next = (rows.len() > PAGE_SIZE).then(|| &results[PAGE_SIZE - 1]["id"]);
+    Ok(Json(json!({"problems": results, "nextCursor": next})))
+}
+
+async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
+    auth::publisher(&a, &h, Method::POST).await?;
+    let mut row = document(&input(body)?.normalized()?)?;
+    row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
+    a.store.problems().await?.insert_one(&row).await?;
+    Ok((StatusCode::CREATED, view(row)?).into_response())
+}
+
+async fn load(a: &App, id: ObjectId) -> Result<Document> {
+    a.store
+        .problems()
+        .await?
+        .find_one(doc! {"_id": id})
+        .await?
+        .ok_or(MISSING)
+}
+
+async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::GET).await?;
+    view(load(&a, parse_id(&id)?).await?)
+}
+
+async fn recover(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::POST).await?;
+    let row = load(&a, parse_id(&id)?).await?;
+    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
+        return Err(ApiError(StatusCode::CONFLICT, "problem_not_published"));
+    }
+    view(row)
+}
+
+async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {
+    let updated = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(filter, doc! {"$set": fields, "$inc": {"revision": 1_i64}})
+        .return_document(ReturnDocument::After)
+        .await?;
+    if let Some(row) = updated {
+        return view(row);
+    }
+    load(a, id).await?;
+    Err(REVISION_CONFLICT)
+}
+
+async fn save(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<DraftEdit>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::PUT).await?;
+    let input = input(body)?;
+    let id = parse_id(&id)?;
+    let mut filter = revision_filter(id, input.revision)?;
+    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
+    edit(&a, filter, document(&input.content.normalized()?)?, id).await
+}
+
+async fn edit_metadata(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<MetadataEdit>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::PATCH).await?;
+    let mut input = input(body)?;
+    let id = parse_id(&id)?;
+    let mut filter = revision_filter(id, input.revision)?;
+    filter.extend(doc! {
+        "stage": {"$in": ["queued", "provisioning", "ready", "failed"]},
+        "number": {"$type": "long", "$gt": 0_i64},
+    });
+    normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
+    if input.title.is_empty() {
+        return Err(invalid("incomplete_problem"));
+    }
+    edit(&a, filter, document(&input)?, id).await
+}
+
+fn published(row: &Document, revision: i64) -> bool {
+    row.get_i64("publishedRevision").ok() == Some(revision) && number(row).is_some()
+}
+
+async fn publish(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<Publish>,
+) -> Result<Json<Value>> {
+    let publisher = auth::publisher(&a, &h, Method::POST).await?;
+    let id = parse_id(&id)?;
+    let revision = input(body)?.revision;
+    let mut filter = revision_filter(id, revision)?;
+    let row = load(&a, id).await?;
+    if published(&row, revision) {
+        return view(row);
+    }
+    if row.get_str("stage").ok() != Some("draft")
+        || row.contains_key("number")
+        || row.get_i64("revision").unwrap_or(0) != revision
+    {
+        return Err(REVISION_CONFLICT);
+    }
+    let frozen = content(&row)?.frozen()?;
+    let number = a.store.next_problem_number().await?;
+
+    // The counter may skip unused reservations. The publication and its replay key
+    // are committed together on the problem row.
+    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
+    let publication = doc! {
+        "number": number, "stage": "queued", "publishedRevision": revision,
+        "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": publisher.subject,
+    };
+    let updated = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(
+            doc! {"_id": id, "$or": [filter, doc! {"publishedRevision": revision, "number": {"$exists": true}}]},
+            vec![doc! {"$replaceWith": {"$cond": [
+                {"$eq": ["$stage", "draft"]},
+                {"$mergeObjects": ["$$ROOT", {"$literal": publication}]},
+                "$$ROOT",
+            ]}}],
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    view(
+        updated
+            .filter(|row| published(row, revision))
+            .ok_or(REVISION_CONFLICT)?,
+    )
+}

@@ -523,8 +523,12 @@ async fn detail(
         .clone_with_type::<DetailRow>()
         .find_one(doc! {"stage": "ready", "number": {"$type": "long", "$eq": number}})
         .projection(doc! {
-            "_id": 0, "number": 1, "title": 1, "statement": 1, "source": 1, "assumptions": 1,
-            "leanStatement": 1, "subjects": 1, "references": 1,
+            "_id": 0, "number": 1, "title": 1,
+            "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
+            "source": {"$ifNull": ["$frozen.source", "$source"]},
+            "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
+            "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
+            "subjects": 1, "references": 1,
             "repository.id": 1, "repository.url": 1, "target": 1
         })
         .max_time(MAX_TIME)

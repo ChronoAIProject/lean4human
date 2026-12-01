@@ -4,6 +4,7 @@ mod discussions;
 mod github;
 mod identity;
 mod problems;
+mod publishing;
 mod replay;
 mod store;
 
@@ -49,6 +50,7 @@ struct Application {
     browser: Option<auth::Browser>,
     github: github::GitHub,
     org_base: url::Url,
+    publisher_org: Option<String>,
     http: reqwest::Client,
 }
 impl Application {
@@ -71,6 +73,10 @@ impl Application {
         }
         let store = store::Store::new(env).await?;
         let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
+        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID").cloned();
+        if publisher_org.as_deref().is_some_and(|id| !auth::org_id(id)) {
+            return Err("invalid L4H_PUBLISHER_ORG_ID".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
@@ -78,6 +84,7 @@ impl Application {
             browser,
             github,
             org_base,
+            publisher_org,
             identity: identity::Verifier::new(env, &store.db)?,
             store,
             public_problems: problems::PublicProblems::default(),
@@ -93,6 +100,7 @@ fn router(app: App) -> Router {
         .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())
+        .merge(publishing::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

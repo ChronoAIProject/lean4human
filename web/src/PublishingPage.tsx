@@ -1,0 +1,231 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { pageHash } from './locale'
+import type { Locale } from './locale'
+import { messages } from './messages'
+import { parseSubjects, publishingApi, PublishingError } from './publishing'
+import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
+import type { BrowserAccount } from './useBrowserAccount'
+import './publishing.css'
+
+const fields = ['title', 'statement', 'source', 'assumptions', 'leanStatement'] as const
+const referenceFields = ['citation', 'url', 'locator'] as const
+const emptyContent: ProblemContent = {
+  title: '', statement: '', source: '', assumptions: '', leanStatement: '', subjects: [], references: [],
+}
+
+type Copy = Record<string, string>
+
+export function PublishingPage({ account, locale }: { account: BrowserAccount; locale: Locale }) {
+  const copy = messages(locale, 'publishing')
+  return <main className="shell publishing">
+    <h1>{copy.heading}</h1>
+    {account.error ? <><p role="alert">{copy.sessionFailed}</p>
+      <button className="secondary-button" onClick={account.refresh}>{copy.retry}</button></>
+      : !account.session ? <p role="status">{copy.loading}</p>
+      : !account.session.user ? <><p>{copy.signInRequired}</p>
+        <a href={pageHash('account')} className="primary-button">{copy.account}</a></>
+      : <Editor key={account.session.user.subject} copy={copy} subject={account.session.user.subject} />}
+  </main>
+}
+
+function Editor({ copy, subject }: { copy: Copy; subject: string }) {
+  const api = useMemo(() => publishingApi(subject), [subject])
+  const [rows, setRows] = useState<ProblemSummary[] | null>(null)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [row, setRow] = useState<Problem>()
+  const [content, setContent] = useState<ProblemContent>()
+  const [subjects, setSubjects] = useState('')
+  const [preview, setPreview] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  const [error, setError] = useState('')
+  const current = useRef<AbortController | null>(null)
+
+  function fail(cause: unknown) {
+    if (cause instanceof PublishingError) {
+      if (cause.status === 401 || cause.status === 403 || cause.code === 'account_changed') {
+        setRows(null)
+        setContent(undefined)
+        setRow(undefined)
+      }
+      setError(cause.code)
+    } else {
+      setError('requestFailed')
+    }
+  }
+
+  useEffect(() => {
+    const request = new AbortController()
+    api.list(request.signal).then(page => {
+      if (request.signal.aborted) return
+      setRows(page.problems)
+      setCursor(page.nextCursor)
+    }).catch(cause => { if (!request.signal.aborted) fail(cause) })
+    return () => {
+      request.abort()
+      current.current?.abort()
+    }
+  }, [api])
+
+  async function run(action: (signal: AbortSignal) => Promise<void>) {
+    if (current.current) return
+    const request = new AbortController()
+    current.current = request
+    setBusy(true)
+    setFeedback('')
+    setError('')
+    try {
+      await action(request.signal)
+    } catch (cause) {
+      if (!request.signal.aborted) fail(cause)
+    } finally {
+      current.current = null
+      if (!request.signal.aborted) setBusy(false)
+    }
+  }
+
+  function select(next?: Problem) {
+    setRow(next)
+    setContent(next?.content ?? emptyContent)
+    setSubjects(next?.content.subjects.join('\n') ?? '')
+    setPreview(false)
+    setError('')
+    setFeedback('')
+  }
+
+  function update(next: Problem, message: string) {
+    select(next)
+    setRows(previous => previous?.some(entry => entry.id === next.id)
+      ? previous.map(entry => entry.id === next.id ? next : entry)
+      : [next, ...previous ?? []])
+    setFeedback(message)
+  }
+
+  async function load(signal: AbortSignal, before?: string) {
+    const page = await api.list(signal, before)
+    if (signal.aborted) return
+    setRows(previous => before ? [...previous ?? [], ...page.problems] : page.problems)
+    setCursor(page.nextCursor)
+  }
+
+  async function open(signal: AbortSignal, id: string) {
+    const next = await api.open(signal, id)
+    if (!signal.aborted) select(next)
+  }
+
+  const dirty = content !== row?.content || subjects !== row?.content.subjects.join('\n')
+  const draft = !row || row.stage === 'draft'
+  const canPreview = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
+    row.content.statement.trim() && row.content.leanStatement.trim()
+
+  function changeReference(index: number, field: keyof Reference, value: string) {
+    setContent(previous => previous && {
+      ...previous,
+      references: previous.references.map((reference, i) => i === index ? { ...reference, [field]: value } : reference),
+    })
+  }
+
+  return <>
+    {error && <p role="alert">{copy[error] ?? copy.requestFailed}</p>}
+    {feedback && <p role="status">{copy[feedback]}</p>}
+    {!rows ? error
+      ? <button className="secondary-button" disabled={busy} onClick={() => void run(load)}>{copy.retry}</button>
+      : <p role="status">{copy.loading}</p>
+      : <div className="publishing-layout">
+        <section className="publishing-list" aria-label={copy.problems}>
+          <button className="secondary-button" disabled={busy} onClick={() => select()}>{copy.newDraft}</button>
+          {rows.length === 0 && <p>{copy.empty}</p>}
+          <ul>{rows.map(entry => <li key={entry.id}>
+            <button type="button" disabled={busy} aria-pressed={row?.id === entry.id}
+              onClick={() => void run(signal => open(signal, entry.id))}>
+              <strong>{entry.title || copy.untitled}</strong>
+              <span>{[entry.number, copy[entry.stage]].filter(Boolean).join(' · ')}</span>
+            </button>
+          </li>)}</ul>
+          {cursor && <button className="secondary-button" disabled={busy}
+            onClick={() => void run(signal => load(signal, cursor))}>{copy.more}</button>}
+        </section>
+        {content && <section className="publishing-editor">
+          <header className="publishing-actions">
+            <h2>{row?.number ?? copy.draft}</h2>
+            {row && <span>{copy[row.stage]}</span>}
+            {row && <button className="secondary-button" disabled={busy}
+              onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
+            {row?.number && row.publishedRevision !== null && row.stage !== 'ready' &&
+              <button className="secondary-button" disabled={busy || dirty}
+                onClick={() => void run(async signal => {
+                  const next = await api.recover(signal, row.id)
+                  if (!signal.aborted) update(next, 'recovered')
+                })}>{copy.recover}</button>}
+          </header>
+          {row?.stage === 'queued' && <p>{copy.queuedHelp}</p>}
+          {row?.stage === 'failed' && <p>{copy.failedHelp}</p>}
+          {row?.provisioning?.step && <p>{copy[row.provisioning.step] ?? row.provisioning.step}</p>}
+          {row?.provisioning?.errorCode && <p role="alert">
+            {copy[row.provisioning.errorCode] ?? row.provisioning.errorCode}
+          </p>}
+          {preview && row ? <div className="publishing-preview">
+            <h3>{copy.preview}</h3>
+            <dl>{fields.map(field => <div key={field}>
+              <dt>{copy[field]}</dt>
+              <dd><pre>{row.content[field] || copy.blank}</pre></dd>
+            </div>)}</dl>
+            <p>{copy.publishHelp}</p>
+            <div className="publishing-actions">
+              <button type="button" className="primary-button" disabled={busy}
+                onClick={() => void run(async signal => {
+                  const next = await api.publish(signal, row)
+                  if (!signal.aborted) update(next, 'published')
+                })}>{copy.publish}</button>
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => setPreview(false)}>{copy.back}</button>
+            </div>
+          </div> : <form onSubmit={event => {
+            event.preventDefault()
+            void run(async signal => {
+              const next = await api.save(signal, { ...content, subjects: parseSubjects(subjects) }, row)
+              if (!signal.aborted) update(next, 'saved')
+            })
+          }}>
+            <fieldset disabled={busy}>
+              {fields.map(field => <label key={field}>{copy[field]}
+                {field === 'title'
+                  ? <input value={content.title} onChange={event => setContent({ ...content, title: event.target.value })} />
+                  : <textarea value={content[field]} readOnly={!draft} rows={field === 'leanStatement' ? 7 : 3}
+                    className={field === 'leanStatement' ? 'publishing-lean' : undefined}
+                    onChange={event => setContent({ ...content, [field]: event.target.value })} />}
+              </label>)}
+              <label>{copy.subjects}<textarea rows={3} value={subjects} onChange={event => setSubjects(event.target.value)} />
+                <span>{copy.subjectHelp}</span>
+              </label>
+              <fieldset>
+                <legend>{copy.references}</legend>
+                <p>{copy.referenceHelp}</p>
+                {content.references.map((reference, index) => <fieldset className="publishing-reference" key={index}>
+                  <legend>{copy.reference.replace('{number}', String(index + 1))}</legend>
+                  {referenceFields.map(field => <label key={field}>{copy[field]}
+                    <input type={field === 'url' ? 'url' : 'text'} value={reference[field] ?? ''}
+                      onChange={event => changeReference(index, field, event.target.value)} />
+                  </label>)}
+                  <button type="button" className="secondary-button" onClick={() =>
+                    setContent({ ...content, references: content.references.filter((_, i) => i !== index) })
+                  }>{copy.removeReference}</button>
+                </fieldset>)}
+                <button type="button" className="secondary-button" disabled={content.references.length >= 32}
+                  onClick={() => setContent({ ...content, references: [...content.references, { citation: '' }] })}
+                >{copy.addReference}</button>
+              </fieldset>
+              <div className="publishing-actions">
+                <button type="submit" className="primary-button" disabled={!dirty}>{draft ? copy.saveDraft : copy.saveMetadata}</button>
+                {draft && <button type="button" className="secondary-button" disabled={!canPreview} onClick={() => {
+                  setError('')
+                  setFeedback('')
+                  setPreview(true)
+                }}>{copy.preview}</button>}
+              </div>
+              {draft && !canPreview && <p>{copy.previewHelp}</p>}
+            </fieldset>
+          </form>}
+        </section>}
+      </div>}
+  </>
+}

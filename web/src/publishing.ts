@@ -1,0 +1,78 @@
+export type Reference = { citation: string; url?: string; locator?: string }
+
+export type ProblemContent = {
+  title: string
+  statement: string
+  source: string
+  assumptions: string
+  leanStatement: string
+  subjects: string[]
+  references: Reference[]
+}
+
+export type ProblemStage = 'draft' | 'queued' | 'provisioning' | 'ready' | 'failed'
+
+export type ProblemSummary = {
+  id: string
+  revision: number
+  number: string | null
+  stage: ProblemStage
+  title: string
+}
+
+export type Problem = ProblemSummary & {
+  content: ProblemContent
+  publishedRevision: number | null
+  provisioning: { step: string | null; errorCode: string | null } | null
+}
+export type ProblemPage = { problems: ProblemSummary[]; nextCursor: string | null }
+
+export class PublishingError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string) {
+    super(code)
+    this.status = status
+    this.code = code
+  }
+}
+
+export function parseSubjects(value: string): string[] {
+  return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+}
+
+export function publishingApi(subject: string, request: typeof fetch = fetch) {
+  async function call<T>(path: string, signal: AbortSignal, method = 'GET', body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Chrono-Expected-Subject': encodeURIComponent(subject),
+    }
+    if (body !== undefined) headers['Content-Type'] = 'application/json'
+    const response = await request('/api/v1/admin/problems' + path, {
+      method, credentials: 'same-origin', cache: 'no-store', headers, signal,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok) throw new PublishingError(response.status, data?.error ?? 'requestFailed')
+    return data as T
+  }
+
+  const path = (id: string) => '/' + encodeURIComponent(id)
+  return {
+    list: (signal: AbortSignal, before?: string) =>
+      call<ProblemPage>(before ? '?' + new URLSearchParams({ before }) : '', signal),
+    open: (signal: AbortSignal, id: string) => call<Problem>(path(id), signal),
+    save: (signal: AbortSignal, content: ProblemContent, row?: Problem) => {
+      if (!row) return call<Problem>('', signal, 'POST', content)
+      if (row.stage === 'draft') {
+        return call<Problem>(path(row.id), signal, 'PUT', { revision: row.revision, content })
+      }
+      const { title, subjects, references } = content
+      return call<Problem>(path(row.id) + '/metadata', signal, 'PATCH', { revision: row.revision, title, subjects, references })
+    },
+    publish: (signal: AbortSignal, { id, revision }: Pick<Problem, 'id' | 'revision'>) =>
+      call<Problem>(path(id) + '/publish', signal, 'POST', { revision }),
+    recover: (signal: AbortSignal, id: string) => call<Problem>(path(id) + '/recover', signal, 'POST'),
+  }
+}
