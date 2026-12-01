@@ -4,6 +4,54 @@ use mongodb::bson::{doc, Document};
 const IDENTITY: &str = "/api/auth/github/identity";
 const START: &str = "/api/auth/github/start?lang=zh";
 const CALLBACK: &str = "/api/auth/github/callback";
+const CONTRIBUTIONS: &str = "/api/v1/account/contributions";
+
+#[tokio::test]
+async fn contributions_require_the_verified_browser_principal() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let empty = HeaderMap::new();
+    expect(&app, M::GET, CONTRIBUTIONS, &empty, Value::Null, 401).await;
+    let mut session = browser(&app, "ada", None);
+    for query in [
+        "cursor=0:42",
+        "cursor=1:18446744073709551616",
+        "githubId=42",
+        "cursor=1:2&cursor=1:3",
+    ] {
+        assert_eq!(
+            expect(
+                &app,
+                M::GET,
+                &format!("{CONTRIBUTIONS}?{query}"),
+                &session,
+                Value::Null,
+                400
+            )
+            .await["error"],
+            "invalid_contribution_cursor"
+        );
+    }
+    session.insert("x-chrono-expected-subject", "other".parse().unwrap());
+    expect(&app, M::GET, CONTRIBUTIONS, &session, Value::Null, 409).await;
+    session.insert("x-nyxid-identity-token", "proxy-token".parse().unwrap());
+    expect(&app, M::GET, CONTRIBUTIONS, &session, Value::Null, 401).await;
+
+    let spec = expect(&app, M::GET, "/api/openapi.json", &empty, Value::Null, 200).await;
+    assert_eq!(
+        spec["paths"][CONTRIBUTIONS]["get"]["security"],
+        json!([{"BrowserSession": []}])
+    );
+    let discovery = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &empty,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(discovery["paths"].get(CONTRIBUTIONS).is_none());
+}
 
 #[tokio::test]
 async fn github_browser_authorization_boundaries() {
@@ -368,5 +416,180 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
         github_callback(&app, loser, &new_owner, "code=transfer").await,
         "/zh/?github=linked#account"
     );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_before_paging() {
+    let (app, _provider, calls) = github_app().await;
+    let ada = browser(&app, "ada", None);
+    let other = browser(&app, "other", None);
+    let mut other_issuer = ada.clone();
+    let cookie = app.browser.as_ref().unwrap().seal(
+        "session",
+        json!({"user": {"subject":"ada","name":null}, "grant":null, "issuer":"https://other-issuer.test"}),
+        now() + 600,
+    );
+    other_issuer.insert(
+        "cookie",
+        format!("__Host-chrono-session={cookie}").parse().unwrap(),
+    );
+    let first_id = "9007199254740993";
+    let alternate_id = "777";
+    let baseline = "a".repeat(40);
+    let positive = "b".repeat(40);
+    let problem = |number: i64, stage, repository, slug| {
+        doc! {
+            "number": number, "stage": stage, "title": format!("Problem {number}"),
+            "repository": {"id": repository, "url": format!("https://github.com/lean4human/{slug}")},
+            "target": {"id": "statement", "digest": "pinned", "baselineSha": &baseline,
+                "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
+        }
+    };
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_many([
+            problem(82, "ready", "100", "first"),
+            problem(84, "ready", "101", "second"),
+            problem(85, "draft", "102", "draft"),
+        ])
+        .await
+        .unwrap();
+
+    // Start with exactly the normalized fields from the proof producer.
+    let proof = |repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str| {
+        doc! {
+            "repositoryId": repository, "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
+            "targetId": "statement", "targetDigest": "pinned", "baselineSha": &baseline,
+            "runId": run, "runAttempt": attempt, "proofSha": sha,
+        }
+    };
+    let records = app.store.db.collection::<Document>("proofRecords");
+    let mut unattributed = proof("101", "43", first_id, "37", 1, &"d".repeat(40));
+    unattributed.remove("author");
+    let mut wrong_baseline = proof("100", "90", first_id, "38", 1, &"c".repeat(40));
+    wrong_baseline.insert("baselineSha", "d".repeat(40));
+    let mut wrong_target = proof("100", "91", first_id, "39", 1, &"e".repeat(40));
+    wrong_target.insert("targetId", "other-statement");
+    let mut wrong_digest = proof("100", "92", first_id, "40", 1, &"a".repeat(40));
+    wrong_digest.insert("targetDigest", "other-digest");
+    records
+        .insert_many([
+            proof("100", "42", first_id, "9", 3, &"c".repeat(40)),
+            proof("100", "42", first_id, "10", 1, &"d".repeat(40)),
+            proof("100", "42", first_id, "10", 2, &positive),
+            proof("100", "42", first_id, "10", 2, &"e".repeat(40)),
+            proof("100", "52", alternate_id, "12", 1, &"f".repeat(40)),
+            proof("101", "42", first_id, "13", 1, &"b".repeat(40)),
+            proof("102", "42", first_id, "14", 1, &"c".repeat(40)),
+            proof("100", "93", first_id, "15", 1, "failed-check"),
+            wrong_baseline,
+            wrong_target,
+            wrong_digest,
+            unattributed,
+        ])
+        .await
+        .unwrap();
+    records
+        .insert_many((10..28).map(|pr| {
+            proof(
+                "100",
+                pr.to_string().as_str(),
+                first_id,
+                "20",
+                1,
+                &format!("{pr:040x}"),
+            )
+        }))
+        .await
+        .unwrap();
+
+    let empty = json!({"githubId":null,"contributions":[],"nextCursor":null});
+    assert_eq!(
+        expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await,
+        empty
+    );
+    let state = github_start(&app, &ada, &calls, "rename").await;
+    assert_eq!(
+        github_callback(&app, &ada, &state, "code=rename").await,
+        "/zh/?github=linked#account"
+    );
+    for session in [&other, &other_issuer] {
+        assert_eq!(
+            expect(&app, M::GET, CONTRIBUTIONS, session, Value::Null, 200).await,
+            empty
+        );
+    }
+    let (status, headers, first) =
+        call(&app, M::GET, CONTRIBUTIONS, ada.clone(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(first["githubId"], first_id);
+    assert_eq!(first["nextCursor"], Value::Null);
+    let rows = first["contributions"].as_array().unwrap();
+    assert_eq!(rows.len(), 20);
+    assert_eq!(
+        rows[18],
+        json!({
+            "problemNumber":"82", "problemTitle":"Problem 82", "repositoryId":"100",
+            "pullRequestNumber":"42", "proofSha": positive,
+            "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
+            "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
+            "runUrl":"https://github.com/lean4human/first/actions/runs/10/attempts/2",
+        })
+    );
+    assert_eq!(rows[19]["repositoryId"], "101");
+    assert_eq!(rows[19]["pullRequestNumber"], "42");
+
+    records
+        .update_one(
+            doc! {"repositoryId": "101", "pullRequestNumber": "43"},
+            doc! {"$set": {"author": {"githubId": first_id, "login": "old-login"}}},
+        )
+        .await
+        .unwrap();
+    let first = expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await;
+    assert_eq!(first["nextCursor"], "101:42");
+    let next = expect(
+        &app,
+        M::GET,
+        &format!("{CONTRIBUTIONS}?cursor=101%3A42"),
+        &ada,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(next["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(next["contributions"][0]["pullRequestNumber"], "43");
+    assert_eq!(next["nextCursor"], Value::Null);
+
+    let original = records
+        .find_one(doc! {"repositoryId": "100", "proofSha": &positive})
+        .await
+        .unwrap()
+        .unwrap();
+    expect(&app, M::DELETE, IDENTITY, &ada, Value::Null, 204).await;
+    assert_eq!(
+        expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await,
+        empty
+    );
+    assert_eq!(
+        records
+            .find_one(doc! {"repositoryId": "100", "proofSha": &positive})
+            .await
+            .unwrap(),
+        Some(original)
+    );
+    let state = github_start(&app, &ada, &calls, "other-account").await;
+    assert_eq!(
+        github_callback(&app, &ada, &state, "code=other-account").await,
+        "/zh/?github=linked#account"
+    );
+    let rebound = expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await;
+    assert_eq!(rebound["githubId"], alternate_id);
+    assert_eq!(rebound["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(rebound["contributions"][0]["pullRequestNumber"], "52");
     app.store.db.drop().await.unwrap();
 }

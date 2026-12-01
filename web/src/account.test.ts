@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { authNotice, githubNotice, requestGitHubAccount, requestSession } from './account.ts'
+import { authNotice, githubNotice, readContributions, requestGitHubAccount, requestSession } from './account.ts'
 
 const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
@@ -83,4 +83,49 @@ test('the GitHub account client accepts only confirmed status and GitHub authori
   await assert.rejects(requestGitHubAccount('start', 'ada', {
     request: async () => Response.json({ authorizeUrl: 'https://outside.example/login/oauth/authorize' }),
   }))
+})
+
+const githubId = '9007199254740993'
+const sha = 'd'.repeat(40)
+const proof = {
+  problemNumber: '82', problemTitle: 'A proof problem', repositoryId: '9007199254740995',
+  pullRequestNumber: '42', proofSha: sha,
+  pullRequestUrl: 'https://github.com/example/problem/pull/42',
+  commitUrl: 'https://github.com/example/problem/commit/' + sha,
+  runUrl: 'https://github.com/example/problem/actions/runs/98/attempts/2',
+}
+
+test('contribution pages use the signed-in browser session and the returned cursor', async () => {
+  const signal = new AbortController().signal
+  const data = { githubId, contributions: [proof], nextCursor: '9007199254740995:42' }
+  assert.deepEqual(await readContributions('Ada/甲', githubId, {
+    cursor: '800:9', signal, request: async (url, init) => {
+      assert.equal(url, '/api/v1/account/contributions?cursor=800%3A9')
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(init?.cache, 'no-store')
+      assert.equal(init?.signal, signal)
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+      assert.equal(headers.get('Authorization'), null)
+      return Response.json(data)
+    },
+  }), data)
+})
+
+test('a stale binding or malformed positive proof cannot reach the account UI', async () => {
+  const read = (data: unknown) => readContributions('ada', githubId, { request: async () => Response.json(data) })
+  for (const identity of [null, '777']) {
+    await assert.rejects(read({ githubId: identity, contributions: [], nextCursor: null }), /github_binding_changed/)
+  }
+  for (const contribution of [
+    { ...proof, commitUrl: 'https://example.test/commit/' + sha },
+    { ...proof, commitUrl: 'https://github.com/example/problem/commit/' + 'a'.repeat(40) },
+    { ...proof, pullRequestUrl: 'https://github.com/example/other/pull/42' },
+    { ...proof, problemNumber: '../../other' },
+  ]) {
+    await assert.rejects(read({ githubId, contributions: [contribution], nextCursor: null }), /Unexpected contribution/)
+  }
+  await assert.rejects(readContributions('ada', githubId, {
+    request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
+  }), /401/)
 })

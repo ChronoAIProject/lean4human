@@ -3,6 +3,8 @@ export type BrowserSession = {
   user: { subject: string; name: string | null } | null
 }
 
+export const accountChannelName = 'chrono-app:account'
+
 export function authNotice(marker: string | null): string {
   switch (marker) {
     case 'cancelled':
@@ -89,4 +91,58 @@ export async function requestGitHubAccount(
     throw new Error('Unexpected GitHub identity.')
   }
   return { enabled: data.enabled, identity: { githubId, login } }
+}
+
+type Contribution = {
+  problemNumber: string
+  problemTitle: string
+  repositoryId: string
+  pullRequestNumber: string
+  proofSha: string
+  pullRequestUrl: string
+  commitUrl: string
+  runUrl: string
+}
+
+export type ContributionPage = {
+  githubId: string
+  contributions: Contribution[]
+  nextCursor: string | null
+}
+
+const decimalId = /^[1-9][0-9]{0,19}$/
+const githubRun = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/
+
+function isContribution(row: Partial<Contribution> | null): row is Contribution {
+  if (!row || typeof row.problemNumber !== 'string' || !decimalId.test(row.problemNumber) ||
+      typeof row.problemTitle !== 'string' || !row.problemTitle ||
+      typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
+      typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||
+      typeof row.proofSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(row.proofSha) ||
+      typeof row.runUrl !== 'string' || !githubRun.test(row.runUrl)) return false
+  const repository = row.runUrl.split('/').slice(0, 5).join('/')
+  return row.pullRequestUrl === repository + '/pull/' + row.pullRequestNumber &&
+    row.commitUrl === repository + '/commit/' + row.proofSha
+}
+
+export async function readContributions(
+  subject: string, githubId: string,
+  { cursor, signal, request = fetch }: { cursor?: string; signal?: AbortSignal; request?: typeof fetch } = {},
+): Promise<ContributionPage> {
+  const query = cursor === undefined ? '' : '?' + new URLSearchParams({ cursor })
+  const response = await request('/api/v1/account/contributions' + query, {
+    credentials: 'same-origin', cache: 'no-store', signal,
+    headers: { Accept: 'application/json', 'X-Chrono-Expected-Subject': encodeURIComponent(subject) },
+  })
+  if (response.status === 409) throw new Error('github_binding_changed')
+  if (!response.ok) throw new Error('The contributions API returned HTTP ' + response.status + '.')
+  const data = await response.json()
+  if (data?.githubId !== undefined && data.githubId !== githubId) throw new Error('github_binding_changed')
+  if (data?.githubId !== githubId || !Array.isArray(data.contributions) ||
+      !data.contributions.every(isContribution) ||
+      !(data.nextCursor === null || (typeof data.nextCursor === 'string' &&
+        /^[1-9][0-9]{0,19}:[1-9][0-9]{0,19}$/.test(data.nextCursor)))) {
+    throw new Error('Unexpected contribution response.')
+  }
+  return data
 }
