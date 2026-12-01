@@ -127,6 +127,10 @@ async fn nyxid_discovery_describes_proxy_calls() {
     let paths = &doc["paths"];
     assert_eq!(paths["/api/v1/me"]["get"]["operationId"], "getMyIdentity");
     assert_eq!(paths["/api/app"]["get"]["operationId"], "getAppConfig");
+    assert_eq!(
+        paths["/api/v1/problems"]["get"]["operationId"],
+        "listProofProblems"
+    );
     let thread = &paths["/api/v1/threads/{threadId}"];
     assert_eq!(thread["get"]["operationId"], "getDiscussionThread");
     assert_eq!(thread["parameters"][0]["name"], "threadId");
@@ -719,4 +723,182 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
     expect(&a, M::DELETE, &path, &alice, Value::Null, 204).await;
     expect(&a, M::GET, &path, &guest, Value::Null, 404).await;
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
+    use mongodb::bson::doc;
+
+    let app = mongo_app().await;
+    let headers = HeaderMap::new();
+    let list = "/api/v1/problems";
+    let empty = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
+    assert_eq!(empty["problems"], json!([]));
+    let problems = app.store.db.collection("proofProblems");
+    let large = 9_007_199_254_740_993_i64;
+    let baseline = "a".repeat(40);
+    let proof_sha = "b".repeat(40);
+    let make_problem = |number: i64, stage: &str, title: &str, digest: &str| {
+        doc! {
+            "number": number, "stage": stage, "title": title, "statement": "Let A be …",
+            "source": "Research note", "assumptions": "A is finite",
+            "leanStatement": "theorem problem : True := by sorry",
+            "repository": {"id": "9007199254740997", "url": "https://github.com/example/problem", "privateField": "internal"},
+            "target": {"id": "target", "digest": digest, "baselineSha": &baseline,
+                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/My Proof.lean"},
+            "internal": "never public"
+        }
+    };
+    let mut first = make_problem(large, "ready", "Preservation [v2]", "verified");
+    first.insert("subjects", vec!["Computing", "Physics"]);
+    first.insert("references", vec![
+        doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2"},
+        doc! {"citation": "Research notes", "locator": "page 7"},
+    ]);
+    let mut second = make_problem(2, "ready", "Untyped subject", "unverified");
+    second.insert("subjects", vec!["Physics"]);
+    problems
+        .insert_many([
+            first,
+            second,
+            make_problem(1, "ready", "Earlier result", "older"),
+            make_problem(3, "draft", "Private", "never"),
+            make_problem(4, "failed", "Failed", "never"),
+            make_problem(5, "queued", "Queued", "never"),
+            make_problem(6, "provisioning", "Initializing", "never"),
+        ])
+        .await
+        .unwrap();
+    app.store.db.collection("proofRecords").insert_many([
+        doc! {"repositoryId": "9007199254740997", "targetDigest": "verified", "proofSha": &proof_sha, "runUrl": "https://github.com/example/problem/actions/runs/123"},
+        doc! {"repositoryId": "9007199254740998", "targetDigest": "unverified", "proofSha": &proof_sha},
+        doc! {"repositoryId": "9007199254740997", "targetDigest": "superseded", "proofSha": &proof_sha},
+    ]).await.unwrap();
+
+    let open = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?limit=1",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(open["problems"][0]["number"], "2");
+    let prefixed = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?q=L4H-000002",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(prefixed["problems"][0]["number"], "2");
+    assert_eq!(open["nextBefore"], "2");
+    let older = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?limit=1&before=2",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(older["problems"][0]["number"], "1");
+    assert_eq!(older["previousAfter"], "1");
+    let back = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?limit=1&after=1",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(back["problems"][0]["number"], "2");
+    let filtered = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?status=all&subject=Computing&subject=Physics",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(filtered["problems"].as_array().unwrap().len(), 2);
+    assert_eq!(filtered["problems"][0]["number"], large.to_string());
+    let subjects = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/subjects",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(subjects["subjects"], json!(["Computing", "Physics"]));
+    for q in ["%5Bv2%5D".to_owned(), format!("%230{large}")] {
+        let found = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems?status=proved&q={q}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(found["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(found["problems"][0]["number"], large.to_string());
+    }
+    let path = format!("/api/v1/problems/{large}");
+    problems
+        .update_one(
+            doc! {"number": large},
+            doc! {"$set":{"title":"Revised title"}},
+        )
+        .await
+        .unwrap();
+    let detail = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
+    assert_eq!(detail["title"], "Revised title");
+    assert_eq!(detail["status"], "proved");
+    assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
+    assert_eq!(
+        detail["proofs"][0]["runUrl"],
+        "https://github.com/example/problem/actions/runs/123"
+    );
+    assert_eq!(detail["target"]["baselineSha"], baseline);
+    assert_eq!(
+        detail["repository"]["proofUrl"],
+        format!("https://github.com/example/problem/blob/{baseline}/Lean/My%20Proof.lean")
+    );
+    assert_eq!(detail["references"][0]["locator"], "Lemma 2");
+    assert_eq!(detail["references"][1]["citation"], "Research notes");
+    assert!(detail.get("internal").is_none());
+    assert!(detail["repository"].get("privateField").is_none());
+
+    for number in [3, 4, 5, 6, 999] {
+        let missing = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{number}"),
+            &headers,
+            Value::Null,
+            404,
+        )
+        .await;
+        assert_eq!(missing["error"], "not_found");
+    }
+    let bad = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?limit=51",
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
+    assert_eq!(bad["error"], "invalid_catalog_query");
+    app.store.db.drop().await.unwrap();
 }
