@@ -7,6 +7,7 @@
 | 负责方 | 路径 | 输入、使用方与操作 |
 | --- | --- | --- |
 | 模板 | `spec/catalog.json`, `spec/catalog.zh.md`、`README.md`、`README.zh.md`、`docs/studio.webp` | 产品验收、创建仓库与启动指南、界面工作室的实际截图，供派生仓作者决定采用的布局并接入 |
+| Lean4Human 门户 | [docs/proof-community-plan.zh.md](../docs/proof-community-plan.zh.md) | 门户和证明模板维护者根据社区需求、现有门户、GitHub App 配置与模板 Issue，规划公开发题、自动建仓、账号绑定和证明署名。文档维护成本未知。 |
 | 开发入口 | `.config/mise/conf.d/app.toml`、`.gitignore` | mise 启动网页、API 和回环地址上的 MongoDB。设置 MONGODB_URI 可使用已有数据库。Git 忽略依赖安装、构建产物和本地 MongoDB 数据目录 |
 | 默认外观 | `app.config.json` | 来自开发者或工作室导出；API 启动时读取并通过同源接口供网页使用 |
 | 网页 | `web/package.json`、`web/package-lock.json`、`web/tsconfig.json`、`web/vite.config.ts`、`web/index.html` | npm 安装锁定依赖，Vite 在本地代理 /api，在发布时编译 TypeScript 并输出 dist |

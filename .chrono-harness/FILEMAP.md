@@ -7,6 +7,7 @@ Each row names files with a shared owner, inputs, consumers and operation. The w
 | Owner | Files | Inputs, consumers and operation |
 | --- | --- | --- |
 | Template | `spec/catalog.json`, `spec/catalog.zh.md`, `README.md`, `README.zh.md`, `docs/studio.webp` | The product requirements, localized onboarding guides and studio screenshot help developers create, run and customize their repositories. |
+| Lean4Human portal | [docs/proof-community-plan.zh.md](../docs/proof-community-plan.zh.md) | Portal and proof-template maintainers use the community requirements, current portal capabilities, GitHub App configuration and template issues to plan problem publication, repository creation, account linking and proof attribution. Documentation maintenance cost is unknown. |
 | Development | `.config/mise/conf.d/app.toml`, `.gitignore` | mise starts the web, API and loopback MongoDB for local development. An existing MONGODB_URI selects an external database. Git ignores installed packages, build outputs and local MongoDB data. |
 | Appearance | `app.config.json` | Developers edit defaults or export a studio selection. The API reads the file on startup and serves it on the app origin. |
 | Locale routing | `locales.json`, `web/src/locale.ts`, `web/src/messages.ts`, `web/src/locale.test.ts` | The browser reads the registry, resolves the language and route, selects translated feature messages and preserves the page and parameters when switching. |
