@@ -85,21 +85,32 @@ pub fn document(config: &AppConfig) -> Value {
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
     let mut discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
-    for path in ["/paths", "/components/schemas"] {
-        spec.pointer_mut(path)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .append(
-                discussions
-                    .pointer_mut(path)
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap(),
-            );
-    }
     for k in ["securitySchemes", "responses"] {
         spec["components"][k] = discussions["components"][k].take();
+    }
+    let publishing: Value = serde_json::from_str(include_str!("publishing-openapi.json"))
+        .expect("problem publishing catalog");
+    for mut feature in [discussions, publishing] {
+        for path in ["/paths", "/components/schemas", "/components/responses"] {
+            if let Some(entries) = feature.pointer_mut(path).and_then(Value::as_object_mut) {
+                spec.pointer_mut(path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .append(entries);
+            }
+        }
+    }
+    spec["components"]["securitySchemes"]["GitHubWebhookHmac"] = json!({
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hub-Signature-256",
+        "description": "GitHub HMAC-SHA256 over the original request bytes."
+    });
+    let proofs: Value =
+        serde_json::from_str(include_str!("proof-openapi.json")).expect("proof catalog");
+    for (path, operation) in proofs.as_object().unwrap() {
+        spec["paths"][path] = operation.clone();
     }
     spec
 }

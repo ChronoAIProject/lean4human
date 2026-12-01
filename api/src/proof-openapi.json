@@ -1,0 +1,79 @@
+{
+  "/api/github/webhook": {
+    "post": {
+      "operationId": "githubProofWebhook",
+      "summary": "Persist the identity of a signed GitHub workflow attempt",
+      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response means the attempt is available for receipt verification.",
+      "security": [{ "GitHubWebhookHmac": [] }],
+      "parameters": [
+        { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": { "application/json": { "schema": { "type": "object" } } }
+      },
+      "responses": {
+        "202": { "description": "A completed successful run attempt was durably received or had already been received." },
+        "204": { "description": "The signed delivery was outside the intake scope." },
+        "400": { "description": "The signed workflow event was malformed or internally inconsistent." },
+        "401": { "description": "The request signature was missing or invalid." },
+        "413": { "description": "The request exceeds GitHub's webhook payload limit." },
+        "503": { "description": "Webhook intake or storage is unavailable." }
+      }
+    }
+  },
+  "/api/v1/problems/{number}/proofs": {
+    "get": {
+      "operationId": "problemProofHistory",
+      "summary": "Read the published target's verified proof history",
+      "parameters": [
+        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
+      ],
+      "responses": {
+        "200": {
+          "description": "The target status and up to 50 verified proof commits, in SHA order.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["status", "proofs", "nextCursor"],
+                "properties": {
+                  "status": { "type": "string", "enum": ["proved", "unproved"] },
+                  "nextCursor": { "type": ["string", "null"] },
+                  "proofs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["proofSha", "proofUrl", "runId", "runAttempt", "runUrl", "pullRequestNumber", "pullRequestUrl", "author"],
+                      "properties": {
+                        "proofSha": { "type": "string" },
+                        "proofUrl": { "type": "string", "format": "uri" },
+                        "runId": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
+                        "runAttempt": { "type": ["integer", "null"], "format": "int64", "minimum": 1 },
+                        "runUrl": { "type": ["string", "null"], "format": "uri" },
+                        "pullRequestNumber": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
+                        "pullRequestUrl": { "type": ["string", "null"], "format": "uri" },
+                        "author": {
+                          "type": ["object", "null"],
+                          "required": ["githubId", "login"],
+                          "properties": {
+                            "githubId": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+                            "login": { "type": "string" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "400": { "description": "The problem number or cursor is malformed." },
+        "404": { "description": "There is no ready problem with this number." },
+        "503": { "description": "The proof registration or storage is unavailable." }
+      }
+    }
+  }
+}

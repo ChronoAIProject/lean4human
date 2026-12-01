@@ -1,0 +1,700 @@
+use super::*;
+use axum::{
+    body::{to_bytes, Body},
+    extract::{Request, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use mongodb::bson::{Bson, Document};
+use serde_json::{json, Value};
+use std::sync::{Arc, LazyLock};
+use tokio::{
+    sync::{Mutex, Notify},
+    task::JoinHandle,
+};
+
+pub(crate) const NUMBER: i64 = 1_000_001;
+pub(crate) const NAME: &str = "problem-1000001";
+pub(crate) const REPOSITORY: u64 = 9_007_199_254_740_993;
+const TEMPLATE_ID: u64 = 405;
+const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const INITIAL_COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const PINNED_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const OTHER_TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const SOURCE: &str = "/repos/the-omega-institute/lean4human-prover-template";
+const PORTAL: &str = "https://portal.example.test";
+const HOOK_ID: u64 = 81;
+static HOOK_SECRET: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
+static HOOK_TOKEN: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
+
+static SIGNER: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der = aws_lc_rs::encoding::AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&key).unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    let public = aws_lc_rs::signature::KeyPair::public_key(&key)
+        .as_ref()
+        .to_vec();
+    (pem, public)
+});
+
+pub(crate) fn settings() -> crate::Settings {
+    [
+        ("GITHUB_APP_ID".into(), "10".into()),
+        ("GITHUB_APP_INSTALLATION_ID".into(), "20".into()),
+        ("GITHUB_APP_PRIVATE_KEY".into(), SIGNER.0.clone()),
+        ("PUBLIC_BASE_URL".into(), PORTAL.into()),
+        (
+            "GITHUB_REPOSITORY_WEBHOOK_SECRET".into(),
+            HOOK_SECRET.clone(),
+        ),
+    ]
+    .into()
+}
+
+#[derive(Default)]
+pub(crate) struct Gate {
+    pub(crate) submitted: Notify,
+    pub(crate) release: Notify,
+}
+
+#[derive(Default)]
+pub(crate) struct Mock {
+    pub(crate) generate_calls: u32,
+    repository: Option<Value>,
+    template_disabled: bool,
+    selected_repositories: bool,
+    invalid_installation_permissions: bool,
+    lose_response: bool,
+    reject_creation: bool,
+    replace_tree: bool,
+    has_parent: bool,
+    initial_tree_unavailable: bool,
+    hooks_denied: bool,
+    hook_create_calls: u32,
+    hook_patch_calls: u32,
+    hook: Option<Value>,
+    lose_hook_response: bool,
+    gate: Option<Arc<Gate>>,
+}
+
+fn repository(id: u64, description: &str, public: bool) -> Value {
+    json!({
+        "id": id, "owner": {"login": "lean4human", "id": 42},
+        "full_name": format!("lean4human/{NAME}"), "private": !public,
+        "default_branch": "main", "description": description,
+        "visibility": if public { "public" } else { "private" },
+        "template_repository": {"id": TEMPLATE_ID}
+    })
+}
+
+fn commit(sha: &str, tree: &str, parents: Vec<Value>) -> Value {
+    json!({"sha": sha, "commit": {"tree": {"sha": tree}}, "parents": parents})
+}
+
+fn assert_app_jwt(auth: &str) {
+    let mut validator = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    validator.set_issuer(&["10"]);
+    let decoded = jsonwebtoken::decode::<Value>(
+        auth.strip_prefix("Bearer ").unwrap(),
+        &jsonwebtoken::DecodingKey::from_rsa_der(&SIGNER.1),
+        &validator,
+    )
+    .unwrap();
+    let now = jsonwebtoken::get_current_timestamp();
+    let iat = decoded.claims["iat"].as_u64().unwrap();
+    let exp = decoded.claims["exp"].as_u64().unwrap();
+    assert!(iat < now && exp > now && exp - iat <= 600);
+}
+
+pub(crate) async fn mock_github(
+    State(state): State<Arc<Mutex<Mock>>>,
+    request: Request,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let method = request.method().as_str().to_owned();
+    let auth = request
+        .headers()
+        .get("authorization")
+        .map_or("", |header| header.to_str().unwrap())
+        .to_owned();
+    assert_eq!(request.headers()["x-github-api-version"], "2022-11-28");
+    let body = to_bytes(request.into_body(), 4096).await.unwrap();
+    let mut mock = state.lock().await;
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/app/installations/20") => {
+            assert_app_jwt(&auth);
+            Json(json!({
+                "id": 20, "app_id": 10, "account": {"login": "lean4human", "id": 42, "type": "Organization"},
+                "repository_selection": if mock.selected_repositories { "selected" } else { "all" },
+                "permissions": {
+                    "metadata": "read",
+                    "contents": "read",
+                    "repository_creation": if mock.invalid_installation_permissions { "read" } else { "write" },
+                    "repository_hooks": "write"
+                }, "suspended_at": null
+            })).into_response()
+        }
+        ("POST", "/app/installations/20/access_tokens") => {
+            assert_app_jwt(&auth);
+            let input = serde_json::from_slice::<Value>(&body).unwrap();
+            if input.get("repository_ids").is_some() {
+                assert_eq!(
+                    input,
+                    json!({
+                        "repository_ids": [REPOSITORY],
+                        "permissions": {"repository_hooks": "write"}
+                    })
+                );
+                assert!(mock.repository.is_some());
+                if mock.hooks_denied {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token": HOOK_TOKEN.as_str()})),
+                )
+                    .into_response();
+            }
+            assert_eq!(
+                input,
+                json!({
+                    "permissions": {
+                        "metadata": "read", "contents": "read", "repository_creation": "write"
+                    }
+                })
+            );
+            (
+                StatusCode::CREATED,
+                Json(json!({"token": "mock-installation-token"})),
+            )
+                .into_response()
+        }
+        ("GET", SOURCE) => {
+            assert!(auth.is_empty());
+            Json(json!({
+                "id": TEMPLATE_ID, "owner": {"login": "the-omega-institute", "id": 400},
+                "full_name": &SOURCE[7..], "private": false, "default_branch": "main",
+                "is_template": !mock.template_disabled
+            }))
+            .into_response()
+        }
+        ("GET", p) if p == format!("{SOURCE}/commits/main") => {
+            assert!(auth.is_empty());
+            Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
+        }
+        ("GET", p) if p == format!("/repos/lean4human/{NAME}") => {
+            assert_eq!(auth, "Bearer mock-installation-token");
+            match &mock.repository {
+                Some(repo) => Json(repo.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        ("POST", p) if p == format!("{SOURCE}/generate") => {
+            assert_eq!(auth, "Bearer mock-installation-token");
+            let input: Value = serde_json::from_slice(&body).unwrap();
+            let description = input["description"].as_str().unwrap();
+            assert!(description.starts_with("Lean4Human publication "));
+            assert_eq!(
+                input,
+                json!({
+                    "owner": "lean4human", "name": NAME, "private": false,
+                    "include_all_branches": false, "description": description
+                })
+            );
+            mock.generate_calls += 1;
+            if let Some(gate) = mock.gate.clone() {
+                drop(mock);
+                gate.submitted.notify_one();
+                gate.release.notified().await;
+                mock = state.lock().await;
+            }
+            if mock.reject_creation {
+                return (StatusCode::FORBIDDEN, [("x-github-request-id", "AB:42:CD")])
+                    .into_response();
+            }
+            assert!(mock.repository.is_none());
+            let repo = repository(REPOSITORY, description, true);
+            mock.repository = Some(repo.clone());
+            if mock.lose_response {
+                let lost = futures_util::stream::once(async {
+                    Err::<String, _>(std::io::Error::other("mock response interrupted"))
+                });
+                return (StatusCode::CREATED, Body::from_stream(lost)).into_response();
+            }
+            (StatusCode::CREATED, Json(repo)).into_response()
+        }
+        ("GET", p) if p == format!("/repositories/{REPOSITORY}/commits/main") => {
+            assert_eq!(auth, "Bearer mock-installation-token");
+            if mock.initial_tree_unavailable {
+                return StatusCode::CONFLICT.into_response();
+            }
+            let tree = if mock.replace_tree {
+                OTHER_TREE
+            } else {
+                PINNED_TREE
+            };
+            let parents = if mock.has_parent {
+                vec![json!({"sha": TEMPLATE_COMMIT})]
+            } else {
+                vec![]
+            };
+            Json(commit(INITIAL_COMMIT, tree, parents)).into_response()
+        }
+        ("GET", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut hooks = vec![json!({
+                "id": 78, "name": "web", "active": true, "events": ["workflow_run"],
+                "config": {"url": format!("{PORTAL}/api/github/webhook"), "content_type": "json"}
+            })];
+            hooks.extend(mock.hook.clone());
+            Json(hooks).into_response()
+        }
+        ("POST", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut input: Value = serde_json::from_slice(&body).unwrap();
+            let secret = input["config"].as_object_mut().unwrap().remove("secret");
+            assert!(secret.as_ref().and_then(Value::as_str) == Some(HOOK_SECRET.as_str()));
+            let publication = mock.repository.as_ref().unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("Lean4Human publication ")
+                .unwrap();
+            assert_eq!(
+                input,
+                json!({
+                    "name": "web", "active": true, "events": ["workflow_run"],
+                    "config": {"url": format!("{PORTAL}/api/github/webhook?publication={publication}"),
+                        "content_type": "json", "insecure_ssl": "0"}
+                })
+            );
+            mock.hook_create_calls += 1;
+            if mock.hook.is_some() {
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            }
+            input["id"] = json!(HOOK_ID);
+            mock.hook = Some(input.clone());
+            if mock.lose_hook_response {
+                let lost = futures_util::stream::once(async {
+                    Err::<String, _>(std::io::Error::other("mock hook response interrupted"))
+                });
+                return (StatusCode::CREATED, Body::from_stream(lost)).into_response();
+            }
+            (StatusCode::CREATED, Json(input)).into_response()
+        }
+        ("PATCH", p) if p == format!("/repos/lean4human/{NAME}/hooks/{HOOK_ID}/config") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            let mut input: Value = serde_json::from_slice(&body).unwrap();
+            let secret = input.as_object_mut().unwrap().remove("secret");
+            assert!(secret.as_ref().and_then(Value::as_str) == Some(HOOK_SECRET.as_str()));
+            assert_eq!(input, json!({}));
+            mock.hook_patch_calls += 1;
+            Json(mock.hook.as_ref().unwrap()["config"].clone()).into_response()
+        }
+        _ => panic!("unexpected GitHub request {method} {path}"),
+    }
+}
+
+impl Mock {
+    pub(crate) fn interrupted_creation(gate: Arc<Gate>) -> Self {
+        Self {
+            gate: Some(gate),
+            lose_response: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl ProblemProvisioner {
+    pub(crate) fn set_test_origin(&mut self, origin: url::Url) {
+        self.github.as_mut().unwrap().origin = origin;
+    }
+}
+
+struct Fixture {
+    db: Database,
+    collection: Collection<Document>,
+    id: ObjectId,
+    origin: url::Url,
+    mock: Arc<Mutex<Mock>>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    server: JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn new(mock: Mock) -> Self {
+        let uri = std::env::var("TEST_MONGODB_URI")
+            .expect("set TEST_MONGODB_URI for provisioning acceptance");
+        let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+        let id = ObjectId::new();
+        let db = client.database(&format!("chrono_provisioning_{id}"));
+        let collection = db.collection("proofProblems");
+        collection
+            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued"})
+            .await
+            .unwrap();
+        let mock = Arc::new(Mutex::new(mock));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin =
+            url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let router = Router::new().fallback(mock_github).with_state(mock.clone());
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            db,
+            collection,
+            id,
+            origin,
+            mock,
+            stop,
+            server,
+        }
+    }
+
+    fn service(&self) -> ProblemProvisioner {
+        let mut service = ProblemProvisioner::new(&self.db, &settings()).unwrap();
+        service.set_test_origin(self.origin.clone());
+        service
+    }
+
+    async fn saved(&self) -> Document {
+        self.collection
+            .find_one(doc! {"_id": self.id})
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn assert_waiting_target(&self) {
+        let saved = self.saved().await;
+        assert_eq!(saved.get("number"), Some(&Bson::Int64(NUMBER)));
+        assert_eq!(saved.get_str("stage").unwrap(), "provisioning");
+        let provisioning = saved.get_document("provisioning").unwrap();
+        assert_eq!(provisioning.get_str("step").unwrap(), "awaiting_target");
+        assert_eq!(provisioning.get_str("workflowHookId").ok(), Some("81"));
+        assert!(!provisioning.contains_key("error"));
+        assert_eq!(
+            saved.get_document("repository").unwrap(),
+            &doc! {
+                "id": REPOSITORY.to_string(), "installationId": "20",
+                "url": format!("https://github.com/lean4human/{NAME}"),
+                "defaultBranch": "main", "initialCommitSha": INITIAL_COMMIT, "initialTreeSha": PINNED_TREE
+            }
+        );
+        assert!(!saved.contains_key("target"));
+    }
+
+    async fn finish(self, generate_calls: u32) {
+        assert_eq!(self.mock.lock().await.generate_calls, generate_calls);
+        self.stop.send(()).unwrap();
+        self.server.await.unwrap();
+        self.db.drop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook() {
+    let fixture = Fixture::new(Mock {
+        hooks_denied: true,
+        lose_hook_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookTokenUnavailable);
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "failed");
+    let progress = saved.get_document("provisioning").unwrap();
+    assert_eq!(
+        progress.get_str("step").unwrap(),
+        "configuring_workflow_hook"
+    );
+    assert!(!saved.contains_key("repository"));
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.hooks_denied = false;
+        mock.initial_tree_unavailable = true;
+    }
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookUnconfirmed);
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "failed");
+
+    fixture.mock.lock().await.hook.as_mut().unwrap()["active"] = json!(false);
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "failed");
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.hook_patch_calls, 0);
+        mock.hook.as_mut().unwrap()["active"] = json!(true);
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.hook_create_calls, 1);
+        assert_eq!(mock.hook_patch_calls, 1);
+    }
+
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id": fixture.id},
+            doc! {"$unset": {"provisioning.workflowHookId": ""}},
+        )
+        .await
+        .unwrap();
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
+    fixture.finish(1).await;
+}
+
+fn failure(status: &Status) -> FailureCode {
+    status.error.as_ref().unwrap().code
+}
+
+#[test]
+fn github_configuration_is_optional_and_partial_or_invalid_values_are_rejected() {
+    assert!(GitHub::new(&crate::Settings::new()).unwrap().is_none());
+    let mut config = crate::Settings::from([("GITHUB_APP_ID".into(), "10".into())]);
+    assert!(GitHub::new(&config).is_err());
+    config = settings();
+    config.insert("GITHUB_APP_INSTALLATION_ID".into(), "../20".into());
+    assert!(GitHub::new(&config).is_err());
+    config = settings();
+    config.insert("GITHUB_APP_PRIVATE_KEY".into(), "malformed".into());
+    assert!(GitHub::new(&config).is_err());
+
+    config = settings();
+    config.remove("GITHUB_REPOSITORY_WEBHOOK_SECRET");
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
+    config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), "http://localhost:5173".into());
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
+    config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), format!("{PORTAL}/nested"));
+    assert!(GitHub::new(&config)
+        .unwrap()
+        .unwrap()
+        .workflow_hook
+        .is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn lost_generation_response_is_recovered_after_restart() {
+    let fixture = Fixture::new(Mock {
+        lose_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::CreationUnconfirmed);
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "failed");
+    let progress = saved.get_document("provisioning").unwrap();
+    let template = progress
+        .get_document("intent")
+        .unwrap()
+        .get_document("template")
+        .unwrap();
+    assert_eq!(template.get_str("commitSha").unwrap(), TEMPLATE_COMMIT);
+    fixture.mock.lock().await.repository.as_mut().unwrap()["template_repository"] = Value::Null;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn concurrent_retry_does_not_repeat_a_creation_that_may_be_in_flight() {
+    let gate = Arc::new(Gate::default());
+    let fixture = Fixture::new(Mock {
+        gate: Some(gate.clone()),
+        ..Mock::default()
+    })
+    .await;
+    let service = fixture.service();
+    let id = fixture.id;
+    let first = tokio::spawn(async move { service.resume(id).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.submitted.notified())
+        .await
+        .unwrap();
+    let result = fixture.service().resume(id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::CreationUnconfirmed);
+    gate.release.notify_one();
+    first.await.unwrap().unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothing() {
+    let fixture = Fixture::new(Mock {
+        selected_repositories: true,
+        ..Mock::default()
+    })
+    .await;
+    let service = fixture.service();
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::InstallationScope
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.selected_repositories = false;
+        mock.template_disabled = true;
+    }
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::TemplateNotEnabled
+    );
+    fixture.mock.lock().await.invalid_installation_permissions = true;
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::InstallationScope
+    );
+    fixture.mock.lock().await.invalid_installation_permissions = false;
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.template_disabled = false;
+        mock.repository = Some(repository(123, "existing repository", true));
+    }
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::RepositoryConflict
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.repository = None;
+        mock.reject_creation = true;
+        assert_eq!(mock.generate_calls, 0);
+    }
+    let result = service.resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::CreationRejected);
+    let saved = fixture.saved().await;
+    let error = saved
+        .get_document("provisioning")
+        .unwrap()
+        .get_document("error")
+        .unwrap();
+    assert_eq!(error.get_i32("httpStatus").unwrap(), 403);
+    assert_eq!(error.get_str("requestId").unwrap(), "AB:42:CD");
+    fixture.mock.lock().await.reject_creation = false;
+    service.resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(2).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn initial_tree_and_repository_identity_are_verified_before_repository_is_recorded() {
+    let fixture = Fixture::new(Mock {
+        initial_tree_unavailable: true,
+        ..Mock::default()
+    })
+    .await;
+    assert_eq!(
+        failure(&fixture.service().resume(fixture.id).await.unwrap()),
+        FailureCode::InitialTreeUnavailable
+    );
+    let original = {
+        let mut mock = fixture.mock.lock().await;
+        let original = mock.repository.clone().unwrap();
+        mock.repository.as_mut().unwrap()["id"] = json!(42);
+        mock.initial_tree_unavailable = false;
+        original
+    };
+    assert_eq!(
+        failure(&fixture.service().resume(fixture.id).await.unwrap()),
+        FailureCode::RepositoryConflict
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.repository = Some(original);
+        mock.replace_tree = true;
+    }
+    assert_eq!(
+        failure(&fixture.service().resume(fixture.id).await.unwrap()),
+        FailureCode::InitialTreeMismatch
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.replace_tree = false;
+        mock.has_parent = true;
+    }
+    assert_eq!(
+        failure(&fixture.service().resume(fixture.id).await.unwrap()),
+        FailureCode::InitialTreeMismatch
+    );
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "failed");
+    assert!(!saved.contains_key("repository"));
+    fixture.mock.lock().await.has_parent = false;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
+    let fixture = Fixture::new(Mock {
+        lose_response: true,
+        ..Mock::default()
+    })
+    .await;
+    assert_eq!(
+        failure(&fixture.service().resume(fixture.id).await.unwrap()),
+        FailureCode::CreationUnconfirmed
+    );
+    fixture.mock.lock().await.repository = Some(repository(123, "different description", true));
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::RepositoryConflict);
+    let saved = fixture.saved().await;
+    assert!(!saved.contains_key("repository"));
+    let progress = saved.get_document("provisioning").unwrap();
+    assert_eq!(progress.get_str("step").unwrap(), "creating_repository");
+    let marker = progress
+        .get_document("intent")
+        .unwrap()
+        .get_str("description")
+        .unwrap();
+    let mut wrong_owner = repository(123, marker, true);
+    wrong_owner["owner"]["id"] = json!(43);
+    fixture.mock.lock().await.repository = Some(wrong_owner);
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::RepositoryConflict);
+
+    let mut wrong_template = repository(123, marker, true);
+    wrong_template["template_repository"]["id"] = json!(TEMPLATE_ID + 1);
+    fixture.mock.lock().await.repository = Some(wrong_template);
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::RepositoryConflict);
+    assert!(!fixture.saved().await.contains_key("repository"));
+    fixture.finish(1).await;
+}

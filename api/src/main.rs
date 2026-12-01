@@ -5,6 +5,9 @@ mod discussions;
 mod github;
 mod identity;
 mod problems;
+mod proofs;
+mod provisioning;
+mod publishing;
 mod replay;
 mod store;
 
@@ -41,9 +44,10 @@ const DENIED: ApiError = ApiError(StatusCode::FORBIDDEN, "forbidden");
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "visibility_conflict");
 const LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "sign_in_required");
 const METHOD: ApiError = ApiError(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
-struct Application {
+pub struct Application {
     config: catalog::AppConfig,
     spec: Value,
+    pub problem_provisioner: provisioning::ProblemProvisioner,
     store: store::Store,
     public_problems: problems::PublicProblems,
     account_contributions: contributions::AccountContributions,
@@ -51,7 +55,10 @@ struct Application {
     browser: Option<auth::Browser>,
     github: github::GitHub,
     org_base: url::Url,
+    publisher_org: Option<String>,
     http: reqwest::Client,
+    github_webhook_key: Option<ring::hmac::Key>,
+    github_repository_webhook_key: Option<ring::hmac::Key>,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
@@ -73,13 +80,33 @@ impl Application {
         }
         let store = store::Store::new(env).await?;
         let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
+        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID").cloned();
+        if publisher_org.as_deref().is_some_and(|id| !auth::org_id(id)) {
+            return Err("invalid L4H_PUBLISHER_ORG_ID".into());
+        }
+        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
+        let app_secret = env
+            .get("GITHUB_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        let repository_secret = env
+            .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
+            .filter(|key| !key.is_empty());
+        if app_secret.is_some() && app_secret == repository_secret {
+            return Err("GitHub App and repository webhooks require distinct secrets".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
+            problem_provisioner,
             http,
+            github_webhook_key: app_secret
+                .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
+            github_repository_webhook_key: repository_secret
+                .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             browser,
             github,
             org_base,
+            publisher_org,
             identity: identity::Verifier::new(env, &store.db)?,
             store,
             public_problems: problems::PublicProblems::default(),
@@ -96,7 +123,9 @@ fn router(app: App) -> Router {
         .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())
+        .merge(publishing::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
+        .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

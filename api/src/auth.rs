@@ -430,17 +430,25 @@ pub async fn callback(
     r
 }
 fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
+    let browser = a
+        .browser
+        .as_ref()
+        .is_some_and(|b| b.discovery.as_str() == DISCOVERY);
+    expected_subject(h, subject, proxy, browser)
+}
+fn expected_subject(
+    h: &HeaderMap,
+    subject: Option<&str>,
+    proxy: bool,
+    browser: bool,
+) -> Result<()> {
     let Some(value) = one(h, "x-chrono-expected-subject")? else {
         return Ok(());
     };
     let matches = if value.is_empty() {
         subject.is_none() && !proxy
     } else {
-        a.browser
-            .as_ref()
-            .is_some_and(|b| b.discovery.as_str() == DISCOVERY)
-            && !proxy
-            && subject.is_some_and(|s| value == encoded_subject(s))
+        browser && !proxy && subject.is_some_and(|s| value == encoded_subject(s))
     };
     if matches {
         Ok(())
@@ -553,6 +561,41 @@ pub struct Actor {
     #[serde(skip)]
     grant: Option<String>,
 }
+fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
+    let Some((browser, session)) = a
+        .browser
+        .as_ref()
+        .and_then(|b| b.read::<Session>(h, "session").map(|session| (b, session)))
+    else {
+        return Ok(None);
+    };
+    if write {
+        browser.origin(h)?;
+    }
+    Ok(Some(Actor {
+        user: session.user,
+        kind: "browser",
+        token: None,
+        grant: session.grant,
+    }))
+}
+
+pub async fn publisher(a: &App, h: &HeaderMap, method: Method) -> Result<User> {
+    let org = a.publisher_org.as_deref().ok_or(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "publishing_unconfigured",
+    ))?;
+    if h.contains_key("x-nyxid-identity-token") || h.contains_key("authorization") {
+        return Err(DENIED);
+    }
+    let actor = browser_actor(a, h, method != Method::GET)?.ok_or(LOGIN)?;
+    expected_subject(h, Some(&actor.user.subject), false, true)?;
+    match actor.role(a, org).await?.as_deref() {
+        Some("admin") => Ok(actor.user),
+        _ => Err(DENIED),
+    }
+}
+
 pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
     let write = method != Method::GET;
     let actor = if h.contains_key("x-nyxid-identity-token") || h.contains_key("authorization") {
@@ -585,22 +628,8 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
             token,
             grant: None,
         })
-    } else if let Some((b, s)) = a
-        .browser
-        .as_ref()
-        .and_then(|b| b.read::<Session>(h, "session").map(|s| (b, s)))
-    {
-        if write {
-            b.origin(h)?
-        }
-        Some(Actor {
-            user: s.user,
-            kind: "browser",
-            token: None,
-            grant: s.grant,
-        })
     } else {
-        None
+        browser_actor(a, h, write)?
     };
     expected(
         a,
@@ -705,7 +734,7 @@ impl Actor {
         Ok(Some(role(&row)?.into()))
     }
 }
-fn org_id(id: &str) -> bool {
+pub(crate) fn org_id(id: &str) -> bool {
     id.len() <= 128
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id

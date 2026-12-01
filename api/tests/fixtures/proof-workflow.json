@@ -1,0 +1,18 @@
+{
+  "action": "completed",
+  "installation": { "id": 9007199254740993 },
+  "repository": { "id": 9007199254740995, "full_name": "example/problem-000001" },
+  "sender": { "id": 12, "login": "rerun-operator" },
+  "workflow_run": {
+    "id": 9007199254740997,
+    "workflow_id": 9007199254740999,
+    "run_attempt": 1,
+    "repository": { "id": 9007199254740995 },
+    "status": "completed",
+    "event": "pull_request_target",
+    "conclusion": "success",
+    "head_sha": "0000000000000000000000000000000000000000",
+    "actor": { "id": 13, "login": "workflow-actor" },
+    "pull_requests": []
+  }
+}

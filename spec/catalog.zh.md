@@ -2,6 +2,16 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
+## 查询固定目标的已验证证明及贡献者
+
+`lean4human/proof-history`
+
+门户保存已发布目标的已验证证明提交，并提供原始 CI 运行次数和 PR 链接。
+
+- GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。公开历史在核对固定目标的正向回执后显示「已证明」。
+- 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
+- 以 PR 作者的 GitHub 数字 ID 补充署名，并匹配当前账户绑定。
+
 ## 从绿色模板首次安装
 
 `template/install-new-template-host`
@@ -83,6 +93,17 @@
 - 同时尝试发布话题和添加受限评论时，原有受限回复仍然保密。公开已有受限话题前须先清空评论。客户端按旧可见范围提交或修改评论时，服务端拒绝这次写入。
 - 重启 API 后仍能从独立 MongoDB 读取原话题。每个话题和有数量、长度上限的评论放在同一文档，使写入能同时核对范围并修改内容。CI 使用 MongoDB 验证角色变化、并发公开和分页，并通过构建出的 API 镜像读取公开话题列表。[需求 #16](https://github.com/ChronoAIProject/chrono-app-template/issues/16)
 
+## 为编号命题创建证明仓库
+
+`app/numbered-repository-provisioning`
+
+门户使用发布组织的 GitHub App，从登记的公开证明模板生成 `lean4human/problem-NNNNNN` 公开仓库。重试沿用原题号和持久化的创建证据。
+
+- 建仓前核对安装覆盖新仓并授予 Repository creation 写入及 Contents 读取，令牌限定为这两项及 Metadata 读取。核对源仓是公开模板，保存模板默认分支的提交和树及本次创建标识。
+- 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。
+- 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID 和 App 安装 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
+- 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置启用的 JSON `workflow_run` webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
+
 ## 用 Nyx Assistant 文字聊天、语音通话和操作门户
 
 `app/nyx-assistant`
@@ -117,10 +138,24 @@
 - 导航、界面工作室、身份与账户页以及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
 - 仓库指南提供英文、简体中文及语言切换入口。增加语言只需登记代码及翻译资源，无需增加业务分支。
 
+## 发布已保存的 Lean 命题
+
+`lean4human/problem-publishing`
+
+部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可从账户页进入命题发布，使用英文或简体中文保存、重开并预览草稿。每次请求都重新查询组织角色，写请求同时校验浏览器来源。
+
+- 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。
+- 所有学科共用同一序列。数据库用 BSON int64 存储题号，显示时在 `L4H-` 后补足至少六位。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。序列允许跳号。
+- 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
+- 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
+- 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
+- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用数字 `number` 生成 `problem-{number:06}`，并保留 `frozen` 供初始化使用。
+- 后台显示建仓步骤、已验证的仓库链接和失败信息。仓库验证后处于 `awaiting_target`，完成模板目标初始化并读回确认后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+
 ## 在公开题库查找 Lean 命题与已验证的证明
 
 `lean4human/public-proof-catalog`
 
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，选一个或多个学科，按证明状态和分页浏览。默认展示待证明题，只有已就绪的题可被访问。
-- 访客可分享带语言和题号的永久链接。详情显示题目原文、假设、完整 Lean 陈述、自由文本来源以及可选引文和原文定位，并链接仓库及固定提交中的目标文件和证明文件。
-- 已证明状态来自与仓库 ID 和固定目标摘要匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 访客可分享带语言和题号的永久链接。详情显示冻结的题目原文、假设、完整 Lean 陈述和自由文本来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件和证明文件。
+- 已证明状态来自与登记的安装、仓库及固定目标 ID、摘要与基线 SHA匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

@@ -15,6 +15,7 @@ import type { Device, Portal } from './portalTools'
 import { Assistant } from './Assistant'
 import { Discussions } from './DiscussionsPage'
 import { DeveloperCenter } from './DeveloperCenter'
+import { PublishingPage } from './PublishingPage'
 import { configFile, isAppConfig, storedDraft } from './config'
 import type { AppConfig } from './config'
 import { isDeveloperTopic, languageLocation, pageHash, resolveRoute } from './locale'
@@ -57,11 +58,11 @@ function Application() {
   const [attempt, setAttempt] = useState(0)
   const t = messages(locale, 'shell')
   const topic = isDeveloperTopic(page) ? page : undefined
-  const section = topic ? 'developers' : page
-  const title = topic ? messages(locale, 'developers')[topic] : t[page]
+  const section = topic ? 'developers' : page === 'publishing' ? 'account' : page
+  const title = topic ? messages(locale, 'developers')[topic] : page === 'publishing' ? messages(locale, 'publishing').heading : t[page]
   const previousPage = useRef(page)
   const links = resourceLinks(locale)
-  const account = useBrowserAccount(base?.assistant === true || page === 'account')
+  const account = useBrowserAccount(base?.assistant === true || page === 'account' || page === 'publishing')
   const [device, setDevice] = useState<Device>('desktop')
   const [notice, setNotice] = useState('')
 
@@ -196,6 +197,7 @@ function Application() {
       : page === 'discussions' ? <Discussions key={account.session?.user?.subject} locale={locale} hash={location.hash} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : page === 'account' ? <Account appName={base?.name} locale={locale} account={account} />
+      : page === 'publishing' ? <PublishingPage locale={locale} account={account} />
       : error !== null ? <main className="shell state-panel" role="alert"><CircleAlert size={25} /><h1>{t.unavailable}</h1>
         <p>{typeof error === 'number' ? t.http.replace('{status}', String(error)) : t[error]}</p>
         <button className="primary-button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>{t.retry}</button></main>

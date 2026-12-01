@@ -89,7 +89,7 @@ fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
         issuer: Some("https://issuer.test".into()),
     };
     let mut h = HeaderMap::new();
-    h.insert("origin", ORIGIN.parse().unwrap());
+    h.insert("origin", b.origin.parse().unwrap());
     h.insert(
         "cookie",
         format!(
@@ -135,6 +135,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
         paths["/api/v1/problems"]["get"]["operationId"],
         "listProofProblems"
     );
+    assert!(paths.get("/api/github/webhook").is_none());
     let thread = &paths["/api/v1/threads/{threadId}"];
     assert_eq!(thread["get"]["operationId"], "getDiscussionThread");
     assert_eq!(thread["parameters"][0]["name"], "threadId");
@@ -745,13 +746,13 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let problems = app.store.db.collection("proofProblems");
     let large = 9_007_199_254_740_993_i64;
     let baseline = "a".repeat(40);
-    let proof_sha = "b".repeat(40);
+    let proof_sha = "b".repeat(64);
     let make_problem = |number: i64, stage: &str, title: &str, digest: &str| {
         doc! {
             "number": number, "stage": stage, "title": title, "statement": "Let A be …",
             "source": "Research note", "assumptions": "A is finite",
             "leanStatement": "theorem problem : True := by sorry",
-            "repository": {"id": "9007199254740997", "url": "https://github.com/example/problem", "privateField": "internal"},
+            "repository": {"id": "9007199254740997", "installationId": "9007199254740999", "url": "https://github.com/example/problem", "privateField": "internal"},
             "target": {"id": "target", "digest": digest, "baselineSha": &baseline,
                        "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/My Proof.lean"},
             "internal": "never public"
@@ -777,11 +778,54 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         ])
         .await
         .unwrap();
-    app.store.db.collection("proofRecords").insert_many([
-        doc! {"repositoryId": "9007199254740997", "targetDigest": "verified", "proofSha": &proof_sha, "runUrl": "https://github.com/example/problem/actions/runs/123"},
-        doc! {"repositoryId": "9007199254740998", "targetDigest": "unverified", "proofSha": &proof_sha},
-        doc! {"repositoryId": "9007199254740997", "targetDigest": "superseded", "proofSha": &proof_sha},
-    ]).await.unwrap();
+    let verified = doc! {
+        "repositoryId": "9007199254740997", "installationId": "9007199254740999",
+        "targetDigest": "verified", "targetId": "target", "baselineSha": &baseline,
+        "verdict": "proved", "proofSha": &proof_sha, "runId": "9007199254741001",
+        "runAttempt": 2_i64, "pullRequestNumber": "25",
+        "author": {"githubId": "123", "login": "contributor"},
+        "runUrl": "https://github.com/example/problem/actions/runs/123"
+    };
+    let legacy_sha = "a".repeat(40);
+    let mut legacy = verified.clone();
+    legacy.insert("proofSha", &legacy_sha);
+    for field in ["runId", "runAttempt", "pullRequestNumber", "author"] {
+        legacy.remove(field);
+    }
+    let mut records = vec![verified.clone(), legacy];
+    for (field, value) in [
+        ("repositoryId", "9007199254740998"),
+        ("installationId", "9007199254741000"),
+        ("targetId", "other"),
+        ("baselineSha", &"c".repeat(40)),
+        ("verdict", "refuted"),
+        ("proofSha", "malformed"),
+        ("runId", "0"),
+    ] {
+        let mut other = verified.clone();
+        other.insert("targetDigest", "unverified");
+        other.insert(field, value);
+        records.push(other);
+    }
+    for field in ["verdict", "installationId"] {
+        let mut other = verified.clone();
+        other.insert("targetDigest", "unverified");
+        other.remove(field);
+        records.push(other);
+    }
+    // The deduplication key allows distinct commits for one target, not multiple receipts for one commit.
+    for (index, row) in records.iter_mut().enumerate().filter(|(_, row)| {
+        row.get_str("targetDigest").unwrap() == "unverified"
+            && row.get_str("proofSha").unwrap() != "malformed"
+    }) {
+        row.insert("proofSha", format!("{index:040x}"));
+    }
+    app.store
+        .db
+        .collection("proofRecords")
+        .insert_many(records)
+        .await
+        .unwrap();
 
     let open = expect(
         &app,
@@ -873,8 +917,40 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
     assert_eq!(
         detail["proofs"][0]["runUrl"],
+        "https://github.com/example/problem/actions/runs/9007199254741001/attempts/2"
+    );
+    let history = expect(
+        &app,
+        M::GET,
+        &format!("{path}/proofs"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(history["status"], detail["status"]);
+    assert_eq!(
+        history["proofs"][1]["proofSha"],
+        detail["proofs"][0]["proofSha"]
+    );
+    assert_eq!(
+        history["proofs"][1]["runUrl"],
+        detail["proofs"][0]["runUrl"]
+    );
+    assert_eq!(history["proofs"][0]["proofSha"], legacy_sha);
+    assert_eq!(
+        history["proofs"][0]["runUrl"],
+        detail["proofs"][1]["runUrl"]
+    );
+    assert_eq!(
+        detail["proofs"][1]["runUrl"],
         "https://github.com/example/problem/actions/runs/123"
     );
+    for path in ["/api/v1/problems/2", "/api/v1/problems/2/proofs"] {
+        let problem = expect(&app, M::GET, path, &headers, Value::Null, 200).await;
+        assert_eq!(problem["status"], "unproved");
+        assert_eq!(problem["proofs"], json!([]));
+    }
     assert_eq!(detail["target"]["baselineSha"], baseline);
     assert_eq!(
         detail["repository"]["proofUrl"],
@@ -884,6 +960,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(detail["references"][1]["citation"], "Research notes");
     assert!(detail.get("internal").is_none());
     assert!(detail["repository"].get("privateField").is_none());
+    assert!(detail["repository"].get("installationId").is_none());
 
     for number in [3, 4, 5, 6, 999] {
         let missing = expect(
@@ -909,3 +986,6 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(bad["error"], "invalid_catalog_query");
     app.store.db.drop().await.unwrap();
 }
+
+#[path = "publishing.rs"]
+mod publishing;
