@@ -2,6 +2,7 @@ mod auth;
 mod catalog;
 mod discussions;
 mod identity;
+mod problems;
 mod replay;
 mod store;
 
@@ -42,6 +43,7 @@ struct Application {
     config: catalog::AppConfig,
     spec: Value,
     store: store::Store,
+    public_problems: problems::PublicProblems,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     org_base: url::Url,
@@ -74,6 +76,7 @@ impl Application {
             org_base,
             identity: identity::Verifier::new(env, &store.db)?,
             store,
+            public_problems: problems::PublicProblems::default(),
         }))
     }
 }
@@ -84,6 +87,7 @@ fn router(app: App) -> Router {
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/logout", post(auth::logout))
         .merge(discussions::routes())
+        .merge(problems::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

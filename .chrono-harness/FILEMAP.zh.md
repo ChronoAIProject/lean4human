@@ -13,6 +13,8 @@
 | 网页 | `web/src/main.tsx`、`web/src/LanguageSwitcher.tsx`、`web/src/AppPage.tsx`、`web/src/Studio.tsx`、`web/src/config.ts` | 浏览器以 /api/app 为默认值；首页按配置布局，工作室读写本地草稿并导出新仓配置 |
 | 网页 | `web/src/styles.css`, `web/src/corporate.css`, `web/src/navigation.css`、`web/src/Orbit.tsx`、`web/public/font-licenses.txt` | 布局、主题及画布读取当前选择；浏览器加载本地打包的字体，随网页提供字体许可 |
 | API | `api/Cargo.toml`、`api/Cargo.lock`、`api/rust-toolchain.toml`、`api/src/main.rs`、`api/src/catalog.rs`, `api/src/discussion-openapi.json` | Cargo 按锁文件构建 Axum 服务；配置驱动同源元数据、探针、完整 HTTP 参考及按同一套 OpenAPI 安全要求生成的 NyxID 发现文档 |
+| 公开证明题库 | `api/src/problems.rs`、`api/src/main.rs`、`api/src/catalog.rs`、`api/tests/behavior.rs` | 匿名 API 读取 MongoDB 中已就绪的 `proofProblems` 和已验收的 `proofRecords`，按仓库和固定目标匹配证明，通过 OpenAPI 发布接口。已登记的 Rust 数据库验收覆盖公共接口。 |
+| 公开题库页面 | `web/index.html`、`web/src/main.tsx`、`web/src/locale.ts`、`web/src/locale.test.ts`、`web/src/problems.ts`、`web/src/ProblemsPage.tsx`、`web/src/problems.css`、`web/src/messages/en/problems.json`、`web/src/messages/zh/problems.json` | 访客搜索题库，经带语言和编号的链接阅读题目原文、文献、固定版本的 GitHub 文件和已验证证明。已登记的网页检查覆盖语言链接和请求参数。 |
 | 讨论存储与路由 | `api/src/store.rs`、`api/src/discussions.rs`、`api/tests/behavior.rs` | MongoDB 驱动保存话题和评论。API 使用已存的所有者、当前角色及可见范围判定读写权限。Rust 验收用例在临时数据库核对持久化、角色变化、分页和并发公开 |
 | 事件溯源 | `api/Cargo.toml`、`api/Cargo.lock`、`api/src/replay.rs` | ReplayGuard 通过 chrono-kameo-es 执行命令。上游维护 EventStore、StateStore、异步写回队列及投影实现。宿主验证身份及重启恢复。 |
 | NyxID | `api/src/identity.rs`、`api/src/replay.rs`、`api/README.md`、`api/README.zh.md` | 校验代理签名断言并由 Kameo actor 和共享事件日志判重，支持 MongoDB 快照恢复及可选的空闲日志清理。应用开发者用接入指南配置服务和调用 /api/v1/me |
