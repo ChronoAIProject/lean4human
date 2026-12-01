@@ -4,7 +4,7 @@ export type Locale = string
 export const { defaultLocale, locales } = registry
 export const developerTopics = ['quickstart', 'identity', 'architecture', 'deployment'] as const
 export type DeveloperTopic = typeof developerTopics[number]
-export const portalPages = ['overview', 'discussions', 'developers', 'studio', 'account', ...developerTopics] as const
+export const portalPages = ['problems', 'overview', 'discussions', 'developers', 'studio', 'account', ...developerTopics] as const
 export type Page = typeof portalPages[number]
 
 export function isDeveloperTopic(value: string): value is DeveloperTopic {
@@ -12,7 +12,6 @@ export function isDeveloperTopic(value: string): value is DeveloperTopic {
 }
 
 export function pageHash(page: Page): string {
-  if (page === 'overview') return '#'
   return isDeveloperTopic(page) ? '#developers/' + page : '#' + page
 }
 
@@ -21,7 +20,8 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
   const explicit = languages.locales.find(item => item.code === code)
   const remembered = languages.locales.find(item => item.code === saved)
   const locale = explicit?.code ?? remembered?.code ?? languages.defaultLocale
-  let page = portalPages.find(candidate => pageHash(candidate) === url.hash) ?? 'overview'
+  let page = portalPages.find(candidate => pageHash(candidate) === url.hash) ?? 'problems'
+  if (/^#problems(?:[/?]|$)/.test(url.hash)) page = 'problems'
   if (url.hash === '#settings') page = 'studio'
   if (url.hash.startsWith('#discussions/')) page = 'discussions'
   if (url.hash === '#identity') page = 'identity'
