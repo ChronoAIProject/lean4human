@@ -5,9 +5,9 @@ mod discussions;
 mod github;
 mod identity;
 mod problems;
-mod publishing;
-mod provisioning;
 mod proofs;
+mod provisioning;
+mod publishing;
 mod replay;
 mod store;
 

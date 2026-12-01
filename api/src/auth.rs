@@ -448,9 +448,7 @@ fn expected_subject(
     let matches = if value.is_empty() {
         subject.is_none() && !proxy
     } else {
-        browser
-            && !proxy
-            && subject.is_some_and(|s| value == encoded_subject(s))
+        browser && !proxy && subject.is_some_and(|s| value == encoded_subject(s))
     };
     if matches {
         Ok(())
