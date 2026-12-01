@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, BookOpen, Braces, KeyRound, LogIn, LogOut, Network, RefreshCw } from 'lucide-react'
-import { authNotice } from './account'
+import { authNotice, githubNotice } from './account'
+import { GitHubAccount } from './GitHubAccount'
 import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, resourceLinks } from './messages'
@@ -13,17 +14,20 @@ export function Account({ appName, locale, account }: { appName?: string; locale
   const displayName = appName || copy.appFallback
   const { session, leaving, error } = account
   const [notice, setNotice] = useState(() => authNotice(new URLSearchParams(location.search).get('auth')))
+  const [githubOutcome, setGitHubOutcome] = useState(() => githubNotice(new URLSearchParams(location.search).get('github')))
 
   useEffect(() => {
     const url = new URL(location.href)
-    if (url.searchParams.has('auth')) {
+    if (url.searchParams.has('auth') || url.searchParams.has('github')) {
       url.searchParams.delete('auth')
+      url.searchParams.delete('github')
       history.replaceState(history.state, '', url)
     }
   }, [])
 
   async function logout() {
     setNotice('')
+    setGitHubOutcome('')
     try { await account.logout(); setNotice('signedOut') } catch { /* The session card shows the error. */ }
   }
 
@@ -31,6 +35,7 @@ export function Account({ appName, locale, account }: { appName?: string; locale
     <a className="back-link" href="#"><ArrowLeft size={13} /> {copy.overview}</a>
     <h1>{copy.title}</h1>
     {notice && <p className="notice" role="status">{copy[notice]}</p>}
+    {githubOutcome && <p className="notice" role="status">{copy[githubOutcome]}</p>}
     <div className="account-grid">
       <section className="account-card" aria-labelledby="browser-heading">
         <span className="resource-icon tone-violet"><KeyRound size={20} /></span>
@@ -54,6 +59,7 @@ export function Account({ appName, locale, account }: { appName?: string; locale
           <a className="secondary-button" href={links.oauth} target="_blank" rel="noreferrer">{copy.setup} <ArrowUpRight size={14} /></a>
         </>}
       </section>
+      {session?.user && !error && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
       <section className="account-card" aria-labelledby="registration-heading">
         <span className="resource-icon tone-blue"><Network size={20} /></span>
         <h2 id="registration-heading">{copy.registration}</h2>
