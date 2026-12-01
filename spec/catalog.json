@@ -72,6 +72,19 @@
       ]
     },
     {
+      "id": "lean4human/account-proof-contributions",
+      "title": "Find your verified Lean proof contributions",
+      "behavior": "Signed-in contributors see historical positive proofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
+      "acceptance": [
+        "Proofs dated before binding appear once the corresponding GitHub ID is linked. Renames preserve the match. Unlinking removes the contribution view, and a new binding shows the new account's history.",
+        "Show one entry per repository and PR for published targets. Each entry links to the ready problem, the PR, the verified SHA, and the original verification run attempt.",
+        "Repeated positive records do not duplicate entries across pages. Later failures leave the positive evidence available. Unlinking preserves public proof attribution."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/10"
+      ]
+    },
+    {
       "id": "app/discussions",
       "title": "Discuss in public, personal and organization spaces",
       "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",

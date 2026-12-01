@@ -41,5 +41,15 @@
   "githubUnlinkError": "Unlinking could not be confirmed. Check the current GitHub link.",
   "githubCancelled": "GitHub authorization was cancelled.",
   "githubConflict": "The link conflicts with an existing account link.",
-  "githubFailed": "GitHub authorization could not be completed. Try again."
+  "githubFailed": "GitHub authorization could not be completed. Try again.",
+  "contributionsTitle": "Verified proof contributions",
+  "contributionsLoading": "Loading your proof contributions…",
+  "contributionsEmpty": "No verified proofs are attributed to this GitHub account yet.",
+  "contributionsError": "Your proof contributions could not be loaded.",
+  "contributionsRetry": "Try again",
+  "contributionsPrevious": "Previous page",
+  "contributionsNext": "Next page",
+  "contributionPr": "Pull request #{number}",
+  "contributionCommit": "Verified commit",
+  "contributionRun": "Verification run"
 }

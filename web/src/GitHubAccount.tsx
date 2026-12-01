@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link2, RefreshCw, Unlink2 } from 'lucide-react'
-import { requestGitHubAccount, type GitHubAccountStatus } from './account'
+import { accountChannelName, requestGitHubAccount, type GitHubAccountStatus } from './account'
+import { AccountContributions } from './AccountContributions'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
@@ -8,8 +9,9 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
   const copy = messages(locale, 'account')
   const [status, setStatus] = useState<GitHubAccountStatus | null>(null)
   const [error, setError] = useState('')
-  const [working, setWorking] = useState(false)
+  const [working, setWorking] = useState<'start' | 'unlink' | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const channel = useRef<BroadcastChannel | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -23,15 +25,30 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
     return () => controller.abort()
   }, [attempt, subject])
 
-  function refresh() {
+  const refresh = useCallback(() => {
     setStatus(null)
     setError('')
     setAttempt(previous => previous + 1)
-  }
+  }, [])
+
+  useEffect(() => {
+    try { channel.current = new BroadcastChannel(accountChannelName) } catch { /* Visibility also rechecks the link. */ }
+    if (channel.current) channel.current.onmessage = refresh
+    const visible = () => { if (document.visibilityState === 'visible') refresh() }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) refresh() }
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('pageshow', restored)
+    return () => {
+      channel.current?.close()
+      channel.current = null
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('pageshow', restored)
+    }
+  }, [refresh])
 
   async function change(action: 'start' | 'unlink') {
     if (!status) return
-    setWorking(true)
+    setWorking(action)
     setError('')
     try {
       if (action === 'start') {
@@ -40,15 +57,16 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
       }
       await requestGitHubAccount('unlink', subject)
       setStatus({ ...status, identity: null })
+      channel.current?.postMessage('refresh')
     } catch {
       setError(action === 'start' ? 'githubStartError' : 'githubUnlinkError')
       if (action === 'unlink') setStatus(null)
     } finally {
-      setWorking(false)
+      setWorking(null)
     }
   }
 
-  return <section className="account-card" aria-labelledby="github-heading">
+  return <><section className="account-card" aria-labelledby="github-heading">
     <span className="resource-icon tone-blue"><Link2 size={20} /></span>
     <h2 id="github-heading">{copy.githubTitle}</h2>
     {error && <p role="alert">{copy[error]}</p>}
@@ -63,13 +81,18 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
           <dt>{copy.githubLogin}</dt><dd>@{status.identity.login}</dd>
           <dt>{copy.githubId}</dt><dd><code>{status.identity.githubId}</code></dd>
         </dl>
-        <button className="secondary-button" disabled={working} aria-busy={working} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
+        <button className="secondary-button" disabled={working !== null} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
         {status.enabled && <div>
-          <button className="secondary-button" disabled={working} onClick={() => void change('start')}><RefreshCw size={15} /> {copy.githubRefreshLogin}</button>
+          <button className="secondary-button" disabled={working !== null} onClick={() => void change('start')}><RefreshCw size={15} /> {copy.githubRefreshLogin}</button>
         </div>}
       </> : status.enabled ? <>
         <p>{copy.githubDescription}</p>
-        <button className="primary-button" disabled={working} aria-busy={working} onClick={() => void change('start')}><Link2 size={15} /> {copy.githubConnect}</button>
+        <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} onClick={() => void change('start')}><Link2 size={15} /> {copy.githubConnect}</button>
       </> : <p>{copy.githubUnavailable}</p>}
   </section>
+    {status?.identity && working !== 'unlink' && <AccountContributions
+      key={status.identity.githubId} githubId={status.identity.githubId} subject={subject}
+      locale={locale} bindingChanged={refresh}
+    />}
+  </>
 }

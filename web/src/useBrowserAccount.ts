@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { requestSession } from './account'
+import { accountChannelName, requestSession } from './account'
 import type { BrowserSession } from './account'
 
 export function useBrowserAccount(enabled: boolean) {
@@ -23,7 +23,7 @@ export function useBrowserAccount(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return
     void refresh()
-    try { channel.current = new BroadcastChannel('chrono-app:account') } catch { /* Focus also rechecks the session. */ }
+    try { channel.current = new BroadcastChannel(accountChannelName) } catch { /* Focus also rechecks the session. */ }
     if (channel.current) {
       channel.current.onmessage = refresh
       // OAuth returns to a new document. Other open tabs may hold the previous account.

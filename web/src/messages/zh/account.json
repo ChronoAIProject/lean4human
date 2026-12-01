@@ -41,5 +41,15 @@
   "githubUnlinkError": "暂时无法确认是否已解绑。请检查当前绑定状态。",
   "githubCancelled": "已取消 GitHub 授权。",
   "githubConflict": "此绑定与已有的账户绑定冲突。",
-  "githubFailed": "未能完成 GitHub 授权，请重试。"
+  "githubFailed": "未能完成 GitHub 授权，请重试。",
+  "contributionsTitle": "已验证的证明贡献",
+  "contributionsLoading": "正在加载你的证明贡献…",
+  "contributionsEmpty": "此 GitHub 账号暂时没有已验证的证明贡献。",
+  "contributionsError": "未能加载你的证明贡献。",
+  "contributionsRetry": "重试",
+  "contributionsPrevious": "上一页",
+  "contributionsNext": "下一页",
+  "contributionPr": "PR #{number}",
+  "contributionCommit": "已验证的提交",
+  "contributionRun": "验证运行"
 }

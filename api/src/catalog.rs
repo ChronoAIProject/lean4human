@@ -73,8 +73,9 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback),
-    components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity)),
+#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list),
+    components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity,
+        contributions::ContributionPage, contributions::Contribution)),
     servers((url = "/")))]
 struct Catalog;
 pub fn document(config: &AppConfig) -> Value {

@@ -1,5 +1,6 @@
 mod auth;
 mod catalog;
+mod contributions;
 mod discussions;
 mod github;
 mod identity;
@@ -45,6 +46,7 @@ struct Application {
     spec: Value,
     store: store::Store,
     public_problems: problems::PublicProblems,
+    account_contributions: contributions::AccountContributions,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
@@ -81,6 +83,7 @@ impl Application {
             identity: identity::Verifier::new(env, &store.db)?,
             store,
             public_problems: problems::PublicProblems::default(),
+            account_contributions: contributions::AccountContributions::default(),
         }))
     }
 }
@@ -93,6 +96,7 @@ fn router(app: App) -> Router {
         .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())
+        .route("/api/v1/account/contributions", get(contributions::list))
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(
