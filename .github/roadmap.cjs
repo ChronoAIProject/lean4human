@@ -1,5 +1,7 @@
 const childProcess = require('node:child_process')
 
+const english = process.env.CHRONO_ROADMAP_LANGUAGE === 'en'
+
 function judge(command, query) {
   const input = JSON.stringify(query)
   const inputBytes = Buffer.byteLength(input)
@@ -63,8 +65,8 @@ module.exports = async function syncRoadmap(github, context, plan) {
     const preview = releases[indices.preview]
     const {data: milestone} = await issues.getMilestone({...repo, milestone_number: known.number})
     const lines = []
-    if (preview) lines.push(`测试版 [${preview.tag_name}](${preview.html_url})`)
-    if (final) lines.push(`正式版 [${final.tag_name}](${final.html_url})`)
+    if (preview) lines.push(english ? `Prerelease [${preview.tag_name}](${preview.html_url})` : `测试版 [${preview.tag_name}](${preview.html_url})`)
+    if (final) lines.push(english ? `Stable release [${final.tag_name}](${final.html_url})` : `正式版 [${final.tag_name}](${final.html_url})`)
     const update = roadmap({operation: 'milestone-update', milestone: milestone.number,
       original: milestone.description || '', lines, state: milestone.state,
       final_release: Boolean(final), open_issues: milestone.open_issues})
@@ -93,7 +95,7 @@ module.exports.releaseIssue = async function releaseIssue(github, context) {
       return
     case 'close': {
       const original = history.find(item => item.number === issue).body
-      const recovery = `同次运行已恢复。[成功的第 ${run.run_attempt} 次尝试](${run.html_url}/attempts/${run.run_attempt})`
+      const recovery = english ? `This run recovered. [Successful attempt ${run.run_attempt}](${run.html_url}/attempts/${run.run_attempt})` : `同次运行已恢复。[成功的第 ${run.run_attempt} 次尝试](${run.html_url}/attempts/${run.run_attempt})`
       const body = roadmap({operation: 'recovery-body', original, recovery})
       await issues.update({...repo, issue_number: issue, state: 'closed', body})
       return
@@ -117,6 +119,6 @@ module.exports.releaseIssue = async function releaseIssue(github, context) {
       await issues.getLabel({...repo, name: label})
     }
   }
-  await issues.create({...repo, labels: [label], title: `发行失败 · ${run.name} #${run.run_number}`,
-    body: `${marker}\n\n工作流在第 ${run.run_attempt} 次尝试返回 \`${run.conclusion}\`。提交为 \`${run.head_sha}\`。同一次运行重试成功会关闭本事项。通过后续版本修复时，从修复事项或 PR 引用此处并保留原始运行。\n\n[查看发布作业](${run.html_url}/attempts/${run.run_attempt})`})
+  await issues.create({...repo, labels: [label], title: english ? `Release failed · ${run.name} #${run.run_number}` : `发行失败 · ${run.name} #${run.run_number}`,
+    body: english ? `${marker}\n\nAttempt ${run.run_attempt} finished with \`${run.conclusion}\` at commit \`${run.head_sha}\`. A successful retry of this run closes the issue. If a later release fixes it, link this issue from the fix and retain the original run.\n\n[View release run](${run.html_url}/attempts/${run.run_attempt})` : `${marker}\n\n工作流在第 ${run.run_attempt} 次尝试返回 \`${run.conclusion}\`。提交为 \`${run.head_sha}\`。同一次运行重试成功会关闭本事项。通过后续版本修复时，从修复事项或 PR 引用此处并保留原始运行。\n\n[查看发布作业](${run.html_url}/attempts/${run.run_attempt})`})
 }
