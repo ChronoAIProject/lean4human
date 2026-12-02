@@ -17,7 +17,7 @@
   "signIn": "Sign in with NyxID",
   "disabled": "The app owner can enable browser sign-in by registering an OAuth client for this deployment.",
   "setup": "Set up browser sign-in",
-  "registration": "Service registration",
+  "registration": "Agent service access",
   "registrationDescription": "Register this app’s API as a NyxID service so authorized agents can call it.",
   "openapi": "OpenAPI specification",
   "guide": "Developer identity guide",
@@ -51,5 +51,17 @@
   "contributionsNext": "Next page",
   "contributionPr": "Pull request #{number}",
   "contributionCommit": "Verified commit",
-  "contributionRun": "Verification run"
+  "contributionRun": "Verification run",
+  "addDescription": "Confirm this site in NyxID. An existing personal connection opens key setup or connection management. A key with proxy access can post and reply as you.",
+  "existingDescription": "Personal service setup is pending for this deployment. If you already have access to its connection, you can grant it to your Agent Key.",
+  "addService": "Add to my NyxID",
+  "authorizeKey": "Set up Agent Key",
+  "chatDescription": "Start a service chat and approve this site and the text chat services in NyxID. Try “Create a private thread on this site and read its title back.”",
+  "existingChatDescription": "Service chat uses the existing service grants of the personal key you select in NyxID. Choose a key with access to this site, llm-nyx and chrono-llm-public.",
+  "serviceChat": "Use services with Nyx Assistant",
+  "pageChat": "Return to page assistant",
+  "signInForService": "Sign in to this site to add the service in NyxID.",
+  "serviceSignIn": "Check your account and sign in again to add the service.",
+  "serviceUnavailable": "NyxID could not open setup for this account. Check the catalog registration and connection access.",
+  "hostedSignInRequired": "This deployment needs nyxid.ai browser sign-in to add a personal connection from this page."
 }

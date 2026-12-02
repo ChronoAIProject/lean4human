@@ -12,7 +12,8 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected behavior / 预期结果
-      description: Describe the expected result for the same input. / 说明同一输入应得到的结果。
+      label: Expected behavior and acceptance criteria / 预期结果与验收项
+      description: Give each observable outcome its own checkbox. / 每项可观察的预期结果单独写一行。
+      value: '- [ ] '
     validations:
       required: true

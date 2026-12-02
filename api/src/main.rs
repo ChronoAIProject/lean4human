@@ -63,7 +63,15 @@ pub struct Application {
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
-        let config = catalog::AppConfig::parse(config, env)?;
+        let mut config = catalog::AppConfig::parse(config, env)?;
+        let agent_service = catalog::AgentService::from_settings(env)?;
+        // The account links and bundled widget use the hosted NyxID console.
+        if env
+            .get("NYXID_JWT_ISSUER")
+            .is_some_and(|issuer| issuer == "https://nyx-api.chrono-ai.fun")
+        {
+            config.agent_service = agent_service.clone();
+        }
         let spec = catalog::document(&config);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -109,7 +117,7 @@ impl Application {
             org_base,
             publisher_org,
             source_publishers: publishing::source_publishers(env)?,
-            identity: identity::Verifier::new(env, &store.db)?,
+            identity: identity::Verifier::new(env, &store.db, agent_service.as_ref())?,
             store,
             public_problems: problems::PublicProblems::default(),
             account_contributions: contributions::AccountContributions::default(),
@@ -122,6 +130,7 @@ fn router(app: App) -> Router {
         .route("/api/auth/nyxid/callback", get(auth::callback))
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/logout", post(auth::logout))
+        .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())

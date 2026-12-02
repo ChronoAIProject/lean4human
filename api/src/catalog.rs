@@ -17,6 +17,43 @@ enum Theme {
     Cma,
     Chronoai,
 }
+/// The trusted service identity published to hosted NyxID users.
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentService {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_slug: Option<String>,
+}
+impl AgentService {
+    pub fn from_settings(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
+        let primary = env.get("NYXID_SERVICE_ID");
+        let slug = env.get("NYXID_CATALOG_SLUG");
+        let catalog_id = env.get("NYXID_CATALOG_SERVICE_ID");
+        if slug.is_none() && catalog_id.is_none() {
+            return Ok(primary.map(|id| Self {
+                id: id.clone(),
+                catalog_slug: None,
+            }));
+        }
+        let (Some(slug), Some(id), Some(_)) = (slug, catalog_id, primary) else {
+            return Err("configure both NyxID catalog settings and proxy identity".into());
+        };
+        if !(1..=128).contains(&slug.len())
+            || slug.starts_with('-')
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !identity::ident(id)
+        {
+            return Err("invalid NyxID catalog slug or service ID".into());
+        }
+        Ok(Some(Self {
+            id: id.clone(),
+            catalog_slug: Some(slug.clone()),
+        }))
+    }
+}
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub struct AppConfig {
     #[schema(min_length = 1, max_length = 80)]
@@ -27,6 +64,12 @@ pub struct AppConfig {
     theme: Theme,
     #[serde(default)]
     assistant: bool,
+    #[serde(
+        rename = "agentService",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub agent_service: Option<AgentService>,
 }
 impl AppConfig {
     pub fn parse(value: Value, env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {

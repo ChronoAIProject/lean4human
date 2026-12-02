@@ -39,6 +39,6 @@ host_release_artifact: {"version": "0.1.15", "linux_sha256": "13cc8a4f0992f04c5f
 install_resolver_artifact: {"version": "0.1.15", "linux_sha256": "13cc8a4f0992f04c5f02da11933b433ad2772895cd161efc90b90be583bb32ac", "macos_sha256": "705cf0996404485bd53c6d9622f0903a010c3e555c58852b1949c48d5a43b21a"}
 dependabot_auto_merge: true
 dependabot_updates:
-- {"package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "daily"}, "groups": {"github-actions": {"patterns": ["*"]}}}
+- {"package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "daily"}, "groups": {"chrono-host-bootstrap": {"patterns": ["chrono-harness/chrono-harness-host-bootstrap"]}, "chrono-pr": {"patterns": ["chrono-harness/chrono-harness-pr"]}, "chrono-host-release": {"patterns": ["chrono-harness/chrono-harness-host-release"]}, "github-actions": {"patterns": ["*"]}}}
 - {"package-ecosystem": "npm", "directory": "/web", "schedule": {"interval": "daily"}, "cooldown": {"default-days": 3, "exclude": ["@chronoai/nyx-assistant-sdk"]}}
 - {"package-ecosystem": "cargo", "directory": "/api", "schedule": {"interval": "daily"}}

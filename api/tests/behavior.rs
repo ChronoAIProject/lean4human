@@ -148,7 +148,81 @@ async fn nyxid_discovery_describes_proxy_calls() {
     ] {
         assert_eq!(paths[path][method]["security"], json!([{"NyxIDProxy": []}]));
         assert!(paths[path].get("delete").is_none());
+        let parameters = paths[path][method]["parameters"].as_array().unwrap();
+        assert!(!parameters
+            .iter()
+            .any(|p| p["name"] == "Origin" && p["required"] == true));
     }
+}
+
+#[tokio::test]
+async fn account_links_follow_the_hosted_deployment_identity() {
+    let mut env = Settings::from([
+        ("NYXID_SERVICE_ID".into(), "custom".into()),
+        (
+            "NYXID_JWT_ISSUER".into(),
+            "https://nyx-api.chrono-ai.fun".into(),
+        ),
+        ("NYXID_JWKS_URL".into(), "https://api.nyxid.ai/keys".into()),
+        ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
+    ]);
+    let config = |app: App| async move {
+        expect(
+            &app,
+            M::GET,
+            "/api/app",
+            &HeaderMap::new(),
+            Value::Null,
+            200,
+        )
+        .await
+    };
+    let a = Application::new(defaults(), &env).await.unwrap();
+    assert_eq!(config(a).await["agentService"], json!({"id":"custom"}));
+    env.insert("NYXID_CATALOG_SLUG".into(), "studio".into());
+    assert!(Application::new(defaults(), &env).await.is_err());
+    env.insert("NYXID_CATALOG_SERVICE_ID".into(), "canonical".into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    assert_eq!(
+        config(a).await["agentService"],
+        json!({"id":"canonical","catalogSlug":"studio"})
+    );
+    env.insert("NYXID_JWT_ISSUER".into(), "https://id.example".into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    assert!(config(a).await.get("agentService").is_none());
+}
+
+#[tokio::test]
+async fn service_setup_requires_the_account_shown_and_an_explicit_browser_post() {
+    let mut app = Application::new(defaults(), &settings()).await.unwrap();
+    Arc::get_mut(&mut app).unwrap().config.agent_service = Some(catalog::AgentService {
+        id: "studio-id".into(),
+        catalog_slug: Some("studio".into()),
+    });
+    let post = |headers: HeaderMap| {
+        let mut request = Request::post("/api/auth/nyxid/service")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("subject=alice&lang=zh"))
+            .unwrap();
+        request.headers_mut().extend(headers);
+        router(app.clone()).oneshot(request)
+    };
+    let different_user = post(browser(&app, "bob", None)).await.unwrap();
+    assert_eq!(different_user.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        different_user.headers()["location"],
+        "/zh/?auth=serviceSignIn#account"
+    );
+    let mut wrong_origin = browser(&app, "alice", None);
+    wrong_origin.insert("origin", "https://other.example".parse().unwrap());
+    assert_eq!(
+        post(wrong_origin).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(browser(&app, "alice", None)).await.unwrap().headers()["location"],
+        "/zh/?auth=serviceSignIn#account"
+    );
 }
 
 #[tokio::test]
@@ -217,7 +291,7 @@ async fn startup_and_public_routes() {
     assert_eq!(serde_json::to_value(&a.config).unwrap()["assistant"], false);
     assert_eq!(
         expect(&a, M::GET, "/api/auth/nyxid/session", &h, Value::Null, 200).await,
-        json!({"enabled":false,"user":null})
+        json!({"enabled":false,"hostedNyxID":false,"user":null})
     );
     let (_, headers, _) = call(&a, M::GET, "/api/auth/nyxid/login?lang=zh", h, Value::Null).await;
     assert_eq!(headers["location"], "/zh/?auth=unavailable#account");
@@ -307,6 +381,8 @@ async fn proxy_contract(redis_url: Option<String>) {
     )
     .await;
     let mut e: Settings = [
+        ("NYXID_CATALOG_SERVICE_ID", "catalog-id"),
+        ("NYXID_CATALOG_SLUG", "studio"),
         ("NYXID_SERVICE_ID", "service"),
         ("NYXID_JWT_ISSUER", "https://id.example"),
         ("NYXID_JWKS_URL", "https://id.example/keys"),
@@ -341,6 +417,15 @@ async fn proxy_contract(redis_url: Option<String>) {
         h.insert("x-nyxid-identity-token", signed(c).parse().unwrap());
         h
     };
+    let mut catalog = claims.clone();
+    catalog["nyx_service_id"] = json!("catalog-id");
+    catalog["jti"] = json!("catalog-first");
+    let response = call(&a, M::GET, "/api/v1/me", make(&catalog), Value::Null).await;
+    assert_eq!(
+        response.2,
+        json!({"subject":"alice","serviceId":"catalog-id"})
+    );
+    expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
     let h = make(&claims);
     let (first, second) = tokio::join!(
         call(&b, M::GET, "/api/v1/me", h.clone(), Value::Null),
@@ -592,6 +677,114 @@ async fn oidc_login_pkce_org_roles_and_logout() {
         .unwrap()
         .is_none());
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hosted_setup_uses_personal_connections_and_checks_the_provider_handoff() {
+    let mut app = mongo_app().await;
+    let keys = Arc::new(Mutex::new(json!([])));
+    let connect_response = Arc::new(Mutex::new((
+        StatusCode::OK,
+        "https://nyxid.ai/connect/nyx_clk_fixture",
+    )));
+    let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let routes = Router::new()
+        .route(
+            "/oauth/userinfo",
+            get(|h: HeaderMap| async move {
+                assert_eq!(h["authorization"], "Bearer person-token");
+                Json(json!({"sub":"alice"}))
+            }),
+        )
+        .route(
+            "/api/v1/keys",
+            get({
+                let keys = keys.clone();
+                move |h: HeaderMap| {
+                    let rows = keys.lock().unwrap().clone();
+                    async move {
+                        assert_eq!(h["authorization"], "Bearer person-token");
+                        Json(json!({"keys":rows}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v1/catalog/studio",
+            get(|| async { Json(json!({"slug":"studio","base_url":ORIGIN})) }),
+        )
+        .route(
+            "/api/v1/connect-links",
+            post({
+                let response = connect_response.clone();
+                let posts = posts.clone();
+                move |h: HeaderMap, Json(input): Json<Value>| {
+                    posts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let (status, url) = *response.lock().unwrap();
+                    async move {
+                        assert_eq!(h["authorization"], "Bearer person-token");
+                        assert_eq!(input, json!({"service_slug":"studio"}));
+                        (status, Json(json!({"connect_url":url})))
+                    }
+                }
+            }),
+        );
+    let upstream = MockServer::start(routes).await;
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = upstream.url.clone();
+    state.config.agent_service = Some(catalog::AgentService {
+        id: "studio-id".into(),
+        catalog_slug: Some("studio".into()),
+    });
+    let cipher =
+        state
+            .browser
+            .as_ref()
+            .unwrap()
+            .seal("grant:alice:grant-id", "person-token", now() + 600);
+    state.store.grants().await.unwrap().insert_one(doc!{"_id":"grant-id","subject":"alice","ciphertext":cipher,"expiresAt":DateTime::from_millis((now()+600) as i64*1000)}).await.unwrap();
+    let setup = || async {
+        let mut req = Request::post("/api/auth/nyxid/service")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("subject=alice&lang=zh"))
+            .unwrap();
+        req.headers_mut()
+            .extend(browser(&app, "alice", Some("grant-id".into())));
+        let response = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        response.headers()["location"].to_str().unwrap().to_owned()
+    };
+    let mut connection = json!({"id":"mine","catalog_service_id":"studio-id","catalog_service_slug":"studio","is_active":true,"credential_source":{"type":"personal"}});
+    *keys.lock().unwrap() = json!([connection]);
+    assert_eq!(
+        setup().await,
+        "https://nyxid.ai/keys?tab=nyxid&action=setup-agent&service=mine"
+    );
+    connection["is_active"] = json!(false);
+    *keys.lock().unwrap() = json!([connection]);
+    assert_eq!(
+        setup().await,
+        "https://nyxid.ai/keys/services/catalog:studio-id"
+    );
+    connection["catalog_service_id"] = json!("different-id");
+    *keys.lock().unwrap() = json!([connection]);
+    assert_eq!(setup().await, "/zh/?auth=serviceUnavailable#account");
+    assert_eq!(posts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    connection["catalog_service_id"] = json!("studio-id");
+    connection["is_active"] = json!(true);
+    connection["credential_source"] = json!({"type":"org"});
+    *keys.lock().unwrap() = json!([connection]);
+    assert_eq!(setup().await, "https://nyxid.ai/connect/nyx_clk_fixture");
+    *connect_response.lock().unwrap() = (StatusCode::FORBIDDEN, "");
+    assert_eq!(setup().await, "/zh/?auth=serviceUnavailable#account");
+    *connect_response.lock().unwrap() = (
+        StatusCode::OK,
+        "https://other.example/connect/nyx_clk_wrong",
+    );
+    assert_eq!(setup().await, "/zh/?auth=serviceUnavailable#account");
+    assert_eq!(posts.load(std::sync::atomic::Ordering::Relaxed), 3);
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

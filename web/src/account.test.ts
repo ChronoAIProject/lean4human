@@ -6,7 +6,7 @@ const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
 
 test('the session endpoint supplies the account when sign-in is enabled', async () => {
-  for (const state of [signedIn, { ...signedIn, user: { subject: 'person-1', name: null } }, signedOut, { enabled: false, user: null }]) {
+  for (const state of [signedIn, { ...signedIn, hostedNyxID: true }, { ...signedIn, user: { subject: 'person-1', name: null } }, signedOut, { enabled: false, user: null }]) {
     const result = await requestSession('session', undefined, async (url, init) => {
       assert.equal(url, '/api/auth/nyxid/session')
       assert.equal(init?.method, 'GET')
@@ -38,7 +38,7 @@ test('unavailable or malformed responses never appear as signed out', async () =
 })
 
 test('only fixed provider outcomes reach the browser message', () => {
-  for (const code of ['cancelled', 'unavailable', 'failed']) assert.equal(authNotice(code), code)
+  for (const code of ['cancelled', 'unavailable', 'failed', 'serviceSignIn', 'serviceUnavailable']) assert.equal(authNotice(code), code)
   for (const marker of [null, 'anything from a query', 'constructor']) assert.equal(authNotice(marker), '')
 })
 

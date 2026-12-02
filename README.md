@@ -82,3 +82,5 @@ The assistant reads the document language. The bundled SDK supplies English and 
 Keep the English edition at each unsuffixed Markdown path. For each new language add a sibling such as `api/oauth.fr.md` and `docs/identity.fr.md`, translate the text and point its links to the corresponding editions. Include the new language in the selectors of related documents. Open the localized portal, switch languages within a page, follow its setup links and check both sign-in and return navigation. Run the registered web checks after editing the catalogs. [Web checks](.github/workflows/web.yml)
 
 For work on this repository, run `mise run harness-setup` to bind the installed development tools to the current origin and default branch. [Engineering tools](.chrono-harness/USAGE.md) · [Working rules in English](CLAUDE.en.md) · [File registry](.chrono-harness/FILEMAP.md) · [Product requirements](spec/catalog.json)
+
+The [machine file registry](.chrono-harness/FILEMAP.json) records the files in this host.

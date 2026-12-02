@@ -41,3 +41,13 @@ test('site feature flags are validated and excluded from appearance exports', ()
   assert.equal(isAppConfig({ ...base, assistant: 'true' }), false)
   assert.deepEqual(JSON.parse(configFile(enabled)), base)
 })
+
+test('deployment service access stays out of appearance exports and rejects invalid catalog links', () => {
+  const published = { ...base, agentService: { id: 'registered-id', catalogSlug: 'studio' } }
+  assert.ok(isAppConfig(published))
+  assert.deepEqual(JSON.parse(configFile(published)), base)
+  assert.ok(isAppConfig({ ...base, agentService: { id: 'custom-connection' } }))
+  for (const agentService of [null, {}, { id: '' }, { id: 'ok', catalogSlug: '../keys' }]) {
+    assert.equal(isAppConfig({ ...base, agentService }), false)
+  }
+})

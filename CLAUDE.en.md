@@ -4,7 +4,7 @@
 
 Use `mise trust` and `mise run harness-setup` in a fresh checkout to install the selected tools and bind the current GitHub repository and default branch. Use `mise current` to inspect installed versions. Run `mise run app-dev` for the local application. [Maintainer guide](.chrono-harness/USAGE.md) · [Application file registry](.chrono-harness/FILEMAP.md)
 
-The English rules below come from the upstream bilingual catalog. Each rule ID and its Chinese text match the active guide at the time of publication. The host selects rules in `.chrono-harness/rules.json` and the generated root instructions are available through `AGENTS.md` and `CLAUDE.md`. Refresh the translation when the selected text changes. [Source catalog](https://github.com/chrono-harness/chrono-harness-instructions/blob/7cc227a44f224057d880783606eaf4077086cd82/assets/instructions/catalog.json) · [Attribution](.chrono-harness/licenses/methodology-attribution.md) · [Apache 2.0](.chrono-harness/licenses/trureturing-Apache-2.0.txt)
+The English rules below come from the upstream bilingual catalog. Each rule ID and its Chinese text match the active guide at the time of publication. The host selects rules in `.chrono-harness/rules.json` and the generated root instructions are available through `AGENTS.md` and `CLAUDE.md`. Refresh the translation when the selected text changes. [Source catalog](https://github.com/chrono-harness/chrono-harness-instructions/blob/63ee915cbdd71caa19053ad84036fb8d96371913/assets/instructions/catalog.json) · [Attribution](.chrono-harness/licenses/methodology-attribution.md) · [Apache 2.0](.chrono-harness/licenses/trureturing-Apache-2.0.txt)
 
 ## goal.deliverable
 
@@ -142,7 +142,7 @@ chrono-instructions event-format writes v6, defaulting an omitted model to unkno
 
 ## collaboration.github-contribution
 
-Follow the contribution guide for issue classification, work branch names, PR titles, references and closure. Read the host’s registered targets, labels, checks and delivery requirements. Hosts can select this rule by ID. The separate collaboration.github-agent-identity rule defines work events.
+When an agent starts work on an issue, it must promptly post a short comment on that issue stating what it is taking on. Each participating agent describes its own scope. Feature, roadmap, engineering task and bug fix issues must list each acceptance criterion in the issue body as a separate `- [ ]` task. Include at least one and check it once its outcome is verified. Follow the contribution guide for issue classification, work branch names, PR titles, references and closure. Read the host’s registered targets, labels, checks and delivery requirements. Hosts can select this rule by ID. The separate collaboration.github-agent-identity rule defines work events.
 
 [GitHub contribution guide (Chinese)](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
 

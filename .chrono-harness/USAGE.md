@@ -4,6 +4,18 @@
 
 In the repository root, run `mise trust` and `mise run harness-setup`. By default each installation queries GitHub Releases, picks the most recent preview by its public release time and verifies the SHA-256 for the current platform. This channel applies to branches and detached commits. Rust and Verus use the compatible versions in the template. Successful selections and Linux/macOS checksums are stored in `.chrono-harness/state/tool-selection/versions.toml`. The generated mise configuration resolves download URLs. A GitHub pagination error stops installation and preserves the previous successful selection.
 
+## Update the upstream template
+
+The application upstream for Lean4Human is the dev branch of Chrono App Template. Copier manages the tool choices in `template-answers.yml`. This repository maintains its own [application file registry](FILEMAP.md). [Upstream template](https://github.com/ChronoAIProject/chrono-app-template)
+
+For a template update, start an integration branch from the latest application `dev` and run the following in that branch. Review changes against the application’s repository binding, required `check`, translations and npm/Cargo dependency updates. Run the setup below and land the PR with a merge commit so the next update can reuse the shared Git history.
+
+```sh
+git fetch --no-tags https://github.com/ChronoAIProject/chrono-app-template.git dev
+git merge --no-ff FETCH_HEAD
+mise run harness-setup
+```
+
 ## Save tool versions
 
 After initial setup, update a clean checkout with Copier. This example selects preview releases for the repository, the latest stable `chrono-pr` and exactly `v0.1.0` of `chrono-diagnostics`.
@@ -43,6 +55,8 @@ To expire the last successful full check report too, add `-d 'expire_local_check
 ## Dependency updates
 
 This template checks GitHub Actions, web npm packages (including Assistant SDK tags) and API Cargo dependencies daily against the current default branch. Enable **Allow auto-merge** and require the applicable PR checks for that branch to allow passing Dependabot PRs to merge automatically.
+
+The host checks run on Linux x64 and macOS arm64. Dependabot updates the pinned host-bootstrap, PR client and release verifier Actions separately.
 
 Run `mise run harness-setup` once and commit the repository and branch settings before changing dependency updates. Copier's `dependabot_updates` accepts native v2 update entries with `package-ecosystem`, `directory` or `directories`, and `schedule`. For a weekly schedule, use `schedule.interval: weekly`. Put the full desired list under the top-level key `dependabot_updates` in a YAML data file, then apply it with the following command.
 
