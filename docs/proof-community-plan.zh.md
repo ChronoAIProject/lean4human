@@ -80,7 +80,7 @@
 | 3 · 绑定 GitHub | 复用现有 App OAuth，在生产回调上验收绑定及解绑。 | 两个站内账户无法同时绑定同一 GitHub ID。用户改名后仍能匹配。未绑定的参与者仍可 fork 和发 PR。 |
 | 4 · CI 自动认定已证明并署名 | 对接模板 #4 的正向证明回执，以实际 fork PR 验证运行完成事件、证明提交和作者关联。 | 外部用户提交正确证明，PR 仍开放时题目即显示「已证明」。后来提交失败版本并关闭 PR，题目仍链接到原成功提交。延迟或重送同一回执，署名只出现一次。用户事后绑定也能看到贡献。另一道待证题只收到通用构建成功或改题后自证的结果时，仍显示「待证明」。 |
 
-首发的演示可以用「对任意自然数 `n`，有 `n + 0 = n`」验证整条路径。另选一道真正开放的研究命题作为首批内容，读者就能同时看到一份可模仿的成功提交和一道可参加的题。实现者在本仓用 TypeScript 验证页面/API 行为，用 Rust 模拟 GitHub/OAuth 的成功、失败和乱序响应。真实组织建仓、fork PR、证明回执及署名则用试点的原始 GitHub 对象验收。
+上游模板、组织固定工作流和门户分别验证并上线后，管理员通过生产发布入口为原命题新建草稿，由系统从当时的模板生成一个新题仓。记录本轮的题号、仓库数字 ID、目标摘要、固定提交、外部 fork PR、原始 CI 运行和绑定后的署名。重复发布应返回本轮同一仓。既有仓保留先前命题与凭据。[路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [完整验收](https://github.com/the-omega-institute/lean4human/issues/11)
 
 生产持续部署已回退到 NyxID 的 `chronoai/apps/lean4human`。首选的 `lean4human` 组织完成初次上线后，该组织无法通过 chrono-cd 连接签发持续部署所需的受限密钥。现在 `dev` 发布和线上试点均使用回退站点，GitHub 账户绑定使用该站的 `/api/auth/github/callback`。[生产门户](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems) · [首次上线与回退 #12](https://github.com/the-omega-institute/lean4human/issues/12#issuecomment-7328775641) · [持续部署 #13](https://github.com/the-omega-institute/lean4human/issues/13)
 
