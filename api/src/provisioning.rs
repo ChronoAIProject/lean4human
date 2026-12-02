@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use github::ConfigError;
+pub(crate) use github::ProofAccess;
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 
 pub struct ProblemProvisioner {
@@ -89,6 +90,22 @@ struct VerifiedRepository {
 }
 
 impl ProblemProvisioner {
+    pub(crate) async fn proof_access(
+        &self,
+        installation: &str,
+        repository: u64,
+    ) -> Option<ProofAccess<'_>> {
+        self.github
+            .as_ref()?
+            .proof_access(installation, repository)
+            .await
+            .ok()
+    }
+
+    pub(crate) fn configured(&self) -> bool {
+        self.github.is_some()
+    }
+
     pub fn new(db: &Database, settings: &crate::Settings) -> Result<Self, ConfigError> {
         let options = CollectionOptions::builder()
             .write_concern(

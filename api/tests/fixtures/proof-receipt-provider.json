@@ -1,0 +1,90 @@
+{
+  "attempt": {
+    "id": 46772912669,
+    "run_attempt": 1,
+    "node_id": "WFR_kwLOWDb1jc8AAAAK4-ICHQ",
+    "check_suite_node_id": "CS_kwDOWDb1jc8AAAAdc_cekQ",
+    "workflow_id": 437662047,
+    "repository": {"id": 1479996813, "full_name": "the-omega-institute/lean4human-prover-example-a008365"},
+    "head_repository": {"id": 1479996813},
+    "head_sha": "e8dfe6f879e5d286109d14677ed9c1c301467740",
+    "path": ".github/workflows/paper-proof-decision.yml",
+    "event": "pull_request",
+    "status": "completed",
+    "conclusion": "success",
+    "pull_requests": [{
+      "id": 5596777803,
+      "number": 4,
+      "base": {"repo": {"id": 1479996813}, "ref": "main", "sha": "075a0befad859168dcd795fdf7769f2f05bdd6c3"},
+      "head": {"repo": {"id": 1479996813}, "ref": "feat/disprove-detlefs", "sha": "e8dfe6f879e5d286109d14677ed9c1c301467740"}
+    }],
+    "referenced_workflows": []
+  },
+  "source": {
+    "data": {
+      "node": {
+        "id": "CS_kwDOWDb1jc8AAAAdc_cekQ",
+        "app": {"databaseId": 15368},
+        "commit": {"oid": "e8dfe6f879e5d286109d14677ed9c1c301467740", "repository": {"databaseId": 1479996813, "nameWithOwner": "the-omega-institute/lean4human-prover-example-a008365"}},
+        "workflowRun": {
+          "id": "WFR_kwLOWDb1jc8AAAAK4-ICHQ",
+          "databaseId": 46772912669,
+          "runAttempt": 1,
+          "event": "pull_request",
+          "workflow": {
+            "databaseId": 437662047,
+            "resourcePath": "/the-omega-institute/lean4human-prover-example-a008365/actions/workflows/required/the-omega-institute/lean4human-prover-template/.github/workflows/paper-proof-decision.yml"
+          },
+          "file": {
+            "path": ".github/workflows/paper-proof-decision.yml",
+            "repositoryName": "the-omega-institute/lean4human-prover-template",
+            "repositoryFileUrl": "https://github.com/the-omega-institute/lean4human-prover-template/blob/f5b1fd587d89d5092e2698ada59e0aab38637fac/.github/workflows/paper-proof-decision.yml"
+          }
+        }
+      }
+    }
+  },
+  "jobs": {
+    "total_count": 1,
+    "jobs": [{
+      "run_id": 46772912669,
+      "run_attempt": 1,
+      "head_sha": "e8dfe6f879e5d286109d14677ed9c1c301467740",
+      "conclusion": "success",
+      "steps": [{
+        "number": 10,
+        "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "conclusion": "success",
+        "started_at": "2026-12-01T23:47:11Z",
+        "completed_at": "2026-12-01T23:47:13Z"
+      }]
+    }]
+  },
+  "artifact": {
+    "id": 123456,
+    "name": "mathesis-proof-decision-4-1",
+    "expired": false,
+    "created_at": "2026-12-01T23:47:12Z",
+    "workflow_run": {
+      "id": 46772912669,
+      "repository_id": 1479996813,
+      "head_repository_id": 1479996813,
+      "head_sha": "e8dfe6f879e5d286109d14677ed9c1c301467740"
+    }
+  },
+  "registry": {
+    "schema": "mathesis.paper-targets.v1",
+    "repository": "the-omega-institute/lean4human-prover-example-a008365",
+    "branch": "main",
+    "harness_revision": "55048672a6a06975ea8b588e2d4e93f374581cda",
+    "environment": {"lean_toolchain": "leanprover/lean4:v4.35.0", "mathlib_revision": "56a005855ea17e0b0958f73ec801ae140b0a1679"},
+    "targets": {
+      "detlefs-a008365": {
+        "kind": "open-question",
+        "state": "ready",
+        "target_digest": "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e",
+        "source": {"locator": "fixture", "path": "source.md"}
+      }
+    }
+  }
+}

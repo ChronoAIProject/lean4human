@@ -153,7 +153,7 @@ impl Store {
     pub async fn proof_attempts(&self) -> Result<&Collection<Document>> {
         self.proof_attempts
             .get_or_try_init(|| async {
-                let coll = self.db.collection("proofWorkflowAttempts");
+                let coll = self.durable_collection("proofWorkflowAttempts");
                 coll.create_index(
                     IndexModel::builder()
                         .keys(doc! {"expiresAt": 1})
@@ -180,5 +180,25 @@ impl Store {
                 Ok(coll)
             })
             .await
+    }
+
+    pub async fn insert_verified_proof(
+        &self,
+        mut binding: Document,
+        evidence: Document,
+    ) -> Result<()> {
+        self.proof_records().await?;
+        let collection = self.durable_collection("proofRecords");
+        let key = doc! {
+            "repositoryId": binding.get_str("repositoryId").expect("proof repository"),
+            "targetDigest": binding.get_str("targetDigest").expect("proof target"),
+            "proofSha": evidence.get_str("proofSha").expect("verified commit"),
+        };
+        binding.extend(evidence);
+        collection
+            .update_one(key, doc! {"$setOnInsert": binding})
+            .upsert(true)
+            .await?;
+        Ok(())
     }
 }
