@@ -25,6 +25,8 @@ use url::Url;
 const DISCOVERY: &str = "https://api.nyxid.ai/.well-known/openid-configuration";
 const ORG_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "organization_sign_in_required");
 const ORG_DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
+const IDENTITY_HEADER: &str = "x-nyxid-identity-token";
+const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
 pub struct Browser {
     pub discovery: Url,
     origin: String,
@@ -587,47 +589,83 @@ pub async fn publisher(a: &App, h: &HeaderMap, method: Method) -> Result<User> {
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
     ))?;
-    if h.contains_key("x-nyxid-identity-token") || h.contains_key("authorization") {
-        return Err(DENIED);
-    }
-    let actor = browser_actor(a, h, method != Method::GET)?.ok_or(LOGIN)?;
-    expected_subject(h, Some(&actor.user.subject), false, true)?;
-    match actor.role(a, org).await?.as_deref() {
-        Some("admin") => Ok(actor.user),
+    let (user, token) = if proxy_request(h) || h.contains_key(DELEGATION_HEADER) {
+        let user = proxy_user(a, h).await?;
+        expected_subject(h, Some(&user.subject), true, false)?;
+        let token = if let Some(token) = one(h, DELEGATION_HEADER)? {
+            let token = valid_token(token)?;
+            let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
+            if account["id"] != user.subject || account["is_active"] != true {
+                return Err(BAD);
+            }
+            token.to_owned()
+        } else {
+            let token = forwarded_bearer(h)?.ok_or(ORG_LOGIN)?;
+            verify_userinfo(a, &user, token).await?;
+            token.to_owned()
+        };
+        (user, token)
+    } else {
+        let actor = browser_actor(a, h, method != Method::GET)?.ok_or(LOGIN)?;
+        expected_subject(h, Some(&actor.user.subject), false, true)?;
+        let token = actor.verified_token(a).await?;
+        (actor.user, token)
+    };
+    match org_role(a, org, &token).await?.as_deref() {
+        Some("admin") => Ok(user),
         _ => Err(DENIED),
     }
 }
 
+fn proxy_request(h: &HeaderMap) -> bool {
+    h.contains_key(IDENTITY_HEADER) || h.contains_key("authorization")
+}
+
+async fn proxy_user(a: &App, h: &HeaderMap) -> Result<User> {
+    if !h.contains_key(IDENTITY_HEADER) {
+        return Err(BAD);
+    }
+    let c = a.identity.verify(&a.http, h).await?;
+    Ok(User {
+        subject: c["sub"].as_str().unwrap().into(),
+        name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
+    })
+}
+
+fn valid_token(token: &str) -> Result<&str> {
+    if !token.is_empty()
+        && token.len() <= 16384
+        && token.bytes().all(|c| c.is_ascii_graphic() && c != b',')
+    {
+        Ok(token)
+    } else {
+        Err(BAD)
+    }
+}
+
+fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
+    one(h, "authorization")?
+        .map(|value| {
+            let (_, token) = value
+                .split_once(' ')
+                .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
+                .ok_or(BAD)?;
+            valid_token(token)
+        })
+        .transpose()
+}
+
 pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
     let write = method != Method::GET;
-    let actor = if h.contains_key("x-nyxid-identity-token") || h.contains_key("authorization") {
-        if !h.contains_key("x-nyxid-identity-token") {
-            return Err(BAD);
-        }
-        let c = a.identity.verify(&a.http, h).await?;
+    let actor = if proxy_request(h) {
+        let user = proxy_user(a, h).await?;
         if method == Method::DELETE {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
-        let token = one(h, "authorization")?
-            .map(|s| {
-                s.split_once(' ')
-                    .filter(|(kind, t)| {
-                        kind.eq_ignore_ascii_case("bearer")
-                            && !t.is_empty()
-                            && t.len() <= 16384
-                            && t.bytes().all(|c| c.is_ascii_graphic() && c != b',')
-                    })
-                    .map(|(_, t)| t.to_owned())
-                    .ok_or(BAD)
-            })
-            .transpose()?;
         Some(Actor {
-            user: User {
-                subject: c["sub"].as_str().unwrap().into(),
-                name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
-            },
+            user,
             kind: "proxy",
-            token,
+            token: forwarded_bearer(h)?.map(str::to_owned),
             grant: None,
         })
     } else {
@@ -644,7 +682,7 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
     }
     Ok(actor)
 }
-async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<Value> {
+async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) -> Result<Value> {
     let reply = a
         .http
         .get(a.org_base.join(path).map_err(|_| ORG_DOWN)?)
@@ -654,11 +692,31 @@ async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<
         .map_err(|_| ORG_DOWN)?;
     match reply.status().as_u16() {
         401 => Err(ORG_LOGIN),
-        403 | 404 if membership => Ok(Value::Null),
+        403 | 404 if allow_inaccessible => Ok(Value::Null),
         200 => reply.json().await.map_err(|_| ORG_DOWN),
         _ => Err(ORG_DOWN),
     }
 }
+
+async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<()> {
+    let profile = read_org(a, "/oauth/userinfo", token, false).await?;
+    if profile["sub"] != user.subject {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
+    let row = read_org(a, &format!("/api/v1/orgs/{id}/authorization"), token, true).await?;
+    if row.is_null() {
+        return Ok(None);
+    }
+    if row["id"] != id {
+        return Err(ORG_DOWN);
+    }
+    Ok(Some(role(&row)?.into()))
+}
+
 impl Actor {
     async fn verified_token(&self, a: &App) -> Result<String> {
         let token = if let Some(t) = &self.token {
@@ -685,10 +743,7 @@ impl Actor {
                 })
                 .ok_or(ORG_LOGIN)?
         };
-        let profile = read_org(a, "/oauth/userinfo", &token, false).await?;
-        if profile["sub"] != self.user.subject {
-            return Err(BAD);
-        }
+        verify_userinfo(a, &self.user, &token).await?;
         Ok(token)
     }
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
@@ -720,20 +775,7 @@ impl Actor {
             // Grant organizational write roles only from a live membership response.
             return Ok(Some("viewer".into()));
         }
-        let row = read_org(
-            a,
-            &format!("/api/v1/orgs/{id}/authorization"),
-            &self.verified_token(a).await?,
-            true,
-        )
-        .await?;
-        if row.is_null() {
-            return Ok(None);
-        }
-        if row["id"] != id {
-            return Err(ORG_DOWN);
-        }
-        Ok(Some(role(&row)?.into()))
+        org_role(a, id, &self.verified_token(a).await?).await
     }
 }
 pub(crate) fn org_id(id: &str) -> bool {

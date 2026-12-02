@@ -26,12 +26,12 @@
     "post": {
       "operationId": "replayProofAttempt",
       "summary": "Verify the original proof workflow attempt again or recover a missed delivery",
-      "security": [{ "BrowserSession": [] }],
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }],
       "parameters": [
         { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
         { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
         { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
-        { "in": "header", "name": "X-Chrono-Expected-Subject", "required": true, "schema": { "type": "string" } }
+        { "in": "header", "name": "X-Chrono-Expected-Subject", "required": false, "description": "Optional browser account check. Omit this header for signed NyxID proxy calls.", "schema": { "type": "string" } }
       ],
       "responses": {
         "200": {
@@ -50,10 +50,10 @@
           }
         },
         "400": { "description": "The problem number, run ID or attempt is malformed." },
-        "401": { "description": "The publisher is not signed in." },
-        "403": { "description": "The browser or publisher role cannot replay the attempt." },
+        "401": { "description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required." },
+        "403": { "description": "Only current administrators of the configured publishing organization can replay an attempt. Browser requests require the same origin." },
         "404": { "description": "There is no ready problem with this number." },
-        "409": { "description": "The stored attempt is bound to a different registration." },
+        "409": { "description": "The browser account changed or the stored attempt is bound to a different registration." },
         "503": { "description": "Publisher authorization, registration or storage is unavailable." }
       }
     }

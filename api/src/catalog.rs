@@ -126,15 +126,20 @@ pub fn document(config: &AppConfig) -> Value {
         serde_json::to_value(Catalog::openapi().merge_from(problems::ProblemCatalog::openapi()))
             .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
-    let mut discussions: Value =
+    let discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
     for k in ["securitySchemes", "responses"] {
-        spec["components"][k] = discussions["components"][k].take();
+        spec["components"][k] = json!({});
     }
     let publishing: Value = serde_json::from_str(include_str!("publishing-openapi.json"))
         .expect("problem publishing catalog");
     for mut feature in [discussions, publishing] {
-        for path in ["/paths", "/components/schemas", "/components/responses"] {
+        for path in [
+            "/paths",
+            "/components/schemas",
+            "/components/responses",
+            "/components/securitySchemes",
+        ] {
             if let Some(entries) = feature.pointer_mut(path).and_then(Value::as_object_mut) {
                 spec.pointer_mut(path)
                     .unwrap()
@@ -160,14 +165,21 @@ pub fn document(config: &AppConfig) -> Value {
 
 // OpenAPI security alternatives are OR-ed. Schemes within an alternative are AND-ed.
 fn nyxid_security(requirement: &Value) -> bool {
-    requirement.as_object().is_some_and(|schemes| {
-        schemes.is_empty()
-            || (schemes.len() == 1
-                && schemes
-                    .get("NyxIDProxy")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty))
-    })
+    let Some(schemes) = requirement.as_object() else {
+        return false;
+    };
+    let has = |key| {
+        schemes
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    match schemes.len() {
+        0 => true,
+        1 => has("NyxIDProxy"),
+        2 => has("NyxIDProxy") && (has("NyxIDDelegation") || has("NyxIDForwardedBearer")),
+        _ => false,
+    }
 }
 
 fn nyxid_document(mut spec: Value) -> Value {
@@ -230,7 +242,14 @@ mod tests {
             "security": [{"BrowserSession": []}],
             "paths": { "/entries": {
                 "get": {},
-                "post": {"security": [{"NyxIDProxy": []}]},
+                "post": {"security": [
+                    {"NyxIDProxy": []},
+                    {"NyxIDProxy": [], "NyxIDDelegation": []},
+                    {"NyxIDProxy": [], "NyxIDForwardedBearer": []},
+                    {"NyxIDDelegation": []},
+                    {"NyxIDForwardedBearer": []},
+                    {"NyxIDProxy": [], "NyxIDDelegation": [], "BrowserSession": []}
+                ]},
                 "put": {"security": [{"NyxIDProxy": [], "BrowserSession": []}]},
                 "head": {"security": []}
             }}
@@ -239,7 +258,11 @@ mod tests {
         assert_eq!(
             catalog["paths"]["/entries"],
             json!({
-                "post": {"security": [{"NyxIDProxy": []}]},
+                "post": {"security": [
+                    {"NyxIDProxy": []},
+                    {"NyxIDProxy": [], "NyxIDDelegation": []},
+                    {"NyxIDProxy": [], "NyxIDForwardedBearer": []}
+                ]},
                 "head": {"security": []}
             })
         );
