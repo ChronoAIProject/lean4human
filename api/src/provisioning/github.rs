@@ -533,7 +533,7 @@ impl Session<'_> {
         )
     }
 
-    pub(super) async fn commit_target_identity(
+    pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
         expected_head: &str,
@@ -563,7 +563,7 @@ impl Session<'_> {
                 "variables": {"input": {
                     "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": repository.default_branch},
                     "expectedHeadOid": expected_head,
-                    "message": {"headline": "Bind empty Mathesis workspace to this repository"},
+                    "message": {"headline": "Prepare the frozen Lean4Human publication"},
                     "fileChanges": {"additions": additions}
                 }}
             })),

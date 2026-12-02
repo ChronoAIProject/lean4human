@@ -1,6 +1,7 @@
 mod github;
 mod target;
 
+use crate::publishing::Frozen;
 use github::{
     Failure, FailureCode, GitHub, Repository, Session, TemplatePin, WorkflowHook, ORGANIZATION,
 };
@@ -35,12 +36,6 @@ struct Publication {
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Frozen {
-    lean_statement: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -99,7 +94,11 @@ struct VerifiedRepository {
     default_branch: String,
     initial_commit_sha: String,
     initial_tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_commit_sha: Option<String>,
 }
+
+pub(crate) use target::publication_url;
 
 impl ProblemProvisioner {
     pub(crate) async fn proof_access(
@@ -144,9 +143,7 @@ impl ProblemProvisioner {
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(
-                doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen.leanStatement": 1},
-            )
+            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
@@ -348,6 +345,7 @@ impl Attempt<'_> {
             default_branch: repository.default_branch.clone(),
             initial_commit_sha: commit.sha,
             initial_tree_sha: intent.template.tree_sha.clone(),
+            publication_commit_sha: None,
         };
         self.start_workflow_hook(&session, &repository, verified, intent, hook)
             .await
@@ -434,33 +432,43 @@ impl Attempt<'_> {
     }
 
     async fn finish_target(
-        &self,
+        &mut self,
         session: &Session<'_>,
         repository: &Repository,
         verified: &VerifiedRepository,
         intent: Intent,
         workflow_hook_id: String,
     ) -> Result<Status, AttemptError> {
-        let lean = self
+        let frozen = self
             .frozen
             .as_ref()
-            .map(|frozen| frozen.lean_statement.as_str())
-            .filter(|lean| !lean.trim().is_empty())
+            .filter(|frozen| !frozen.lean_statement.trim().is_empty())
             .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
-        let Some(target) = target::initialize_or_read(session, repository, verified, lean).await?
-        else {
-            return self
+        let lean = target::lean_file(frozen);
+        let workspace = target::initialize(session, repository, verified, frozen, &lean).await?;
+        let awaiting = Checkpoint::AwaitingTarget {
+            intent: intent.clone(),
+            workflow_hook_id: Some(workflow_hook_id.clone()),
+        };
+        if verified.publication_commit_sha.is_none() {
+            let mut verified = verified.clone();
+            verified.publication_commit_sha = Some(workspace.publication_commit.clone());
+            self.status = self
                 .persist(
-                    self.transition(
-                        Checkpoint::AwaitingTarget {
-                            intent,
-                            workflow_hook_id: Some(workflow_hook_id),
-                        },
-                        None,
-                    ),
-                    None,
+                    self.transition(awaiting.clone(), None),
+                    Some(&verified),
                     None,
                 )
+                .await?;
+            self.filter
+                .insert("provisioning.revision", self.status.revision);
+        }
+
+        let Some(target) =
+            target::read_ready(session, repository, verified, workspace, &lean).await?
+        else {
+            return self
+                .persist(self.transition(awaiting, None), None, None)
                 .await
                 .map_err(Into::into);
         };

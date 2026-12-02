@@ -1,13 +1,19 @@
 use super::github::{decode, valid_sha, Failure, FailureCode, Repository, Session, TEMPLATE};
 use super::VerifiedRepository;
+use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{RequestBuilder, StatusCode};
 use ring::digest::{digest, SHA256};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use url::Url;
 
 const REGISTRY: &str = "lean/targets.json";
+const PREPARATION: &str = "lean/preparation";
+const PUBLICATION: &str = "lean/preparation/portal-publication";
+const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
+const PUBLICATION_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
     "lean/engineering/.chrono-harness/template-answers.yml",
@@ -44,12 +50,68 @@ pub(super) struct Target {
     elaboration_run_attempt: u64,
 }
 
-pub(super) async fn initialize_or_read(
+pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
+    if !valid_sha(sha) {
+        return None;
+    }
+    crate::problems::github_link(
+        root,
+        ["tree", sha].into_iter().chain(PUBLICATION.split('/')),
+    )
+    .ok()
+}
+
+pub(super) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
+    match frozen.lean_input_kind {
+        LeanInputKind::File => Cow::Borrowed(&frozen.lean_statement),
+        LeanInputKind::Proposition => Cow::Owned(format!(
+            "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n{}\n)\n",
+            frozen.lean_statement
+        )),
+    }
+}
+
+fn publication_readme(frozen: &Frozen) -> String {
+    let mut readme = String::from(
+        "# Lean4Human publication\n\n**Status: preparing**\n\n\
+         The portal froze the input below with [Target.lean](Target.lean). \
+         Use these files to prepare the target and review it against the original source. \
+         Admission requires the source details, proposal, independent audit, owner merge \
+         and pinned elaboration described in the [Mathesis worksheet](../../PROPOSITION.md).\n",
+    );
+    for (label, value) in [
+        ("Title", &frozen.title),
+        ("Original statement", &frozen.statement),
+        ("Source or original work", &frozen.source),
+        ("Definitions and assumptions", &frozen.assumptions),
+    ] {
+        readme.push_str(&format!("\n## {label}\n\n"));
+        if value.trim().is_empty() {
+            readme.push_str("None supplied.\n");
+        } else {
+            for line in value.replace("\r\n", "\n").split(['\r', '\n']) {
+                readme.push_str("    ");
+                readme.push_str(line);
+                readme.push('\n');
+            }
+        }
+    }
+    readme
+}
+
+pub(super) struct Workspace {
+    head: String,
+    registry: Value,
+    pub publication_commit: String,
+}
+
+pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
     verified: &VerifiedRepository,
-    frozen_lean: &str,
-) -> Result<Option<Target>, Failure> {
+    frozen: &Frozen,
+    lean: &str,
+) -> Result<Workspace, Failure> {
     if repository.default_branch != verified.default_branch
         || repository.default_branch != "main"
         || !valid_sha(&verified.initial_commit_sha)
@@ -67,54 +129,101 @@ pub(super) async fn initialize_or_read(
         WORKSPACE,
     )?;
     rebound["repository"] = json!(repository.full_name);
+    let mut answers = Vec::new();
+    for path in ANSWERS {
+        let original = file(session, repository, path, initial).await?;
+        answers.push((path, rebind_answers(&original, &repository.full_name)?));
+    }
+
     let mut head = session.initial_commit(repository).await?.sha;
+    if let Some(sha) = &verified.publication_commit_sha {
+        require(
+            valid_sha(sha) && ancestor(session, repository, sha, &head).await?,
+            WORKSPACE,
+        )?;
+        let registry =
+            rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
+        return Ok(Workspace {
+            head,
+            registry,
+            publication_commit: sha.clone(),
+        });
+    }
+
+    let readme = publication_readme(frozen);
+    let inputs = [
+        (PUBLICATION_README, readme.as_bytes()),
+        (PUBLICATION_LEAN, lean.as_bytes()),
+    ];
+    let mut additions = Vec::new();
     if head == *initial {
-        for directory in ["lean/targets", "lean/preparation", "lean/proofs"] {
-            let response = session
-                .target_read(repository, &format!("contents/{directory}"))
-                .query(&[("ref", initial)])
-                .send()
-                .await
-                .map_err(|_| READ)?;
-            if response.status() != StatusCode::NOT_FOUND {
-                let _: Value = decode(response, StatusCode::OK, READ).await?;
-                return Err(WORKSPACE.into());
-            }
+        for path in ["lean/targets", PREPARATION, "lean/proofs"] {
+            require(
+                !directory_exists(session, repository, path, initial).await?,
+                WORKSPACE,
+            )?;
         }
         let mut contents = serde_json::to_vec_pretty(&rebound).map_err(|_| WORKSPACE)?;
         contents.push(b'\n');
-        let mut additions = vec![addition(REGISTRY, contents)];
-        for path in ANSWERS {
-            let original = file(session, repository, path, initial).await?;
-            additions.push(addition(
-                path,
-                rebind_answers(&original, &repository.full_name)?,
-            ));
+        additions.push(addition(REGISTRY, &contents));
+        additions.extend(answers.iter().map(|(path, bytes)| addition(path, bytes)));
+    } else {
+        let registry =
+            rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
+        if directory_exists(session, repository, PUBLICATION, &head).await? {
+            verify_publication(session, repository, &head, &inputs).await?;
+            return Ok(Workspace {
+                publication_commit: head.clone(),
+                head,
+                registry,
+            });
         }
-        session
-            .commit_target_identity(repository, initial, additions)
-            .await?;
-        head = session.initial_commit(repository).await?.sha;
+        // Legacy workspaces may already contain maintainer files elsewhere in preparation.
+        directory_exists(session, repository, PREPARATION, &head).await?;
+    }
+    additions.extend(inputs.iter().map(|(path, bytes)| addition(path, bytes)));
+    let parent = head;
+    session
+        .commit_target_preparation(repository, &parent, additions)
+        .await?;
+    head = session.initial_commit(repository).await?.sha;
+    require(head != parent, FailureCode::TargetInitializationUnconfirmed)?;
+    if parent != *initial {
         require(
-            head != *initial,
-            FailureCode::TargetInitializationUnconfirmed,
+            ancestor(session, repository, &parent, &head).await?,
+            WORKSPACE,
         )?;
     }
+    let registry =
+        rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
+    verify_publication(session, repository, &head, &inputs).await?;
+    Ok(Workspace {
+        publication_commit: head.clone(),
+        head,
+        registry,
+    })
+}
+
+async fn rebound_registry(
+    session: &Session<'_>,
+    repository: &Repository,
+    initial: &str,
+    head: &str,
+    rebound: &Value,
+    answers: &[(&str, Vec<u8>)],
+) -> Result<Value, Failure> {
     let registry = workspace_registry(
-        &file(session, repository, REGISTRY, &head).await?,
+        &file(session, repository, REGISTRY, head).await?,
         &repository.full_name,
         &repository.default_branch,
     )?;
-    // A successful write response alone does not confirm the workspace at the branch.
     require(
-        ancestor(session, repository, initial, &head).await?,
+        ancestor(session, repository, initial, head).await?,
         WORKSPACE,
     )?;
-    for path in ANSWERS {
-        let original = file(session, repository, path, initial).await?;
+    for (path, bytes) in answers {
         require(
-            file(session, repository, path, &head).await?
-                == rebind_answers(&original, &repository.full_name)?,
+            file(session, repository, path, head).await? == *bytes,
             WORKSPACE,
         )?;
     }
@@ -122,6 +231,52 @@ pub(super) async fn initialize_or_read(
         registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
         WORKSPACE,
     )?;
+    Ok(registry)
+}
+
+async fn directory_exists(
+    session: &Session<'_>,
+    repository: &Repository,
+    path: &str,
+    head: &str,
+) -> Result<bool, Failure> {
+    let response = session
+        .target_read(repository, &format!("contents/{path}"))
+        .query(&[("ref", head)])
+        .send()
+        .await
+        .map_err(|_| READ)?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    let contents: Value = decode(response, StatusCode::OK, READ).await?;
+    require(contents.is_array(), WORKSPACE)?;
+    Ok(true)
+}
+
+async fn verify_publication(
+    session: &Session<'_>,
+    repository: &Repository,
+    head: &str,
+    inputs: &[(&str, &[u8]); 2],
+) -> Result<(), Failure> {
+    for (path, expected) in inputs {
+        require(
+            file(session, repository, path, head).await? == *expected,
+            WORKSPACE,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) async fn read_ready(
+    session: &Session<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    workspace: Workspace,
+    frozen_lean: &str,
+) -> Result<Option<Target>, Failure> {
+    let Workspace { registry, head, .. } = workspace;
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
     let Some((id, entry)) = rows.iter().next() else {
         require(registry.get("primary").is_none(), WORKSPACE)?;
@@ -244,7 +399,7 @@ fn rebind_answers(bytes: &[u8], repo: &str) -> Result<Vec<u8>, Failure> {
     Ok(result.into_bytes())
 }
 
-fn addition(path: &str, bytes: Vec<u8>) -> Value {
+fn addition(path: &str, bytes: &[u8]) -> Value {
     json!({"path":path,"contents":STANDARD.encode(bytes)})
 }
 

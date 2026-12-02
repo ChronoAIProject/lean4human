@@ -9,8 +9,8 @@
 .publishing fieldset { display: grid; gap: 14px; border: 0; margin: 0; padding: 8px 0; min-width: 0; }
 .publishing .publishing-reference { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
 .publishing label { display: grid; gap: 5px; }
-.publishing :is(input, textarea, pre) { width: 100%; padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
-.publishing :is(input, textarea) { font: inherit; }
+.publishing :is(input, select, textarea, pre) { width: 100%; padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+.publishing :is(input, select, textarea) { font: inherit; }
 .publishing textarea { resize: vertical; }
 .publishing :is(.publishing-lean, pre) { font-family: ui-monospace, monospace; }
 .publishing pre { margin: 4px 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }

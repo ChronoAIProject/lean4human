@@ -56,8 +56,29 @@ struct Content {
     source: String,
     assumptions: String,
     lean_statement: String,
+    lean_input_kind: LeanInputKind,
     subjects: Vec<String>,
     references: Vec<Reference>,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LeanInputKind {
+    #[default]
+    File,
+    Proposition,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Frozen {
+    pub title: String,
+    pub statement: String,
+    pub source: String,
+    pub assumptions: String,
+    pub lean_statement: String,
+    #[serde(default)]
+    pub lean_input_kind: LeanInputKind,
 }
 
 #[derive(Deserialize)]
@@ -161,12 +182,13 @@ impl Content {
         {
             return Err(invalid("incomplete_problem"));
         }
-        Ok(doc! {
-            "title": self.title,
-            "statement": self.statement,
-            "source": self.source,
-            "assumptions": self.assumptions,
-            "leanStatement": self.lean_statement,
+        document(&Frozen {
+            title: self.title,
+            statement: self.statement,
+            source: self.source,
+            assumptions: self.assumptions,
+            lean_statement: self.lean_statement,
+            lean_input_kind: self.lean_input_kind,
         })
     }
 }
@@ -192,6 +214,7 @@ fn content(row: &Document) -> Result<Content> {
             "source",
             "assumptions",
             "leanStatement",
+            "leanInputKind",
             "subjects",
             "references",
         ],
@@ -228,14 +251,22 @@ fn view(row: Document) -> Result<Json<Value>> {
                 "requestId": error.and_then(|error| error.get_str("requestId").ok()),
             })
         });
-    value["repository"] = row.get_document("repository").ok().map_or(Value::Null, |repo| {
-        json!({
-            "id": repo.get_str("id").ok(),
-            "url": repo.get_str("url").ok().and_then(problems::repository_url).map(String::from),
-            "defaultBranch": repo.get_str("defaultBranch").ok(),
-            "initialCommitSha": repo.get_str("initialCommitSha").ok(),
-        })
-    });
+    value["repository"] = row
+        .get_document("repository")
+        .ok()
+        .map_or(Value::Null, |repo| {
+            let root = repo.get_str("url").ok().and_then(problems::repository_url);
+            let publication_url = root.as_ref().and_then(|root| {
+                provisioning::publication_url(root, repo.get_str("publicationCommitSha").ok()?)
+            });
+            json!({
+                "id": repo.get_str("id").ok(),
+                "url": root.map(String::from),
+                "defaultBranch": repo.get_str("defaultBranch").ok(),
+                "initialCommitSha": repo.get_str("initialCommitSha").ok(),
+                "publicationUrl": publication_url,
+            })
+        });
     Ok(Json(value))
 }
 

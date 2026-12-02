@@ -9,6 +9,7 @@ const content: ProblemContent = {
   source: 'Original formulation.',
   assumptions: 'Fixed velocity',
   leanStatement: 'theorem displacement : True := by\n  trivial',
+  leanInputKind: 'file',
   subjects: ['Physics', 'Mathematics'],
   references: [{ citation: 'arXiv:2401.12345v2', locator: 'Theorem 2' }],
 }

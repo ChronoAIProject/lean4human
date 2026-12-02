@@ -547,13 +547,25 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
+    admin_publication(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn admin_publish_writes_frozen_proposition_to_the_generated_repository() {
+    admin_publication(false).await;
+}
+
+async fn admin_publication(interrupt_creation: bool) {
     use crate::provisioning::tests as github;
     use tokio::sync::Mutex as AsyncMutex;
 
     let gate = Arc::new(github::Gate::default());
-    let github_state = Arc::new(AsyncMutex::new(github::Mock::interrupted_creation(
-        gate.clone(),
-    )));
+    let github_state = Arc::new(AsyncMutex::new(if interrupt_creation {
+        github::Mock::interrupted_creation(gate.clone())
+    } else {
+        github::Mock::default()
+    }));
     let upstream = MockServer::start(
         Router::new()
             .route(
@@ -610,7 +622,15 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
         "x-chrono-expected-subject",
         "publisher-user".parse().unwrap(),
     );
-    let draft = expect(&app, M::POST, PROBLEMS, &h, fixture("Displacement"), 201).await;
+    let mut content = fixture("Adding zero");
+    content["statement"] = json!("For every natural number n, n + 0 = n.");
+    content["source"] = json!("Original formulation.\n");
+    content["assumptions"] = json!("n is a natural number.");
+    content["leanInputKind"] = json!("proposition");
+    content["leanStatement"] = json!("∀ n : Nat, n + 0 = n");
+    let lean_file =
+        "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n";
+    let draft = expect(&app, M::POST, PROBLEMS, &h, content, 201).await;
     let id = draft["id"].as_str().unwrap();
     let path = format!("{PROBLEMS}/{id}");
     let publish = format!("{path}/publish");
@@ -631,39 +651,48 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
         )
         .await
         .unwrap();
-    let replica = connect().await;
-    let first = publish_revision(&app, &h, &publish, 1, 200);
-    let concurrent = async {
-        tokio::time::timeout(Duration::from_secs(5), gate.submitted.notified())
-            .await
-            .unwrap();
-        let duplicate = publish_revision(&replica, &h, &publish, 1, 200).await;
-        assert_eq!(duplicate["id"], id);
-        assert_eq!(duplicate["number"], format!("L4H-{:06}", github::NUMBER));
-        assert_eq!(duplicate["provisioning"]["step"], "creating_repository");
-        let too_early = expect(&replica, M::POST, &recover, &h, Value::Null, 200).await;
-        assert_eq!(
-            too_early["provisioning"]["errorCode"],
-            "creation_unconfirmed"
-        );
-        assert_eq!(github_state.lock().await.generate_calls, 1);
-        gate.release.notify_one();
+    let published = if interrupt_creation {
+        let replica = connect().await;
+        let first = publish_revision(&app, &h, &publish, 1, 200);
+        let concurrent = async {
+            tokio::time::timeout(Duration::from_secs(5), gate.submitted.notified())
+                .await
+                .unwrap();
+            let duplicate = publish_revision(&replica, &h, &publish, 1, 200).await;
+            assert_eq!(duplicate["id"], id);
+            assert_eq!(duplicate["number"], format!("L4H-{:06}", github::NUMBER));
+            assert_eq!(duplicate["provisioning"]["step"], "creating_repository");
+            let too_early = expect(&replica, M::POST, &recover, &h, Value::Null, 200).await;
+            assert_eq!(
+                too_early["provisioning"]["errorCode"],
+                "creation_unconfirmed"
+            );
+            assert_eq!(github_state.lock().await.generate_calls, 1);
+            gate.release.notify_one();
+        };
+        let (failed, ()) = tokio::join!(first, concurrent);
+        assert_eq!(failed["stage"], "failed");
+        assert_eq!(failed["provisioning"]["errorCode"], "creation_unconfirmed");
+        assert_eq!(failed["repository"], Value::Null);
+        failed
+    } else {
+        publish_revision(&app, &h, &publish, 1, 200).await
     };
-    let (failed, ()) = tokio::join!(first, concurrent);
-    assert_eq!(failed["stage"], "failed");
-    assert_eq!(failed["provisioning"]["errorCode"], "creation_unconfirmed");
-    assert_eq!(failed["repository"], Value::Null);
-    assert_eq!(failed["id"], draft["id"]);
-    drop(replica);
+    assert_eq!(published["id"], draft["id"]);
+    assert_eq!(published["number"], format!("L4H-{:06}", github::NUMBER));
     drop(app);
 
     let restarted = connect().await;
-    let recovered = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+    let recovered = if interrupt_creation {
+        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
+    } else {
+        published.clone()
+    };
     assert_eq!(recovered["stage"], "provisioning");
     assert_eq!(recovered["provisioning"]["step"], "awaiting_target");
     assert!(recovered["provisioning"]["errorCode"].is_null());
-    assert_eq!(recovered["id"], failed["id"]);
-    assert_eq!(recovered["number"], failed["number"]);
+    assert_eq!(recovered["id"], published["id"]);
+    assert_eq!(recovered["number"], published["number"]);
     assert_eq!(recovered["publishedRevision"], 1);
     assert_eq!(
         recovered["repository"]["id"],
@@ -673,6 +702,29 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
         recovered["repository"]["url"],
         format!("https://github.com/lean4human/{}", github::NAME)
     );
+    assert_eq!(
+        recovered["repository"]["publicationUrl"],
+        format!(
+            "https://github.com/lean4human/{}/tree/{}/lean/preparation/portal-publication",
+            github::NAME,
+            github::target_tests::BOUND
+        )
+    );
+    {
+        let github = github_state.lock().await;
+        let (readme, target) = github.target.publication();
+        assert_eq!(target, lean_file.as_bytes());
+        assert!(readme.contains("**Status: preparing**"));
+        for (heading, field) in [
+            ("Title", "title"),
+            ("Original statement", "statement"),
+            ("Source or original work", "source"),
+            ("Definitions and assumptions", "assumptions"),
+        ] {
+            let value = draft["content"][field].as_str().unwrap().trim_end();
+            assert!(readme.contains(&format!("## {heading}\n\n    {value}\n")));
+        }
+    }
     assert_eq!(recovered["content"], draft["content"]);
     assert_eq!(
         expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await,
@@ -747,9 +799,7 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
         .unwrap();
     {
         let mut github = github_state.lock().await;
-        github
-            .target
-            .admit(draft["content"]["leanStatement"].as_str().unwrap());
+        github.target.admit(lean_file);
         github.target.publish_elaboration();
     }
     let ready = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
@@ -775,6 +825,9 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
         expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await,
         ready
     );
-    assert_eq!(github_state.lock().await.generate_calls, 1);
+    let provider = github_state.lock().await;
+    assert_eq!(provider.generate_calls, 1);
+    assert_eq!(provider.target.mutations, 1);
+    drop(provider);
     restarted.store.db.drop().await.unwrap();
 }
