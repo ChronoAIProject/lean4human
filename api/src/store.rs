@@ -244,24 +244,25 @@ impl Store {
             "targetDigest": binding.get_str("targetDigest").map_err(|_| CHANGED)?,
             "proofSha": evidence.get_str("proofSha").map_err(|_| CHANGED)?,
         };
-        let decided = problem.contains_key("proofDecision");
+        registration.insert("_id", problem.get("_id").ok_or(CHANGED)?);
+        let mut decided = problem.contains_key("proofDecision");
         let eligible =
             proofs::verified_proofs(proofs::registered_proofs(binding.clone(), &problem_id));
-        let first_citation = || {
-            records
+        if !decided {
+            // Publish a recovered citation before a crash can leave an earlier-sorting
+            // competitor alongside it. Legacy citations already set the public verdict.
+            if let Some(prior) = records
                 .find_one(eligible.clone())
                 .projection(doc! {"_id": 1})
-                // Legacy citations (missing problemId) already determine the public verdict.
                 .sort(doc! {"problemId": 1, "_id": 1})
                 .collation(collation.clone())
-        };
-        // Recover a durable citation before inserting a competitor whose ObjectId
-        // might sort earlier after a primary change.
-        let pending = if decided {
-            None
-        } else {
-            first_citation().await?
-        };
+                .await?
+            {
+                Self::publish_proof_decision(&problems, &registration, &prior).await?;
+                decided = true;
+            }
+        }
+
         let mut record = evidence;
         record.extend(binding);
         // Retain the first citation for each commit. The original archive of
@@ -271,40 +272,44 @@ impl Store {
             .upsert(true)
             .collation(collation.clone())
             .await?;
-        let mut candidate = eligible.clone();
+        let mut candidate = eligible;
         candidate.extend(key);
-        records
+        let citation = records
             .find_one(candidate)
             .projection(doc! {"_id": 1})
-            .collation(collation.clone())
+            .collation(collation)
             .await?
             .ok_or(CHANGED)?;
-        if decided {
-            return Ok(());
+        if !decided {
+            Self::publish_proof_decision(&problems, &registration, &citation).await?;
         }
+        Ok(())
+    }
 
-        let winner = match pending {
-            Some(citation) => citation,
-            None => first_citation().await?.ok_or(CHANGED)?,
-        };
-        registration.insert("_id", problem.get("_id").ok_or(CHANGED)?);
-        // The first majority-acknowledged decision wins, even across replicas
-        // and retries. This write is scoped to the original ready registration.
+    async fn publish_proof_decision(
+        problems: &Collection<Document>,
+        registration: &Document,
+        citation: &Document,
+    ) -> Result<()> {
+        let collation = problems::catalog_collation();
+        // Overlapping publishers can propose different citations. The first durable
+        // decision wins, scoped to the original ready registration.
         let mut unset = registration.clone();
         unset.insert("proofDecision", doc! {"$exists": false});
         if problems
             .update_one(
                 unset,
-                doc! {"$set": {"proofDecision": winner.get("_id").ok_or(CHANGED)?}},
+                doc! {"$set": {"proofDecision": citation.get_object_id("_id").map_err(|_| CHANGED)?}},
             )
             .collation(collation.clone())
             .await?
             .matched_count
             == 0
         {
-            registration.insert("proofDecision", doc! {"$type": "objectId"});
+            let mut decided = registration.clone();
+            decided.insert("proofDecision", doc! {"$type": "objectId"});
             if problems
-                .find_one(registration)
+                .find_one(decided)
                 .projection(doc! {"_id": 1})
                 .collation(collation)
                 .await?

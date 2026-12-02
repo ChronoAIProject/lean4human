@@ -849,6 +849,20 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn first_durable_citation_wins_after_interrupted_decision() {
+    for ((first_sha, first_verdict), (second_sha, second_verdict)) in [
+        ((PROOF, "proved"), (DISPROOF, "disproved")),
+        ((DISPROOF, "disproved"), (PROOF, "proved")),
+    ] {
+        check_interrupted_decision(first_sha, first_verdict, second_sha, second_verdict).await;
+    }
+}
+
+async fn check_interrupted_decision(
+    first_sha: &str,
+    first_verdict: &str,
+    second_sha: &str,
+    second_verdict: &str,
+) {
     let settings = mongo_settings();
     let portal = app(&settings).await;
     let ready = ready_problem(CANONICAL_ID);
@@ -857,7 +871,7 @@ async fn first_durable_citation_wins_after_interrupted_decision() {
     problems.insert_one(ready).await.unwrap();
     let first = doc! {
         "problemId": CANONICAL_ID,
-        "proofSha": PROOF, "verdict": "proved", "runId": RUN_ID, "runAttempt": 1_i64,
+        "proofSha": first_sha, "verdict": first_verdict, "runId": RUN_ID, "runAttempt": 1_i64,
         "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
         "receiptEvidence": verified_receipt_fixture(),
     };
@@ -894,27 +908,49 @@ async fn first_durable_citation_wins_after_interrupted_decision() {
         )
     );
     let mut second = first.clone();
-    second.insert("proofSha", DISPROOF);
-    second.insert("verdict", "disproved");
+    second.insert("proofSha", second_sha);
+    second.insert("verdict", second_verdict);
     second.insert("runId", "9007199254740998");
+
+    // Reject the competitor's upsert with a duplicate _id. Recovery must have
+    // published the first citation before attempting that write.
+    let mut blocked = second.clone();
+    blocked.insert("_id", first_id);
+    let error = reopened
+        .store
+        .insert_verified_proof(binding.clone(), blocked)
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+    let problem = problems
+        .find_one(doc! {"problemId": CANONICAL_ID})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.get_object_id("proofDecision").unwrap(), first_id);
+
+    // Simulate the next crash just after a valid competitor is durably inserted.
+    let mut competitor = binding.clone();
+    competitor.extend(second.clone());
+    competitor.insert("_id", ObjectId::from_bytes([0; 12]));
+    records.insert_one(competitor).await.unwrap();
+    drop(reopened);
+
+    let reopened = app(&settings).await;
     reopened
         .store
-        .insert_verified_proof(binding.clone(), second.clone())
+        .insert_verified_proof(binding.clone(), second)
+        .await
+        .unwrap();
+    reopened
+        .store
+        .insert_verified_proof(binding, first)
         .await
         .unwrap();
     let (status, history) = read(&reopened, &path).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history["status"], "proved");
+    assert_eq!(history["status"], first_verdict);
     assert_eq!(history["proofs"].as_array().unwrap().len(), 2);
-
-    for evidence in [first, second] {
-        reopened
-            .store
-            .insert_verified_proof(binding.clone(), evidence)
-            .await
-            .unwrap();
-    }
-    assert_eq!(read(&reopened, &path).await, (StatusCode::OK, history));
     let problem = problems
         .find_one(doc! {"problemId": CANONICAL_ID})
         .await
