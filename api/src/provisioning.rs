@@ -36,10 +36,46 @@ pub enum ResumeError {
 struct Publication {
     #[serde(rename = "_id")]
     id: ObjectId,
-    number: i64,
+    number: Option<i64>,
+    #[serde(rename = "researchId")]
+    research_id: Option<String>,
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
+}
+
+impl Publication {
+    fn bind(&self, filter: &mut mongodb::bson::Document) -> Result<String, ResumeError> {
+        let alias = match &self.research_id {
+            Some(value) => {
+                let claim = crate::research_ids::ResearchId::parse(value)
+                    .filter(|id| id.kind == "claim" && id.version.is_none())
+                    .ok_or(ResumeError::NotPublished)?;
+                filter.insert("researchId", value.as_str());
+                let alias = if claim.namespace == "1" {
+                    claim.serial.parse::<i64>().ok()
+                } else {
+                    None
+                };
+                if self.number.is_some() && self.number != alias {
+                    return Err(ResumeError::NotPublished);
+                }
+                alias
+            }
+            None => {
+                let number = self
+                    .number
+                    .filter(|n| *n > 0)
+                    .ok_or(ResumeError::NotPublished)?;
+                filter.insert("number", doc! {"$type": "long", "$eq": number});
+                Some(number)
+            }
+        };
+        Ok(match alias {
+            Some(n) => format!("problem-{n:06}"),
+            None => format!("problem-record-{}", self.id.to_hex()),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -95,11 +131,33 @@ struct VerifiedRepository {
     id: String,
     installation_id: String,
     url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_slug: Option<String>,
     default_branch: String,
     initial_commit_sha: String,
     initial_tree_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication_commit_sha: Option<String>,
+}
+
+impl VerifiedRepository {
+    fn publication_slug(&self) -> Result<&str, Failure> {
+        self.publication_slug
+            .as_deref()
+            .or_else(|| self.url.strip_prefix("https://github.com/"))
+            .ok_or_else(|| FailureCode::RepositoryUnavailable.into())
+    }
+
+    fn refresh_url(&mut self, repository: &Repository) -> Result<(), Failure> {
+        let url = format!("https://github.com/{}", repository.full_name);
+        if self.url != url {
+            if self.publication_slug.is_none() {
+                self.publication_slug = Some(self.publication_slug()?.to_owned());
+            }
+            self.url = url;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) use target::{publication_url, PublisherRun, PUBLISH_WORKFLOW};
@@ -141,17 +199,16 @@ impl ProblemProvisioner {
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
         let mut filter = doc! {
             "_id": id,
-            "number": {"$type": "long", "$gt": 0_i64},
             "stage": {"$in": ["queued", "provisioning", "failed"]},
         };
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(doc! {"number": 1, "researchId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
-        filter.insert("number", doc! {"$type": "long", "$eq": publication.number});
+        let name = publication.bind(&mut filter)?;
         let status = match publication.provisioning {
             Some(status) => {
                 filter.insert("provisioning.revision", status.revision);
@@ -168,7 +225,7 @@ impl ProblemProvisioner {
         };
         let mut attempt = Attempt {
             service: self,
-            name: format!("problem-{:06}", publication.number),
+            name,
             filter,
             status,
             frozen: publication.frozen,
@@ -178,6 +235,75 @@ impl ProblemProvisioner {
             Err(AttemptError::State(error)) => Err(error),
             Err(AttemptError::GitHub(error)) => attempt.record_failure(error).await,
         }
+    }
+
+    pub(crate) async fn repository_renamed(
+        &self,
+        id: u64,
+        installation: Option<u64>,
+    ) -> Result<bool, ResumeError> {
+        let Some(github) = &self.github else {
+            return Ok(false);
+        };
+        let mut filter =
+            doc! {"repository.id": id.to_string(), "stage": "ready", "provisioning.step": "ready"};
+        if let Some(installation) = installation {
+            filter.insert("repository.installationId", installation.to_string());
+        }
+        let Some(publication) = self
+            .problems
+            .find_one(filter.clone())
+            .await
+            .map_err(|_| ResumeError::Database)?
+        else {
+            return Ok(false);
+        };
+        let (
+            Some(mut verified),
+            Some(Status {
+                checkpoint: Checkpoint::Ready { intent, .. },
+                ..
+            }),
+        ) = (publication.repository, publication.provisioning)
+        else {
+            return Ok(false);
+        };
+        let reader = github
+            .target_access(&verified.installation_id, id)
+            .await
+            .map_err(|_| ResumeError::Changed)?;
+        let repository = reader
+            .repository_by_id(&verified.id)
+            .await
+            .map_err(|_| ResumeError::Changed)?;
+        check_identity("", &repository, &intent, Some(&verified.id))
+            .map_err(|_| ResumeError::Changed)?;
+        let old_url = verified.url.clone();
+        verified
+            .refresh_url(&repository)
+            .map_err(|_| ResumeError::Changed)?;
+        if old_url == verified.url {
+            return Ok(false);
+        }
+        filter.insert("_id", publication.id);
+        filter.insert("repository.url", &old_url);
+        // Update links only when their original prefix belongs to this repository.
+        let old_prefix = format!("{old_url}/");
+        let fields = doc! {
+            "repository.url": &verified.url, "repository.publicationSlug": verified.publication_slug,
+            "target.contributionUrl": {"$cond": [
+                {"$eq": [{"$indexOfBytes": [{"$ifNull": ["$target.contributionUrl", ""]}, &old_prefix]}, 0]},
+                {"$replaceOne": {"input": "$target.contributionUrl", "find": &old_prefix, "replacement": format!("{}/", verified.url)}},
+                "$target.contributionUrl"
+            ]}
+        };
+        Ok(self
+            .problems
+            .update_one(filter, vec![doc! {"$set": fields}])
+            .await
+            .map_err(|_| ResumeError::Database)?
+            .matched_count
+            == 1)
     }
 
     pub(crate) async fn publisher_completed(
@@ -190,7 +316,6 @@ impl ProblemProvisioner {
             return Ok(false);
         };
         let mut filter = doc! {
-            "number": {"$type": "long", "$gt": 0_i64},
             "stage": {"$in": ["provisioning", "failed"]},
             "provisioning.step": "awaiting_target",
             "provisioning.workflowHookId": {"$type": "string"},
@@ -204,19 +329,24 @@ impl ProblemProvisioner {
             .problems
             .find(filter.clone())
             .limit(2)
-            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(doc! {"number": 1, "researchId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
             .await
             .map_err(|_| ResumeError::Database)?;
-        let Some(Publication {
-            id,
-            number,
-            provisioning: Some(status),
-            repository: Some(verified),
-            frozen: Some(frozen),
-        }) = matches
+        let Some(publication) = matches
             .try_next()
             .await
             .map_err(|_| ResumeError::Database)?
+        else {
+            return Ok(false);
+        };
+        let name = publication.bind(&mut filter)?;
+        let Publication {
+            id,
+            provisioning: Some(status),
+            repository: Some(mut verified),
+            frozen: Some(frozen),
+            ..
+        } = publication
         else {
             return Ok(false);
         };
@@ -241,7 +371,6 @@ impl ProblemProvisioner {
             return Ok(false);
         }
         filter.insert("_id", id);
-        filter.insert("number", number);
         filter.insert("provisioning.revision", status.revision);
         filter.insert(
             "repository.installationId",
@@ -253,7 +382,7 @@ impl ProblemProvisioner {
         );
         let attempt = Attempt {
             service: self,
-            name: format!("problem-{number:06}"),
+            name,
             filter,
             status,
             frozen: None,
@@ -264,6 +393,7 @@ impl ProblemProvisioner {
                 .target_access(&verified.installation_id, repository_id)
                 .await?;
             let repository = attempt.read_repository(&reader, &intent, &verified).await?;
+            verified.refresh_url(&repository)?;
             let lean = target::lean_file(&frozen);
             target::read_after_publisher(
                 &reader,
@@ -278,7 +408,7 @@ impl ProblemProvisioner {
         let Ok(Some(target)) = read.await else {
             return Ok(false);
         };
-        match attempt.mark_ready(intent, hook_id, target).await {
+        match attempt.mark_ready(intent, hook_id, &verified, target).await {
             Ok(_) => Ok(true),
             Err(ResumeError::Changed) => Ok(false),
             Err(error) => Err(error),
@@ -314,6 +444,51 @@ impl From<Failure> for AttemptError {
 impl From<FailureCode> for AttemptError {
     fn from(error: FailureCode) -> Self {
         Self::GitHub(error.into())
+    }
+}
+
+fn check_identity(
+    name: &str,
+    repository: &Repository,
+    intent: &Intent,
+    expected_id: Option<&str>,
+) -> Result<(), Failure> {
+    let identity_matches = repository.id != 0
+        && repository.owner.id.to_string() == intent.owner_id
+        && repository.owner.login == ORGANIZATION
+        && repository
+            .full_name
+            .split_once('/')
+            .is_some_and(|(owner, name)| {
+                owner == ORGANIZATION
+                    && !name.is_empty()
+                    && name != "."
+                    && name != ".."
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+        && !repository.private
+        && repository
+            .visibility
+            .as_deref()
+            .is_none_or(|value| value == "public")
+        && repository
+            .template_repository
+            .as_ref()
+            .is_none_or(|template| template.id.to_string() == intent.template.id);
+    // The saved creation marker binds the generation request before we know the repository ID.
+    let creation_matches = match expected_id {
+        Some(id) => repository.id.to_string() == id,
+        None => {
+            repository.full_name == format!("{ORGANIZATION}/{}", name)
+                && repository.description.as_deref() == Some(intent.description.as_str())
+        }
+    };
+    if identity_matches && creation_matches {
+        Ok(())
+    } else {
+        Err(FailureCode::RepositoryConflict.into())
     }
 }
 
@@ -393,16 +568,12 @@ impl Attempt<'_> {
                 if session.owner_id != intent.owner_id {
                     return Err(FailureCode::InstallationScope.into());
                 }
-                let repository = session
-                    .reader
-                    .repository(&self.name)
-                    .await?
-                    .ok_or(FailureCode::RepositoryUnavailable)?;
+                let repository = session.reader.repository_by_id(&repository_id).await?;
                 (intent, repository, Some(repository_id), false)
             }
             Checkpoint::ConfiguringWorkflowHook {
                 intent,
-                verified,
+                mut verified,
                 url,
             } => {
                 if Self::hook_url(hook, &intent)? != url {
@@ -411,6 +582,7 @@ impl Attempt<'_> {
                 let repository = self
                     .verified_repository(&session, &intent, &verified)
                     .await?;
+                verified.refresh_url(&repository)?;
                 return self
                     .finish_workflow_hook(&session, &repository, *verified, intent, &url, hook)
                     .await;
@@ -420,10 +592,11 @@ impl Attempt<'_> {
                 workflow_hook_id,
             } => {
                 // A publication created before hook provisioning already has initial-tree evidence.
-                let verified = saved_repository.ok_or(FailureCode::RepositoryUnavailable)?;
+                let mut verified = saved_repository.ok_or(FailureCode::RepositoryUnavailable)?;
                 let repository = self
                     .verified_repository(&session, &intent, &verified)
                     .await?;
+                verified.refresh_url(&repository)?;
                 if let Some(hook_id) = workflow_hook_id {
                     return self
                         .finish_target(&session, &repository, &verified, intent, hook_id)
@@ -436,7 +609,7 @@ impl Attempt<'_> {
             Checkpoint::Ready { .. } => return Err(ResumeError::NotPublished.into()),
         };
 
-        self.check_identity(&repository, &intent, expected_id.as_deref())?;
+        check_identity(&self.name, &repository, &intent, expected_id.as_deref())?;
         let repository_id = repository.id.to_string();
         if expected_id.is_none() {
             self.advance(Checkpoint::VerifyingInitialTree {
@@ -459,7 +632,8 @@ impl Attempt<'_> {
         let verified = VerifiedRepository {
             id: repository_id,
             installation_id: session.installation_id.clone(),
-            url: format!("https://github.com/{ORGANIZATION}/{}", self.name),
+            url: format!("https://github.com/{}", repository.full_name),
+            publication_slug: None,
             default_branch: repository.default_branch.clone(),
             initial_commit_sha: commit.sha,
             initial_tree_sha: intent.template.tree_sha.clone(),
@@ -501,11 +675,8 @@ impl Attempt<'_> {
         intent: &Intent,
         verified: &VerifiedRepository,
     ) -> Result<Repository, Failure> {
-        let repository = reader
-            .repository(&self.name)
-            .await?
-            .ok_or(FailureCode::RepositoryUnavailable)?;
-        self.check_identity(&repository, intent, Some(&verified.id))?;
+        let repository = reader.repository_by_id(&verified.id).await?;
+        check_identity(&self.name, &repository, intent, Some(&verified.id))?;
         Ok(repository)
     }
 
@@ -618,7 +789,7 @@ impl Attempt<'_> {
                 .await
                 .map_err(Into::into);
         };
-        self.mark_ready(intent, workflow_hook_id, target)
+        self.mark_ready(intent, workflow_hook_id, verified, target)
             .await
             .map_err(Into::into)
     }
@@ -627,6 +798,7 @@ impl Attempt<'_> {
         &self,
         intent: Intent,
         workflow_hook_id: String,
+        verified: &VerifiedRepository,
         target: target::Target,
     ) -> Result<Status, ResumeError> {
         self.persist(
@@ -637,41 +809,10 @@ impl Attempt<'_> {
                 },
                 None,
             ),
-            None,
+            Some(verified),
             Some(target),
         )
         .await
-    }
-
-    fn check_identity(
-        &self,
-        repository: &Repository,
-        intent: &Intent,
-        expected_id: Option<&str>,
-    ) -> Result<(), Failure> {
-        let identity_matches = repository.id != 0
-            && repository.owner.id.to_string() == intent.owner_id
-            && repository.owner.login == ORGANIZATION
-            && repository.full_name == format!("{ORGANIZATION}/{}", self.name)
-            && !repository.private
-            && repository
-                .visibility
-                .as_deref()
-                .is_none_or(|value| value == "public")
-            && repository
-                .template_repository
-                .as_ref()
-                .is_none_or(|template| template.id.to_string() == intent.template.id);
-        // The saved creation marker binds the generation request before we know the repository ID.
-        let creation_matches = match expected_id {
-            Some(id) => repository.id.to_string() == id,
-            None => repository.description.as_deref() == Some(intent.description.as_str()),
-        };
-        if identity_matches && creation_matches {
-            Ok(())
-        } else {
-            Err(FailureCode::RepositoryConflict.into())
-        }
     }
 
     async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {

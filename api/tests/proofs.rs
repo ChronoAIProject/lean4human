@@ -315,6 +315,11 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
     assert_eq!(saved.get_str("installationId").unwrap(), INSTALLATION);
     assert_eq!(saved.get_str("repositoryId").unwrap(), REPOSITORY);
     assert_eq!(saved.get_i64("problemNumber").unwrap(), 1);
+    assert_eq!(saved.get_str("researchId").unwrap(), "l4h:1:1:claim:1");
+    assert_eq!(
+        saved.get_str("formalVersionId").unwrap(),
+        "l4h:1:1:formal:1@1"
+    );
     assert_eq!(saved.get_str("targetId").unwrap(), "P");
     assert_eq!(saved.get_str("targetDigest").unwrap(), "sha256:fixture");
     assert_eq!(saved.get_str("baselineSha").unwrap(), BASELINE);
@@ -401,6 +406,30 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
         read(&app, "/api/v1/problems/2/proofs").await.0,
         StatusCode::NOT_FOUND
     );
+    for path in [
+        "/api/v1/problems/L4H-000001/proofs",
+        "/api/v1/problems/l4h:1:1:claim:1/proofs",
+    ] {
+        let (code, alias_history) = read(&app, path).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(alias_history, history);
+    }
+    let large = "l4h:1:1.7:claim:10000000000000000000000000000000000000000";
+    let formal = "l4h:1:1.7:formal:13@2";
+    app.store.db.collection::<Document>("proofProblems").update_one(
+        doc! {"number": 1_i64},
+        doc! {"$unset": {"number": ""}, "$set": {"researchId": large, "formalVersionId": formal}}
+    ).await.unwrap();
+    let path = format!("/api/v1/problems/{large}/proofs");
+    assert_eq!(read(&app, &path).await.1["status"], "unproved");
+    records
+        .update_one(
+            doc! {"proofSha": PROOF, "targetDigest": verified.get_str("targetDigest").unwrap()},
+            doc! {"$set": {"researchId": large, "formalVersionId": formal}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(read(&app, &path).await.1["status"], "proved");
     app.store.db.drop().await.unwrap();
 }
 

@@ -91,7 +91,7 @@ fn present_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Object::deserialize(input).map(Some)
 }
 
-fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
+fn parse_event<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
     }
@@ -131,7 +131,9 @@ fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
 }
 
 struct Registration {
-    number: i64,
+    number: Option<i64>,
+    research_id: String,
+    formal_version_id: String,
     installation_id: String,
     repository_id: String,
     target_id: String,
@@ -141,20 +143,52 @@ struct Registration {
     baseline_sha: String,
 }
 
+pub(crate) fn publication_ids(
+    claim: Option<&str>,
+    formal: Option<&str>,
+    number: Option<i64>,
+) -> Option<(String, String)> {
+    use crate::research_ids::ResearchId;
+    if let (Some(claim), Some(formal)) = (claim, formal) {
+        let c = ResearchId::parse(claim)?;
+        let f = ResearchId::parse(formal)?;
+        if c.kind != "claim" || c.version.is_some() || f.kind != "formal" || f.version.is_none() {
+            return None;
+        }
+        if number.is_some_and(|n| n <= 0 || c.namespace != "1" || c.serial != n.to_string()) {
+            return None;
+        }
+        return Some((claim.to_owned(), formal.to_owned()));
+    }
+    let n = number.filter(|n| *n > 0 && claim.is_none() && formal.is_none())?;
+    Some((
+        format!("l4h:1:1:claim:{n}"),
+        format!("l4h:1:1:formal:{n}@1"),
+    ))
+}
+
 impl Registration {
     fn read(problem: &Document) -> Result<Self> {
         let repository = problem
             .get_document("repository")
             .map_err(|_| BAD_REGISTRY)?;
         let target = problem.get_document("target").map_err(|_| BAD_REGISTRY)?;
-        let number = problem.get_i64("number").map_err(|_| BAD_REGISTRY)?;
+        let number = problem.get_i64("number").ok();
+        let (research_id, formal_version_id) = publication_ids(
+            problem.get_str("researchId").ok(),
+            problem.get_str("formalVersionId").ok(),
+            number,
+        )
+        .ok_or(BAD_REGISTRY)?;
         let baseline_sha = registered_str(target, "baselineSha")?;
-        if number <= 0 || !sha(baseline_sha) {
+        if !sha(baseline_sha) {
             return Err(BAD_REGISTRY);
         }
 
         Ok(Self {
             number,
+            research_id,
+            formal_version_id,
             installation_id: stored_id(repository, "installationId")?,
             repository_id: stored_id(repository, "id")?,
             target_id: registered_str(target, "id")?.to_owned(),
@@ -163,6 +197,24 @@ impl Registration {
             source_delivered: problem.contains_key("sourceDelivery"),
             baseline_sha: baseline_sha.to_owned(),
         })
+    }
+
+    fn pins(&self) -> Document {
+        doc! {"researchId": &self.research_id, "formalVersionId": &self.formal_version_id}
+    }
+
+    fn historical_pin(&self) -> bool {
+        self.number
+            .is_some_and(|n| self.formal_version_id == format!("l4h:1:1:formal:{n}@1"))
+    }
+
+    fn pinned_proofs(&self) -> Document {
+        pinned_filter(
+            self.proof_filter(),
+            self.number,
+            &self.research_id,
+            &self.formal_version_id,
+        )
     }
 
     fn proof_filter(&self) -> Document {
@@ -174,6 +226,50 @@ impl Registration {
             &self.baseline_sha,
         )
     }
+}
+
+pub(crate) fn pinned_filter(
+    mut filter: Document,
+    number: Option<i64>,
+    claim: &str,
+    formal: &str,
+) -> Document {
+    let pins = doc! {"researchId": claim, "formalVersionId": formal};
+    if number.is_some_and(|n| {
+        claim == format!("l4h:1:1:claim:{n}") && formal == format!("l4h:1:1:formal:{n}@1")
+    }) {
+        filter.insert(
+            "$or",
+            [
+                pins,
+                doc! {"researchId": {"$exists": false}, "formalVersionId": {"$exists": false}},
+            ],
+        );
+    } else {
+        filter.extend(pins);
+    }
+    filter
+}
+
+pub(crate) fn proof_pin_match(
+    claim: &str,
+    formal: &str,
+    number: &str,
+    proof_claim: &str,
+    proof_formal: &str,
+) -> Document {
+    let decimal =
+        doc! {"$convert": {"input": number, "to": "string", "onError": null, "onNull": null}};
+    let old_claim = doc! {"$concat": ["l4h:1:1:claim:", &decimal]};
+    let old_formal = doc! {"$concat": ["l4h:1:1:formal:", decimal, "@1"]};
+    doc! {"$let": {"vars": {
+        "boundClaim": {"$ifNull": [claim, &old_claim]}, "boundFormal": {"$ifNull": [formal, &old_formal]}
+    }, "in": {"$or": [
+        {"$and": [{"$eq": [{"$type": proof_claim}, "string"]}, {"$eq": [proof_claim, "$$boundClaim"]},
+                  {"$eq": [proof_formal, "$$boundFormal"]}]},
+        {"$and": [{"$eq": [{"$type": proof_claim}, "missing"]}, {"$eq": [{"$type": proof_formal}, "missing"]},
+                  {"$eq": [{"$type": number}, "long"]}, {"$eq": ["$$boundClaim", old_claim]}, {"$eq": ["$$boundFormal", old_formal]}]}
+    ]}}}
 }
 
 pub(crate) fn proof_binding(
@@ -226,7 +322,7 @@ pub(crate) fn positive_proofs(mut filter: Document) -> Document {
 }
 
 pub(crate) fn proof_lookup_filter() -> Document {
-    let equality = proof_binding(
+    let mut equality = proof_binding(
         "$$installation",
         "$$repo",
         "$$target",
@@ -236,6 +332,13 @@ pub(crate) fn proof_lookup_filter() -> Document {
     .into_iter()
     .map(|(field, binding)| doc! {"$eq": [format!("${field}"), binding]})
     .collect::<Vec<_>>();
+    equality.push(proof_pin_match(
+        "$$claim",
+        "$$formal",
+        "$$number",
+        "$researchId",
+        "$formalVersionId",
+    ));
     positive_proofs(doc! {"$expr": {"$and": equality}})
 }
 
@@ -306,11 +409,37 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Err(BAD_SIGNATURE);
     }
 
-    if headers.get("x-github-event").and_then(|v| v.to_str().ok()) != Some("workflow_run") {
+    let event_type = headers.get("x-github-event").and_then(|v| v.to_str().ok());
+    if event_type == Some("repository") {
+        #[derive(Deserialize)]
+        struct RepositoryEvent {
+            action: String,
+            repository: Object<GithubId>,
+            #[serde(default, deserialize_with = "present_object")]
+            installation: Option<Object<GithubId>>,
+        }
+        let event: RepositoryEvent = parse_event(&body)?;
+        if event.action != "renamed"
+            || event.repository.0.id == 0
+            || (event.installation.is_none() && !repository_signature)
+        {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let updated = app
+            .problem_provisioner
+            .repository_renamed(event.repository.0.id, event.installation.map(|i| i.0.id))
+            .await
+            .map_err(|_| WEBHOOK_UNAVAILABLE)?;
+        return Ok(if updated {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::NO_CONTENT
+        });
+    }
+    if event_type != Some("workflow_run") {
         return Ok(StatusCode::NO_CONTENT);
     }
-
-    let event = parse_workflow_event(&body)?;
+    let event: WorkflowEvent = parse_event(&body)?;
     let Object(run) = event.workflow_run;
     let repository_id = event.repository.0.id;
     let capture_source = event.action == "in_progress"
@@ -430,6 +559,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 async fn store_attempt(app: &App, attempt: &receipt::Attempt<'_>, workflow: u64) -> Result<()> {
     let received = DateTime::now();
     let mut snapshot = attempt.inbox_binding();
+    snapshot.extend(attempt.registration.pins());
     snapshot.extend(doc! {
         "workflowId": workflow.to_string(),
         "receivedAt": received,
@@ -472,9 +602,16 @@ async fn process(
     let key = doc! {"_id": attempt.key()};
     let binding = attempt.inbox_binding();
     let check_snapshot = |saved: &Document, workflow: Option<u64>| {
-        binding
+        let pins = attempt.registration.pins();
+        let matches_pin = pins
             .iter()
-            .all(|(field, value)| saved.get(field) == Some(value))
+            .all(|(key, value)| saved.get(key) == Some(value))
+            || (attempt.registration.historical_pin()
+                && pins.keys().all(|key| !saved.contains_key(key)));
+        matches_pin
+            && binding
+                .iter()
+                .all(|(field, value)| saved.get(field) == Some(value))
             && workflow.is_none_or(|id| saved.get_str("workflowId").ok() == Some(&id.to_string()))
     };
     if let Some(saved) = inbox.find_one(key.clone()).await? {
@@ -519,7 +656,8 @@ async fn process(
     }
     let result = attempt.verify(&access, &app.http, &run, &saved).await;
     let outcome = match result {
-        Ok(evidence) => {
+        Ok(mut evidence) => {
+            evidence.extend(attempt.registration.pins());
             let proved = evidence.get_str("verdict").ok() == Some("proved");
             if proved {
                 app.store
@@ -551,20 +689,26 @@ async fn process(
     Ok(outcome)
 }
 
+fn ready_claim(value: &str) -> Result<Document> {
+    let mut filter = problems::problem_identifier_filter(value).ok_or(MISSING)?;
+    filter.insert("stage", "ready");
+    Ok(filter)
+}
+
 async fn replay_attempt(
     State(app): State<App>,
     headers: HeaderMap,
-    Path((number, run, attempt)): Path<(i64, u64, i64)>,
+    Path((number, run, attempt)): Path<(String, u64, i64)>,
 ) -> Result<Json<ReceiptStatus>> {
     auth::publisher(&app, &headers, axum::http::Method::POST).await?;
-    if number <= 0 || run == 0 || attempt <= 0 {
+    if run == 0 || attempt <= 0 {
         return Err(invalid("invalid_proof_attempt"));
     }
     let problem = app
         .store
         .db
         .collection::<Document>("proofProblems")
-        .find_one(doc! {"number": number, "stage": "ready"})
+        .find_one(ready_claim(&number)?)
         .await?
         .ok_or(MISSING)?;
     let registration = Registration::read(&problem)?;
@@ -664,7 +808,7 @@ async fn refresh_author(
     proof: &mut ProofRecord,
     now: DateTime,
 ) {
-    let mut filter = positive_proofs(registration.proof_filter());
+    let mut filter = positive_proofs(registration.pinned_proofs());
     filter.extend(doc! {
         "proofSha": &proof.proof_sha,
         "pullRequestNumber": &proof.pull_request_number,
@@ -773,19 +917,16 @@ impl ProofRecord {
 
 async fn history(
     State(app): State<App>,
-    Path(number): Path<i64>,
+    Path(number): Path<String>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<History>> {
-    if number <= 0 {
-        return Err(MISSING);
-    }
     if query.after.as_deref().is_some_and(|value| !sha(value)) {
         return Err(invalid("invalid_proof_cursor"));
     }
 
     let problems = app.store.db.collection::<Document>("proofProblems");
     let problem = problems
-        .find_one(doc! {"number": number, "stage": "ready"})
+        .find_one(ready_claim(&number)?)
         .await?
         .ok_or(MISSING)?;
     if problem.get_document("repository").is_ok_and(|repository| {
@@ -807,7 +948,7 @@ async fn history(
     let repository_url =
         problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
     let records = app.store.proof_records().await?;
-    let filter = positive_proofs(registration.proof_filter());
+    let filter = positive_proofs(registration.pinned_proofs());
     let mut page_filter = filter.clone();
     if let Some(after) = &query.after {
         page_filter.insert("proofSha", doc! {"$gt": after});

@@ -28,7 +28,7 @@
       "summary": "Verify the original proof workflow attempt again or recover a missed delivery",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }],
       "parameters": [
-        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "path", "name": "number", "required": true, "description": "Canonical claim ID or historical decimal / L4H alias", "schema": { "type": "string" } },
         { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
         { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
         { "in": "header", "name": "X-Chrono-Expected-Subject", "required": false, "description": "Optional browser account check. Omit this header for signed NyxID proxy calls.", "schema": { "type": "string" } }
@@ -63,7 +63,7 @@
       "operationId": "problemProofHistory",
       "summary": "Read the published target's verified proof history",
       "parameters": [
-        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "path", "name": "number", "required": true, "description": "Canonical claim ID or historical decimal / L4H alias", "schema": { "type": "string" } },
         { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
       ],
       "responses": {

@@ -153,11 +153,11 @@
 - Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及当前管理员角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
-- 所有学科共用同一序列。数据库用 BSON int64 存储题号，显示时在 `L4H-` 后补足至少六位。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。序列允许跳号。
+- 发布时按登记域与对象类型分配正式编号，分别保存命题 ID 与冻结的形式化版本 ID。十进制分量以字符串存储。同一草稿版本并发或重启重送均返回同一对编号。历史 BSON int64 及六位起补的显示号可以继续查询。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
 - 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
 - 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
-- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用数字 `number` 生成 `problem-{number:06}`，并保留 `frozen` 供初始化使用。
+- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录。可表示为历史正整数的根域命题沿用原仓名，其他命题使用带发布记录 ID 的短仓名。取得 GitHub 数字仓库 ID 后按该 ID 恢复，并按冻结的 `frozen` 字段初始化。
 - 后台显示建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。回调只能在证据通过后登记就绪。管理员仍可主动恢复。
 

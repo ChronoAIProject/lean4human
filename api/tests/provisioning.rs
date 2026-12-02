@@ -233,7 +233,9 @@ pub(crate) async fn mock_github(
             assert!(auth.is_empty());
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
-        ("GET", p) if p == format!("/repos/lean4human/{name}") => {
+        ("GET", p)
+            if p == format!("/repos/lean4human/{name}") || p == format!("/repositories/{id}") =>
+        {
             assert!(matches!(
                 auth.as_str(),
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -324,7 +326,7 @@ pub(crate) async fn mock_github(
             assert_eq!(
                 input,
                 json!({
-                    "name": "web", "active": true, "events": ["workflow_run"],
+                    "name": "web", "active": true, "events": ["workflow_run", "repository"],
                     "config": {"url": format!("{PORTAL}/api/github/webhook?publication={publication}"),
                         "content_type": "json", "insecure_ssl": "0"}
                 })
@@ -392,11 +394,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new(mock: Mock) -> Self {
+        Self::with_id(mock, ObjectId::new()).await
+    }
+
+    async fn with_id(mock: Mock, id: ObjectId) -> Self {
         let uri = std::env::var("TEST_MONGODB_URI")
             .expect("set TEST_MONGODB_URI for provisioning acceptance");
         let client = mongodb::Client::with_uri_str(uri).await.unwrap();
-        let id = ObjectId::new();
-        let db = client.database(&format!("chrono_provisioning_{id}"));
+        let db = client.database(&format!("chrono_provisioning_{}", ObjectId::new()));
         let collection = db.collection("proofProblems");
         collection
             .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued", "frozen": {
@@ -834,3 +839,47 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
 
 #[path = "target.rs"]
 pub(crate) mod target_tests;
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn research_only_publication_recovers_by_numeric_repository_id_after_rename() {
+    let id = ObjectId::parse_str("601234567890123456789abc").unwrap();
+    let initial = "problem-record-601234567890123456789abc";
+    let mut mock = Mock::for_repository(initial, REPOSITORY);
+    mock.initial_tree_unavailable = true;
+    let fixture = Fixture::with_id(mock, id).await;
+    let claim = "l4h:1:1.7:claim:10000000000000000000000000000000000000000";
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id": id},
+            doc! {
+                "$unset": {"number": ""}, "$set": {"researchId": claim}
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        failure(&fixture.service().resume(id).await.unwrap()),
+        FailureCode::InitialTreeUnavailable
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        let renamed = "renamed-research";
+        mock.repository.as_mut().unwrap()["full_name"] = json!(format!("lean4human/{renamed}"));
+        mock.target.repository.name = renamed;
+        mock.initial_tree_unavailable = false;
+    }
+    let status = fixture.service().resume(id).await.unwrap();
+    assert!(status.error.is_none(), "{status:?}");
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("researchId").unwrap(), claim);
+    assert!(!saved.contains_key("number"));
+    let repository = saved.get_document("repository").unwrap();
+    assert_eq!(repository.get_str("id").unwrap(), REPOSITORY.to_string());
+    assert_eq!(
+        repository.get_str("url").unwrap(),
+        "https://github.com/lean4human/renamed-research"
+    );
+    fixture.finish(1).await;
+}

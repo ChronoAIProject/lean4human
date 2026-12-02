@@ -14,7 +14,7 @@
 | 管理员发布页 | 指定发布组织的现任 NyxID 管理员 | 填标题、数学陈述和来源，录入带必要 imports、定义、量词的 Lean 目标，保存草稿、预览、发布。发布后看到题号、建仓进度和具体失败步骤。 |
 | 证明记录 | 所有读者 | 已证明题链接到通过验证的确切提交、对应 PR 和 CI 运行，标明 GitHub 提交者、命题版本和验证时间。 |
 
-现有生产门户按正 64 位整数递增发号，显示时在 `L4H-` 后补足六位，仓库使用 `problem-` 加相同数字。生产试点从这个序列分配了 1。已有号码和仓库仍能作为引用入口。[旧版编号及跨越六位的实测](https://github.com/the-omega-institute/lean4human/issues/5#issuecomment-7333118806)
+首版试点按正 64 位整数递增发号，显示时在 `L4H-` 后补足六位，仓库使用 `problem-` 加相同数字。生产试点从这个序列分配了 1。已有号码和仓库仍能作为引用入口。[旧版编号及跨越六位的实测](https://github.com/the-omega-institute/lean4human/issues/5#issuecomment-7333118806)
 
 ## 长期研究如何编号和引用
 
@@ -42,7 +42,7 @@
 ## 管理员点击发布后
 
 1. **冻结本次发布输入。** 服务端从会话取得管理员身份，实时核对配置的 NyxID 组织和 `admin` 角色。以草稿 ID 和版本作为发布幂等键，原子分配并绑定题号，保存发布人、原文、Lean 输入和模板版本。相同草稿的双击或两个并发请求均返回同一条发布记录。
-2. **生成组织仓库。** API 用 App 私钥签发 JWT，换取指定安装的短期 token，再调用 `POST /repos/the-omega-institute/lean4human-prover-template/generate`。目标 `owner=lean4human`，仓名由题号生成，公开，仅复制默认分支。记录 GitHub 返回的数字 repository ID、仓库地址和初始提交。该接口按模板当前默认分支生成，无法传入提交 SHA。比对新仓初始文件树与选定模板版本，确认使用的模板内容。 [模板生成 API](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
+2. **生成组织仓库。** API 用 App 私钥签发 JWT，换取指定安装的短期 token，再调用 `POST /repos/the-omega-institute/lean4human-prover-template/generate`。目标 `owner=lean4human`，可表示为历史正整数的根域题使用原仓名，其他题使用带发布记录 ID 的短仓名。新仓公开，仅复制默认分支。记录 GitHub 返回的数字 repository ID、仓库地址和初始提交。该接口按模板当前默认分支生成，无法传入提交 SHA。比对新仓初始文件树与选定模板版本，确认使用的模板内容。 [模板生成 API](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
 3. **把这个仓变成这道题。** 使用模板约定的初始化入口写入题号和发布输入，模板在固定 Lean 环境中检查目标为合法的封闭 `Prop`，生成待证基线。站点记录目标 ID、摘要、基线 SHA、目标文件和证明入口。题目页从该固定版本展示正式陈述。初始化完成和数学证明通过有各自的结果。
 4. **开放参与。** 读回新仓默认分支、已登记目标和证明入口后，将题目以「待证明」展示在题库。若模板 CI 仍在接入，详情页提示「可提交 PR，证明 CI 接入中」。接通模板的证明完成事件后，网站即可自动更新题目状态。
 5. **从已完成的步骤恢复。** 发布阶段和 GitHub 返回的对象 ID 随步骤落库。安装权限不足、Lean 类型错误时，后台列出失败步骤及可修正项。生成请求超时先按确定仓名和发布记录核对远端归属、来源与结果。证据清楚就接着初始化，结果未知则保留原请求待核对。遇到已有同名仓且无法证明归属时暂停该题，避免覆盖。初始化中断仍使用原题号和原仓。

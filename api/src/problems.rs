@@ -201,6 +201,7 @@ fn with_proof() -> Document {
         "$lookup": {
             "from": "proofRecords",
             "let": {
+                "claim": "$researchId", "formal": "$formalVersionId", "number": "$number",
                 "repo": "$repository.id", "installation": "$repository.installationId",
                 "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha"
             },

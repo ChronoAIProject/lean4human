@@ -25,7 +25,9 @@ const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72
 
 fn registration() -> Registration {
     Registration {
-        number: 1,
+        number: Some(1),
+        research_id: "l4h:1:1:claim:1".into(),
+        formal_version_id: "l4h:1:1:formal:1@1".into(),
         installation_id: "20".into(),
         repository_id: REPOSITORY.to_string(),
         target_id: TARGET.into(),

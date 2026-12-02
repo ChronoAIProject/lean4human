@@ -175,7 +175,10 @@ impl Hook {
         self.id != 0
             && self.name == "web"
             && self.active
-            && self.events == [WORKFLOW_EVENT]
+            && (self.events == [WORKFLOW_EVENT]
+                || (self.events.len() == 2
+                    && self.events.iter().any(|e| e == WORKFLOW_EVENT)
+                    && self.events.iter().any(|e| e == "repository")))
             && self.config.matches(url)
     }
 }
@@ -588,6 +591,20 @@ impl ReadSession<'_> {
         decode(response, StatusCode::OK, error).await.map(Some)
     }
 
+    pub(super) async fn repository_by_id(&self, id: &str) -> Result<Repository, Failure> {
+        if !valid_id(id) {
+            return Err(FailureCode::RepositoryUnavailable.into());
+        }
+        read(
+            self.github
+                .request(Method::GET, &format!("repositories/{id}"))
+                .bearer_auth(&self.token),
+            StatusCode::OK,
+            FailureCode::RepositoryUnavailable,
+        )
+        .await
+    }
+
     pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
         // Read by immutable repository ID so replacement of the name cannot substitute a tree.
         self.github
@@ -781,7 +798,7 @@ impl Session<'_> {
                 .request(Method::POST, &path)
                 .bearer_auth(&token.token)
                 .json(&serde_json::json!({
-                    "name": "web", "active": true, "events": [WORKFLOW_EVENT],
+                    "name": "web", "active": true, "events": [WORKFLOW_EVENT, "repository"],
                     "config": {
                         "url": url.as_str(), "content_type": "json", "insecure_ssl": "0",
                         "secret": settings.secret

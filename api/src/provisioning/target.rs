@@ -345,10 +345,11 @@ async fn workspace_base(
         empty && rebound.get("primary").is_none() && rebound["auto_merge"] == false,
         WORKSPACE,
     )?;
-    rebound["repository"] = json!(repository.full_name);
+    let publication_slug = verified.publication_slug()?;
+    rebound["repository"] = json!(publication_slug);
     let answers = try_join_all(ANSWERS.map(|path| async move {
         let original = file(session, repository, path, initial).await?;
-        rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
+        rebind_answers(&original, publication_slug).map(|bytes| (path, bytes))
     }))
     .await?;
     Ok((rebound, answers))
@@ -393,7 +394,7 @@ async fn rebound_registry(
 ) -> Result<Value, Failure> {
     let registry = workspace_registry(
         &file(session, repository, REGISTRY, head).await?,
-        &repository.full_name,
+        rebound["repository"].as_str().ok_or(WORKSPACE)?,
         &repository.default_branch,
     )?;
     let (descended, _) = tokio::try_join!(
@@ -665,15 +666,8 @@ pub(super) async fn read_ready(
     let target_hash = sha256(&lean);
     require(entry["target_digest"] == target_hash, ADMISSION)?;
 
-    let Some(run) = read_elaboration(
-        session,
-        repository,
-        &head,
-        id,
-        &target_hash,
-        &registry["environment"],
-    )
-    .await?
+    let Some(run) =
+        read_elaboration(session, repository, &head, id, &target_hash, &registry).await?
     else {
         return Ok(None);
     };
@@ -813,7 +807,7 @@ async fn read_owner_admission(
     )?;
     let original = workspace_registry(
         &file(session, repo, REGISTRY, pr_head).await?,
-        &repo.full_name,
+        registry["repository"].as_str().ok_or(WORKSPACE)?,
         &repo.default_branch,
     )?;
     require(
@@ -884,7 +878,7 @@ async fn read_owner_admission(
             && scope["source_sha256"] == source_hash
             && scope["target_digest"] == entry["target_digest"]
             && proposal["schema"] == "mathesis.paper-target-proposal.v1"
-            && proposal["repository"] == repo.full_name
+            && proposal["repository"] == registry["repository"]
             && proposal["target_id"] == id
             && proposal["source"] == *source
             && proposal["source_digest"] == source_hash
@@ -897,7 +891,7 @@ async fn read_owner_admission(
                 .is_some_and(|text| text.as_bytes() == lean)
             && proposal["producer_operation"] == producer
             && audit["schema"] == "mathesis.paper-target-audit.v1"
-            && audit["repository"] == repo.full_name
+            && audit["repository"] == registry["repository"]
             && audit["target_id"] == id
             && audit["source_digest"] == source_hash
             && audit["proposal_digest"] == sha256(canonical_proposal.as_bytes())
@@ -919,7 +913,7 @@ async fn read_elaboration(
     head: &str,
     target: &str,
     target_hash: &str,
-    environment: &Value,
+    registry: &Value,
 ) -> Result<Option<(u64, u64)>, Failure> {
     let tag = format!("paper-elaboration-{head}");
     let response = session
@@ -948,13 +942,11 @@ async fn read_elaboration(
     let attempt = positive(&execution["run_attempt"])?;
     let workflow = positive(&execution["workflow_id"])?;
     let detail: Value = serde_json::from_slice(&elaboration).map_err(|_| ADMISSION)?;
-    let run_url = format!(
-        "https://github.com/{}/actions/runs/{run_id}",
-        repo.full_name
-    );
+    let evidence_slug = record["repository"].as_str().ok_or(ADMISSION)?;
+    let run_url = format!("https://github.com/{evidence_slug}/actions/runs/{run_id}");
     require(
         record["schema"] == "mathesis.paper-elaboration-evidence.v1"
-            && record["repository"] == repo.full_name
+            && (evidence_slug == repo.full_name || record["repository"] == registry["repository"])
             && record["revision"] == head
             && record["harness_revision"] == CHECKER
             && record["elaboration_sha256"] == sha256(&elaboration)
@@ -965,7 +957,7 @@ async fn read_elaboration(
                 .is_some_and(sha256_string)
             && detail["schema"] == "mathesis.target-elaboration.v1"
             && detail["closed_prop_guard"] == true
-            && detail["environment"] == *environment
+            && detail["environment"] == registry["environment"]
             && detail["targets"] == json!({target: target_hash}),
         ADMISSION,
     )?;
@@ -993,7 +985,12 @@ async fn read_elaboration(
             && run["head_repository"]["id"] == repo.id
             && run["head_sha"] == head
             && run["head_branch"] == repo.default_branch
-            && run["html_url"] == run_url
+            && (run["html_url"] == run_url
+                || run["html_url"]
+                    == format!(
+                        "https://github.com/{}/actions/runs/{run_id}",
+                        repo.full_name
+                    ))
             && run["path"] == PROOF_WORKFLOW
             && run["status"] == "completed"
             && run["conclusion"] == "success"

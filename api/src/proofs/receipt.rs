@@ -106,10 +106,12 @@ impl Attempt<'_> {
     pub fn inbox_binding(&self) -> Document {
         let mut binding = self.registration.proof_filter();
         binding.extend(doc! {
-            "problemNumber": self.registration.number,
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
         });
+        if let Some(number) = self.registration.number {
+            binding.insert("problemNumber", number);
+        }
         binding
     }
 
@@ -168,15 +170,16 @@ impl Attempt<'_> {
         }
         let source = serialize_to_document(&suite).map_err(|_| BAD_REGISTRY)?;
         store_attempt(app, self, signed_workflow).await?;
-        let mut filter = self.inbox_binding();
+        let mut filter = self.registration.pinned_proofs();
+        filter.extend(self.inbox_binding());
         filter.extend(doc! {
             "_id": self.key(),
             "workflowId": signed_workflow.to_string(),
             "expiresAt": {"$gt": DateTime::now()},
-            "$or": [
+            "$and": [{"$or": [
                 {"workflowSource": {"$exists": false}},
                 {"workflowSource": &source},
-            ],
+            ]}],
         });
         let saved = app
             .store

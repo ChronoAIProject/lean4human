@@ -542,6 +542,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(
         rows[18],
         json!({
+            "researchId":"l4h:1:1:claim:82", "formalVersionId":"l4h:1:1:formal:82@1",
             "problemNumber":"82", "problemTitle":"Problem 82", "repositoryId":"100",
             "pullRequestNumber":"42", "proofSha": positive,
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
@@ -573,6 +574,23 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(next["contributions"].as_array().unwrap().len(), 1);
     assert_eq!(next["contributions"][0]["pullRequestNumber"], "43");
     assert_eq!(next["nextCursor"], Value::Null);
+
+    let large = "l4h:1:1.7:claim:10000000000000000000000000000000000000000";
+    let formal = "l4h:1:1.7:formal:2@3";
+    app.store.db.collection::<Document>("proofProblems").update_one(
+        doc! {"repository.id": "101"}, doc! {"$unset": {"number": ""}, "$set": {"researchId": large, "formalVersionId": formal}}
+    ).await.unwrap();
+    records
+        .update_many(
+            doc! {"repositoryId": "101"},
+            doc! {"$set": {"researchId": large, "formalVersionId": formal}},
+        )
+        .await
+        .unwrap();
+    let pinned = expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await;
+    assert_eq!(pinned["contributions"][19]["researchId"], large);
+    assert_eq!(pinned["contributions"][19]["formalVersionId"], formal);
+    assert_eq!(pinned["contributions"][19]["problemNumber"], large);
 
     let original = records
         .find_one(doc! {"repositoryId": "100", "proofSha": &positive})

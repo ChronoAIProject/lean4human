@@ -47,7 +47,9 @@ fn cursor_pair(cursor: &str) -> Result<(&str, &str)> {
 struct Row {
     repository_id: String,
     repository_url: String,
-    problem_number: i64,
+    problem_number: Option<i64>,
+    research_id: Option<String>,
+    formal_version_id: Option<String>,
     problem_title: String,
     pull_request_number: String,
     proof_sha: String,
@@ -60,6 +62,8 @@ struct Row {
 pub(crate) struct Contribution {
     repository_id: String,
     problem_number: String,
+    research_id: String,
+    formal_version_id: String,
     problem_title: String,
     pull_request_number: String,
     proof_sha: String,
@@ -73,7 +77,19 @@ impl TryFrom<Row> for Contribution {
 
     fn try_from(row: Row) -> Result<Self> {
         let root = problems::repository_url(&row.repository_url).ok_or(BAD_RECORD)?;
+        let (research_id, formal_version_id) = proofs::publication_ids(
+            row.research_id.as_deref(),
+            row.formal_version_id.as_deref(),
+            row.problem_number,
+        )
+        .ok_or(BAD_RECORD)?;
+        let problem_number = row
+            .problem_number
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| research_id.clone());
         Ok(Self {
+            research_id,
+            formal_version_id,
             commit_url: problems::github_link(&root, ["commit", &row.proof_sha])?,
             pull_request_url: problems::github_link(&root, ["pull", &row.pull_request_number])?,
             run_url: problems::github_link(
@@ -87,7 +103,7 @@ impl TryFrom<Row> for Contribution {
                 ],
             )?,
             repository_id: row.repository_id,
-            problem_number: row.problem_number.to_string(),
+            problem_number,
             problem_title: row.problem_title,
             pull_request_number: row.pull_request_number,
             proof_sha: row.proof_sha,
@@ -124,11 +140,11 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
             "from": "proofProblems",
             "localField": "repositoryId",
             "foreignField": "repository.id",
-            "let": { "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha" },
+            "let": { "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha", "claim": "$researchId", "formal": "$formalVersionId" },
             "pipeline": [
                 { "$match": {
                     "stage": "ready",
-                    "number": { "$type": "long", "$gt": 0_i64 },
+                    "$or": [{"researchId": {"$type": "string"}}, {"number": { "$type": "long", "$gt": 0_i64 }}],
                     "title": { "$type": "string", "$ne": "" },
                     "repository.url": { "$type": "string" },
                     "target.id": { "$type": "string", "$ne": "" },
@@ -138,11 +154,12 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
                         { "$eq": ["$target.id", "$$targetId"] },
                         { "$eq": ["$target.digest", "$$digest"] },
                         { "$eq": ["$target.baselineSha", "$$baseline"] },
+                        proofs::proof_pin_match("$researchId", "$formalVersionId", "$number", "$$claim", "$$formal"),
                     ] },
                 } },
                 { "$sort": { "number": 1 } },
                 { "$limit": 1 },
-                { "$project": { "_id": 0, "number": 1, "title": 1, "repository.url": 1 } },
+                { "$project": { "_id": 0, "number": 1, "researchId": 1, "formalVersionId": 1, "title": 1, "repository.url": 1 } },
             ],
             "as": "problem",
         } },
@@ -150,6 +167,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
         doc! { "$project": {
             "_id": 0,
             "repositoryId": 1, "pullRequestNumber": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
+            "researchId": "$problem.researchId", "formalVersionId": "$problem.formalVersionId",
             "problemNumber": "$problem.number", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
