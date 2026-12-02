@@ -8,7 +8,7 @@ import { messages } from './messages'
 import type { Locale } from './locale'
 import {
   addSubjectFilter, browseProblems, CatalogError, catalogHash, maxSubjectBytes, maxSubjectFilters,
-  problemHash, problemLabel, problemRoute, readProblem, readSubjects, statusFilters,
+  problemHash, problemRoute, readProblem, readSubjects, statusFilters,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -167,9 +167,9 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   const { problems, previousAfter, nextBefore } = result.data
   return <>
     <ol className="catalog-list" aria-label={t.index}>
-      {problems.map(problem => <li className="catalog-row" key={problem.problemId ?? problem.number}>
-        <a href={problemHash(problem.problemId ?? problem.number)} className="catalog-row-link">
-          <span className="catalog-number">{problemLabel(problem.problemId ?? problem.number)}</span>
+      {problems.map(problem => <li className="catalog-row" key={problem.problemId}>
+        <a href={problemHash(problem.problemId)} className="catalog-row-link">
+          <span className="catalog-identifier">{problem.problemId}</span>
           <strong>{problem.title}</strong>
           <Status status={problem.status} text={t[problem.status]} />
           <ArrowUpRight className="catalog-row-arrow" size={16} aria-hidden="true" />
@@ -208,7 +208,7 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <div><span className="catalog-number">{problemLabel(problem.problemId ?? problem.number)}</span><Status status={problem.status} text={t[problem.status]} /></div>
+      <div><span className="catalog-identifier">{problem.problemId}</span><Status status={problem.status} text={t[problem.status]} /></div>
       <h1>{problem.title}</h1>
       {problem.status === 'conflicting' && <p role="status">{t.conflictingHelp}</p>}
       {problem.subjects.length > 0 && <ul className="catalog-tags">
@@ -266,7 +266,7 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     setLoading(true)
     setFailed(false)
     try {
-      const next = await readProblem(problem.problemId ?? problem.number, request.signal,
+      const next = await readProblem(problem.problemId, request.signal,
         disproof ? { disproofBefore: cursor } : { proofBefore: cursor })
       if (request.signal.aborted) return
       setProofs(previous => [...previous, ...(disproof ? next.disproofs : next.proofs)])

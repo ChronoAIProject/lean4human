@@ -47,8 +47,7 @@ fn cursor_pair(cursor: &str) -> Result<(&str, &str)> {
 struct Row {
     repository_id: String,
     repository_url: String,
-    problem_id: Option<String>,
-    problem_number: Option<i64>,
+    problem_id: String,
     problem_title: String,
     pull_request_number: String,
     proof_sha: String,
@@ -60,8 +59,7 @@ struct Row {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Contribution {
     repository_id: String,
-    problem_id: Option<String>,
-    problem_number: Option<String>,
+    problem_id: String,
     problem_title: String,
     pull_request_number: String,
     proof_sha: String,
@@ -75,9 +73,7 @@ impl TryFrom<Row> for Contribution {
 
     fn try_from(row: Row) -> Result<Self> {
         let root = problems::repository_url(&row.repository_url).ok_or(BAD_RECORD)?;
-        let (problem_id, problem_number) =
-            problems::public_identity(row.problem_id, row.problem_number)
-                .map_err(|_| BAD_RECORD)?;
+        let problem_id = problems::public_problem_id(row.problem_id).map_err(|_| BAD_RECORD)?;
         Ok(Self {
             commit_url: problems::github_link(&root, ["commit", &row.proof_sha])?,
             pull_request_url: problems::github_link(&root, ["pull", &row.pull_request_number])?,
@@ -93,7 +89,6 @@ impl TryFrom<Row> for Contribution {
             )?,
             repository_id: row.repository_id,
             problem_id,
-            problem_number,
             problem_title: row.problem_title,
             pull_request_number: row.pull_request_number,
             proof_sha: row.proof_sha,
@@ -151,9 +146,9 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
             "let": { "repo": "$repositoryId", "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha" },
             "pipeline": [
                 { "$match": published },
-                { "$sort": { "problemId": -1, "number": 1, "_id": 1 } },
+                { "$sort": { "problemId": -1 } },
                 { "$limit": 1 },
-                { "$project": { "_id": 0, "problemId": 1, "number": 1, "title": 1, "repository.url": 1 } },
+                { "$project": { "_id": 0, "problemId": 1, "title": 1, "repository.url": 1 } },
             ],
             "as": "problem",
         } },
@@ -161,7 +156,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
         doc! { "$project": {
             "_id": 0,
             "repositoryId": 1, "pullRequestNumber": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
-            "problemId": "$problem.problemId", "problemNumber": "$problem.number", "problemTitle": "$problem.title",
+            "problemId": "$problem.problemId", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
         } },
@@ -169,7 +164,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
         doc! { "$group": {
             "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" },
             "proof": { "$top": {
-                "sortBy": { "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemNumber": 1 },
+                "sortBy": { "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 },
                 "output": "$$ROOT",
             } },
         } },

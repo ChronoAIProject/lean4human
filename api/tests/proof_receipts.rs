@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
 const SLUG: &str = "the-omega-institute/lean4human-prover-example-a008365";
+const PROBLEM_ID: &str = "L4H-20261202-120102-ABCD-DetlefsSequence";
 const REPOSITORY: u64 = 1479996813;
 const RUN: u64 = 46772912669;
 const WORKFLOW: u64 = 437662047;
@@ -23,15 +24,16 @@ const HEAD: &str = "e8dfe6f879e5d286109d14677ed9c1c301467740";
 const TARGET: &str = "detlefs-a008365";
 const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
-fn registration() -> Registration {
-    Registration {
-        identity: ProblemIdentity::LegacyNumber(1),
-        installation_id: "20".into(),
-        repository_id: REPOSITORY.to_string(),
-        target_id: TARGET.into(),
-        target_digest: DIGEST.into(),
-        baseline_sha: BASE.into(),
+fn registration_document() -> Document {
+    doc! {
+        "problemId": PROBLEM_ID, "stage": "ready",
+        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE},
+        "repository": {"id": REPOSITORY.to_string(), "installationId": "20", "url": format!("https://github.com/{SLUG}")}
     }
+}
+
+fn registration() -> Registration {
+    Registration::read(&registration_document()).unwrap()
 }
 
 fn attempt(registration: &Registration) -> Attempt<'_> {
@@ -304,7 +306,7 @@ async fn delayed_first_success_requires_its_own_captured_source_after_second_att
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn verified_disproof_is_public_after_a_failed_rerun_and_legacy_inbox_replay() {
+async fn verified_disproof_is_public_after_a_failed_rerun_and_inbox_replay() {
     receipt_delivery(true, "disproved").await;
 }
 
@@ -439,15 +441,10 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap();
     });
     let binding = registration();
-    let registration_doc = doc! {
-        "number": 1_i64, "stage": "ready",
-        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE},
-        "repository": {"id": REPOSITORY.to_string(), "installationId": "20", "url": format!("https://github.com/{SLUG}")}
-    };
     app.store
         .db
         .collection("proofProblems")
-        .insert_one(registration_doc)
+        .insert_one(registration_document())
         .await
         .unwrap();
     let completed = json!({
@@ -475,7 +472,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let history = || async {
         let response = router(app.clone())
             .oneshot(
-                Request::get("/api/v1/problems/1/proofs")
+                Request::get(format!("/api/v1/problems/{PROBLEM_ID}/proofs"))
                     .body(Body::empty())
                     .unwrap(),
             )

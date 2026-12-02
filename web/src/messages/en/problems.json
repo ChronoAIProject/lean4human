@@ -13,7 +13,7 @@
   "add": "Add",
   "remove": "Remove {subject} filter",
   "search": "Search",
-  "searchHint": "Search by identifier or title",
+  "searchHint": "Search by proposition ID or title",
   "loading": "Loading problems…",
   "unavailable": "The catalog is temporarily unavailable.",
   "invalid": "These search filters are invalid.",

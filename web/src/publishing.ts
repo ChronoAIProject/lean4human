@@ -17,8 +17,7 @@ export type ProblemStage = 'draft' | 'queued' | 'provisioning' | 'ready' | 'fail
 export type ProblemSummary = {
   id: string
   revision: number
-  problemId?: string | null
-  number: string | null
+  problemId: string | null
   stage: ProblemStage
   title: string
 }
