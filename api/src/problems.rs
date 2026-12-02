@@ -25,8 +25,7 @@ const MAX_LEGACY_SUBJECT_CHARS: usize = 80;
 // Eight percent-encoded legacy labels can take 7,680 bytes before keys and other filters.
 const MAX_BROWSE_QUERY_BYTES: usize = 10 * 1024;
 // MongoDB prefilter for stored identifiers. Rust uses problem_ids::valid at the boundary.
-const PROBLEM_ID_PATTERN: &str =
-    r"^L4H-[0-9]{8}-[0-9]{6}-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\z";
+const PROBLEM_ID_PATTERN: &str = r"^L4H-[0-9]{8}-[0-9]{6}-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\z";
 
 #[derive(Default)]
 pub struct PublicProblems {

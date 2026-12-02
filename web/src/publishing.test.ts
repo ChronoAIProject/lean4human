@@ -86,9 +86,10 @@ test('draft and published edits send the correct fields and surface stale revisi
 test('preview uses the draft ObjectId UTC timestamp and reserves the full suffix length', () => {
   const id = '6b1047b5001234567890abcd'
   const preview = (title: string, statementSlug?: string) => draftIdentifierPreview({ title, statementSlug }, id)
-  assert.equal(preview('Additive displacement!').candidate, 'L4H-20261202-163045-ABCD-Additive-displacement')
+  assert.equal(preview('Additive displacement!').candidate, 'L4H-20261202-163045-ABCD-AdditiveDisplacement')
   assert.equal(draftIdentifierPreview({ title: 'A proposition' }).candidate, null)
-  assert.equal(preview('加法').valid, false)
+  assert.equal(preview('加法 n').valid, false)
+  assert.equal(preview('Title', '12-34').valid, false)
   assert.equal(preview('Title', 'A--B').valid, false)
   assert.equal(preview('Title', 'A\n').valid, false)
   const longest = preview('Title', 'a'.repeat(63))

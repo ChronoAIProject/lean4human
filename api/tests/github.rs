@@ -543,7 +543,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(first["githubId"], first_id);
-    assert_eq!(first["nextCursor"], Value::Null);
+    assert_eq!(first["nextCursor"], "101:42");
     let rows = first["contributions"].as_array().unwrap();
     assert_eq!(rows.len(), 20);
     assert_eq!(
@@ -579,7 +579,12 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         200,
     )
     .await;
-    assert_eq!(next["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(next["contributions"].as_array().unwrap().len(), 2);
+    assert_eq!(next["contributions"][1]["pullRequestNumber"], "44");
+    assert_eq!(
+        next["contributions"][1]["runUrl"],
+        "https://github.com/lean4human/second/actions/runs/44/attempts/1"
+    );
     assert_eq!(next["contributions"][0]["pullRequestNumber"], "43");
     assert_eq!(next["nextCursor"], Value::Null);
 

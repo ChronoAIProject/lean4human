@@ -99,7 +99,7 @@
   "input_too_large": "The draft is too large to save.",
   "incomplete_problem": "Enter a title, original statement, and Lean statement.",
   "statementSlug": "English proposition phrase (optional)",
-  "statementSlugHelp": "Use English words and digits with single hyphens between words if needed. Leave blank to use the title’s ASCII words.",
+  "statementSlugHelp": "Use English words and digits with single hyphens between words if needed. For an ASCII title, leave blank to join its words automatically.",
   "slugRemaining": "{count} characters left, allowing for the longest suffix.",
   "statement_slug_too_long": "Shorten the phrase to fit the identifier’s 100-character limit.",
   "invalid_statement_slug": "Enter an English phrase using ASCII letters, digits and single hyphens.",

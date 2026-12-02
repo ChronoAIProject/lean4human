@@ -99,7 +99,7 @@
   "input_too_large": "草稿过大，无法保存。",
   "incomplete_problem": "请填写题名、命题原文和 Lean 陈述。",
   "statementSlug": "英文命题短句（可选）",
-  "statementSlugHelp": "使用英文字母和数字，可用单个连字符分隔。留空时使用标题中的 ASCII 单词。",
+  "statementSlugHelp": "使用英文字母和数字，可用单个连字符分隔。标题为纯 ASCII 时，留空会将标题中的单词首字母大写并拼接。",
   "slugRemaining": "已预留最长后缀所需空间，还可输入 {count} 个字符。",
   "statement_slug_too_long": "请缩短英文短句，使完整题号不超过 100 个字符。",
   "invalid_statement_slug": "请输入使用 ASCII 字母、数字与单个连字符的英文短句。",

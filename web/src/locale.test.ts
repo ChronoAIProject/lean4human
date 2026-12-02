@@ -103,6 +103,7 @@ test('canonical problem links and mixed page cursors preserve the exact long ide
   assert.equal(problemRoute(problemHash(identifier.toLowerCase())).identifier, undefined)
   assert.equal(problemRoute(problemHash(identifier.replace('20261202', '20260230'))).identifier, undefined)
   assert.equal(problemRoute(problemHash(identifier.replace('120102', '240102'))).identifier, undefined)
+  assert.equal(problemRoute(problemHash(identifier.replace('EveryEvenIntegerAboveTwo', '123'))).identifier, undefined)
   for (const size of [4, 6, 8, 10, 12, 14, 16]) {
     const extended = identifier.replace('ABCD', 'A'.repeat(size))
     assert.equal(problemRoute(problemHash(extended)).identifier, extended)

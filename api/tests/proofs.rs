@@ -15,8 +15,7 @@ const AUTHOR: &str = "9007199254741001";
 const BASELINE: &str = "1111111111111111111111111111111111111111";
 const PROOF: &str = "2222222222222222222222222222222222222222";
 const DISPROOF: &str = "3333333333333333333333333333333333333333";
-const CANONICAL_ID: &str =
-    "L4H-20261202-09223372036854775808-EveryEvenIntegerAboveTwoIsASumOfTwoPrimes";
+const CANONICAL_ID: &str = "L4H-20261202-150401-7A3C-EveryEvenIntegerAboveTwoIsASumOfTwoPrimes";
 const WORKFLOW: &str = include_str!("fixtures/proof-workflow.json");
 const PULL: &str = include_str!("fixtures/proof-pull.json");
 
@@ -421,7 +420,7 @@ async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_tar
     ready.remove("number");
     ready.insert("problemId", CANONICAL_ID);
     let mut draft = ready.clone();
-    let draft_id = CANONICAL_ID.replace("09223372036854775808", "09223372036854775809");
+    let draft_id = CANONICAL_ID.replace("7A3C", "7A3D");
     draft.insert("problemId", &draft_id);
     draft.insert("stage", "draft");
     portal

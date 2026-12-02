@@ -138,8 +138,12 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
             {"$eq": ["$target.baselineSha", "$$baseline"]},
         ]},
     });
+    filter.insert(
+        "$and",
+        [doc! {"$or": [proofs::positive_proofs(doc! {}), proofs::negative_proofs(doc! {})]}],
+    );
     vec![
-        doc! { "$match": proofs::positive_proofs(filter) },
+        doc! { "$match": filter },
         doc! { "$lookup": {
             "from": "proofProblems",
             "localField": "repositoryId",
@@ -161,7 +165,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
         } },
-        // Keep one positive result for each repository and PR, using the greatest run and attempt.
+        // Keep one verified result for each repository and PR, using the greatest run and attempt.
         doc! { "$group": {
             "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" },
             "proof": { "$top": {

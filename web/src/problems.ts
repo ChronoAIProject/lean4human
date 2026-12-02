@@ -55,7 +55,7 @@ const legacySubjectCharacters = 80
 
 export function validProblemId(value: string): boolean {
   if (value.length > 100) return false
-  const parts = /^L4H-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])([0-5]\d)([0-5]\d)-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.exec(value)
+  const parts = /^L4H-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])([0-5]\d)([0-5]\d)-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.exec(value)
   if (!parts || parts[0] !== value) return false
   const [, year, month, day] = parts
   if (year === '0000') return false
