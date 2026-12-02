@@ -16,7 +16,7 @@ const REGISTRY: &str = "lean/targets.json";
 const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
 const PUBLICATION_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
-const MANUSCRIPT: &str = "sources/portal-publication.md";
+const MANUSCRIPT: &str = "README.md";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
@@ -188,7 +188,7 @@ fn publication_manuscript(frozen: &Frozen) -> String {
         manuscript.push_str(&format!("\n## {label}\n\n{text}\n"));
     }
     manuscript.push_str(
-        "\n[Portal preparation and Lean input](../lean/preparation/portal-publication/README.md)\n",
+        "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
     );
     manuscript
 }
@@ -211,15 +211,10 @@ pub(super) async fn initialize(
     let parent = reader.initial_commit(repository).await?;
     let initial = &verified.initial_commit_sha;
     let readme = publication_readme(frozen);
-    let manuscript = publication_manuscript(frozen);
+
     let preparation = [
         (PUBLICATION_README, readme.as_bytes()),
         (PUBLICATION_LEAN, lean.as_bytes()),
-    ];
-    let inputs = [
-        preparation[0],
-        preparation[1],
-        (MANUSCRIPT, manuscript.as_bytes()),
     ];
     let saved_publication = verified.publication_commit_sha.as_deref();
     let mut additions = Vec::new();
@@ -277,7 +272,27 @@ pub(super) async fn initialize(
         }
         workspace.registry
     };
-    additions.extend(publication_additions(reader, repository, verified, &parent, &inputs).await?);
+    // Preserve the template guide following the frozen proposition in the repository front.
+    let original_guide = file(reader, repository, MANUSCRIPT, initial).await?;
+    let mut guide = publication_manuscript(frozen).into_bytes();
+    guide.extend_from_slice(b"\n");
+    guide.extend_from_slice(&original_guide);
+    let inputs = [
+        preparation[0],
+        preparation[1],
+        (MANUSCRIPT, guide.as_slice()),
+    ];
+    additions.extend(
+        publication_additions(
+            reader,
+            repository,
+            verified,
+            &parent,
+            &inputs,
+            &original_guide,
+        )
+        .await?,
+    );
     if additions.is_empty() {
         return Ok(Workspace {
             publication_commit: saved_publication.unwrap_or(&parent.sha).to_owned(),
@@ -300,9 +315,16 @@ pub(super) async fn initialize(
     )?;
     let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers).await?;
     require(
-        publication_additions(reader, repository, verified, &commit, &inputs)
-            .await?
-            .is_empty(),
+        publication_additions(
+            reader,
+            repository,
+            verified,
+            &commit,
+            &inputs,
+            &original_guide,
+        )
+        .await?
+        .is_empty(),
         WORKSPACE,
     )?;
     Ok(Workspace {
@@ -459,6 +481,7 @@ async fn publication_additions(
     verified: &VerifiedRepository,
     head: &Commit,
     inputs: &[(&str, &[u8])],
+    original_guide: &[u8],
 ) -> Result<Vec<Value>, Failure> {
     let tree = git_tree(session, repository, &head.commit.tree.sha).await?;
     if head.sha == verified.initial_commit_sha {
@@ -472,10 +495,11 @@ async fn publication_additions(
     let mut additions = Vec::new();
     for (path, expected) in inputs {
         if tree.regular_file(path)? {
-            require(
-                file(session, repository, path, &head.sha).await? == *expected,
-                WORKSPACE,
-            )?;
+            let current = file(session, repository, path, &head.sha).await?;
+            if current != *expected {
+                require(*path == MANUSCRIPT && current == original_guide, WORKSPACE)?;
+                additions.push(addition(path, expected));
+            }
         } else {
             additions.push(addition(path, expected));
         }
@@ -526,7 +550,7 @@ fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
     let mut paths = Vec::new();
     let mut edits = Vec::new();
     let start = |raw: &str| raw.as_ptr() as usize - text.as_ptr() as usize;
-    let generated = [PUBLICATION_README, PUBLICATION_LEAN, MANUSCRIPT];
+    let generated = [PUBLICATION_README, PUBLICATION_LEAN];
     for row in &rows {
         let FileMapPath { path } = serde_json::from_str(row.get()).map_err(|_| WORKSPACE)?;
         require(!path.is_empty(), WORKSPACE)?;
@@ -1189,7 +1213,7 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{publication_row, register_publication, MANUSCRIPT};
+    use super::{publication_row, register_publication, PUBLICATION_LEAN};
     use serde_json::Value;
 
     #[test]
@@ -1220,7 +1244,6 @@ mod tests {
                 "lean/preparation/portal-publication/README.md",
                 "lean/preparation/portal-publication/Target.lean",
                 "lean/targets.json",
-                "sources/portal-publication.md",
                 "tools/ci/harness_check.py",
             ]
         );
@@ -1232,8 +1255,8 @@ mod tests {
     #[test]
     fn rejects_ambiguous_or_conflicting_registrations() {
         for files in [
-            format!(r#"[{{"path":"{MANUSCRIPT}","owner":"other"}}]"#),
-            format!("[{0},{0}]", publication_row(MANUSCRIPT)),
+            format!(r#"[{{"path":"{PUBLICATION_LEAN}","owner":"other"}}]"#),
+            format!("[{0},{0}]", publication_row(PUBLICATION_LEAN)),
             "{}".to_owned(),
         ] {
             let map = format!(r#"{{"schema_version":2,"status":"active","files":{files}}}"#);
