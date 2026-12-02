@@ -29,8 +29,6 @@ fn registration() -> Registration {
         installation_id: "20".into(),
         repository_id: REPOSITORY.to_string(),
         target_id: TARGET.into(),
-        target_kind: "open-question".into(),
-        source_delivered: false,
         target_digest: DIGEST.into(),
         baseline_sha: BASE.into(),
     }

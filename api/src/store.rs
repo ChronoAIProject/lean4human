@@ -18,7 +18,6 @@ pub struct Store {
     problems: OnceCell<Collection<Document>>,
     proof_attempts: OnceCell<Collection<Document>>,
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
-    source_negative_records: OnceCell<Collection<Document>>,
 }
 impl Store {
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
@@ -44,7 +43,6 @@ impl Store {
             problems: OnceCell::new(),
             proof_attempts: OnceCell::new(),
             proof_records: OnceCell::new(),
-            source_negative_records: OnceCell::new(),
         })
     }
     pub async fn problems(&self) -> Result<&Collection<Document>> {
@@ -60,22 +58,6 @@ impl Store {
                                     .name("proof_problem_number".to_owned())
                                     .unique(true)
                                     .partial_filter_expression(doc! {"number": {"$exists": true}})
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    .await?;
-                problems
-                    .create_index(
-                        IndexModel::builder()
-                            .keys(doc! {"sourceDelivery.externalKey": 1})
-                            .options(
-                                IndexOptions::builder()
-                                    .unique(true)
-                                    .partial_filter_expression(
-                                        doc! {"sourceDelivery.externalKey": {"$exists": true}},
-                                    )
-                                    .name("proof_problem_source_delivery".to_owned())
                                     .build(),
                             )
                             .build(),
@@ -198,38 +180,6 @@ impl Store {
                 Ok(coll)
             })
             .await
-    }
-
-    pub async fn source_negative_records(&self) -> Result<&Collection<Document>> {
-        self.source_negative_records
-            .get_or_try_init(|| async {
-                let collection = self.durable_collection("sourceNegativeProofRecords");
-                collection.create_index(IndexModel::builder()
-                .keys(doc! {"repositoryId": 1, "targetDigest": 1, "proofSha": 1, "verdict": 1})
-                .options(IndexOptions::builder().unique(true).build()).build()).await?;
-                Ok(collection)
-            })
-            .await
-    }
-
-    pub async fn insert_source_negative_proof(
-        &self,
-        mut binding: Document,
-        evidence: Document,
-    ) -> Result<()> {
-        let key = doc! {
-            "repositoryId": binding.get_str("repositoryId").expect("proof repository"),
-            "targetDigest": binding.get_str("targetDigest").expect("proof target"),
-            "proofSha": evidence.get_str("proofSha").expect("verified commit"),
-            "verdict": evidence.get_str("verdict").expect("verified outcome"),
-        };
-        binding.extend(evidence);
-        self.source_negative_records()
-            .await?
-            .update_one(key, doc! {"$setOnInsert": binding})
-            .upsert(true)
-            .await?;
-        Ok(())
     }
 
     pub async fn insert_verified_proof(
