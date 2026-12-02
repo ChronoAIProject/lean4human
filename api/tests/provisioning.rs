@@ -9,7 +9,10 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use mongodb::bson::{Bson, Document};
 use serde_json::{json, Value};
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, LazyLock},
+};
 use tokio::{
     sync::{Mutex, Notify},
     task::JoinHandle,
@@ -91,6 +94,8 @@ pub(crate) struct Mock {
     replace_tree: bool,
     has_parent: bool,
     initial_tree_unavailable: bool,
+    initial_commit_errors: VecDeque<StatusCode>,
+    initial_commit_reads: u32,
     hooks_denied: bool,
     hook_create_calls: u32,
     hook_patch_calls: u32,
@@ -276,6 +281,11 @@ pub(crate) async fn mock_github(
                 auth.as_str(),
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
+            mock.initial_commit_reads += 1;
+            if let Some(status) = mock.initial_commit_errors.pop_front() {
+                let request_id = format!("AB:42:{:X}", mock.initial_commit_reads);
+                return (status, [("x-github-request-id", request_id)]).into_response();
+            }
             if mock.initial_tree_unavailable {
                 return StatusCode::CONFLICT.into_response();
             }
@@ -667,6 +677,68 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
     service.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(2).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn first_creation_retries_only_initial_commit_conflicts() {
+    let fixture = Fixture::new(Mock {
+        initial_commit_errors: [StatusCode::CONFLICT].into(),
+        ..Mock::default()
+    })
+    .await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+
+    let fixture = Fixture::new(Mock {
+        initial_commit_errors: [StatusCode::CONFLICT; 4].into(),
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 3);
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "failed");
+    assert!(!saved.contains_key("repository"));
+    let progress = saved.get_document("provisioning").unwrap();
+    assert_eq!(progress.get_str("step").unwrap(), "verifying_initial_tree");
+    assert_eq!(
+        progress.get_str("repositoryId").unwrap(),
+        REPOSITORY.to_string()
+    );
+    assert_eq!(
+        progress.get_document("error").unwrap(),
+        &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:3"}
+    );
+
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 4);
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+
+    let fixture = Fixture::new(Mock {
+        initial_commit_errors: [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY].into(),
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 2);
+    assert_eq!(
+        fixture
+            .saved()
+            .await
+            .get_document("provisioning")
+            .unwrap()
+            .get_document("error")
+            .unwrap(),
+        &doc! {"code": "initial_tree_unavailable", "httpStatus": 502, "requestId": "AB:42:2"}
+    );
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
