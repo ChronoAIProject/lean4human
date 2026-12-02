@@ -22,7 +22,7 @@ time = { version = "0.3", features = ["parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 url = { version = "2", features = ["serde"] }
 utoipa = { package = "meteroid-utoipa", version = "5.6", features = ["axum_extras"] }
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
