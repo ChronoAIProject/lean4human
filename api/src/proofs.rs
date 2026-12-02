@@ -130,15 +130,8 @@ fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
     Ok(event)
 }
 
-enum ProblemIdentity {
-    // The receipt module still names this variant until its paired update lands.
-    #[allow(dead_code)]
-    LegacyNumber(i64),
-    CanonicalId(String),
-}
-
 struct Registration {
-    identity: ProblemIdentity,
+    problem_id: String,
     installation_id: String,
     repository_id: String,
     target_id: String,
@@ -162,7 +155,7 @@ impl Registration {
         }
 
         Ok(Self {
-            identity: ProblemIdentity::CanonicalId(problem_id.to_owned()),
+            problem_id: problem_id.to_owned(),
             installation_id: stored_id(repository, "installationId")?,
             repository_id: stored_id(repository, "id")?,
             target_id: registered_str(target, "id")?.to_owned(),

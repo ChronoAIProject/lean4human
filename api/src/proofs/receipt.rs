@@ -105,10 +105,7 @@ impl Attempt<'_> {
 
     pub fn inbox_binding(&self) -> Document {
         let mut binding = self.registration.proof_filter();
-        match &self.registration.identity {
-            ProblemIdentity::LegacyNumber(number) => binding.insert("problemNumber", *number),
-            ProblemIdentity::CanonicalId(id) => binding.insert("problemId", id),
-        };
+        binding.insert("problemId", &self.registration.problem_id);
         binding.extend(doc! {
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
