@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BACKFILLED: &str = "4444444444444444444444444444444444444444";
+const BOUND_TREE: &str = "5555555555555555555555555555555555555555";
+const BACKFILLED_TREE: &str = "6666666666666666666666666666666666666666";
 pub(crate) const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 const SOURCE_SHA: &str = "2222222222222222222222222222222222222222";
 const ADMISSION_PR_HEAD: &str = "1111111111111111111111111111111111111111";
@@ -16,9 +18,10 @@ const ANSWERS: [&str; 2] = [
 ];
 const TARGET: &str = "lean/targets/example/Target.lean";
 const PROPOSAL: &str = "lean/preparation/example/proposal.json";
-const INPUT_DIR: &str = "lean/preparation/portal-publication";
 const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
 const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
+const MANUSCRIPT: &str = "sources/portal-publication.md";
+const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/example/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
@@ -26,6 +29,18 @@ pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
 pub(super) const LEAN: &str =
     "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
+
+const INITIAL_FILEMAP: &str = r#"{
+  "schema_version": 2,
+  "status": "active",
+  "files": [
+    {"path": ".chrono-harness/FILEMAP.json", "owner": "maintenance", "unknown": {"keep": [1, 2]}},
+    {"path": "lean/targets.json", "owner": "verification"},
+    {"path": "tools/ci/harness_check.py", "owner": "maintenance"}
+  ],
+  "custom": {"files": ["unchanged"], "value": 1.00}
+}
+"#;
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
@@ -42,11 +57,22 @@ pub(crate) struct TargetMock {
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
+    template_without_filemap: bool,
+    filemap_removed: bool,
+    obstructed_source: bool,
     rebound: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
 
 impl TargetMock {
+    pub(super) fn tree(&self) -> &'static str {
+        match self.head() {
+            INITIAL_COMMIT => PINNED_TREE,
+            BACKFILLED => BACKFILLED_TREE,
+            _ => BOUND_TREE,
+        }
+    }
+
     pub(super) fn head(&self) -> &'static str {
         if !self.admitted.is_empty() || self.overwrite_branch {
             ADMITTED
@@ -64,6 +90,21 @@ impl TargetMock {
             std::str::from_utf8(&self.rebound[INPUT_README]).unwrap(),
             &self.rebound[INPUT_LEAN],
         )
+    }
+
+    pub(crate) fn manuscript(&self) -> &str {
+        std::str::from_utf8(&self.rebound[MANUSCRIPT]).unwrap()
+    }
+
+    fn current_filemap(&self) -> Option<&[u8]> {
+        if self.filemap_removed {
+            None
+        } else {
+            self.rebound
+                .get(FILEMAP)
+                .map(Vec::as_slice)
+                .or_else(|| (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes()))
+        }
     }
 
     pub(crate) fn admit(&mut self, lean: &str, statement: &str) {
@@ -154,11 +195,18 @@ impl TargetMock {
             );
             assert_eq!(input["expectedHeadOid"], self.head());
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
-            let expected_paths = if self.head() == INITIAL_COMMIT {
-                vec![REGISTRY, ANSWERS[0], ANSWERS[1], INPUT_README, INPUT_LEAN]
-            } else {
-                vec![INPUT_README, INPUT_LEAN]
-            };
+            let mut expected_paths = Vec::new();
+            if self.head() == INITIAL_COMMIT {
+                expected_paths.extend([REGISTRY, ANSWERS[0], ANSWERS[1]]);
+            }
+            expected_paths.extend(
+                [INPUT_README, INPUT_LEAN, MANUSCRIPT]
+                    .into_iter()
+                    .filter(|path| !self.rebound.contains_key(*path)),
+            );
+            if self.current_filemap().is_some() {
+                expected_paths.push(FILEMAP);
+            }
             assert_eq!(
                 additions
                     .iter()
@@ -191,15 +239,12 @@ impl TargetMock {
                 self.backfilled = true;
             }
             for entry in additions {
-                assert!(self
-                    .rebound
-                    .insert(
-                        entry["path"].as_str().unwrap().into(),
-                        STANDARD
-                            .decode(entry["contents"].as_str().unwrap())
-                            .unwrap(),
-                    )
-                    .is_none());
+                let path = entry["path"].as_str().unwrap();
+                let data = STANDARD
+                    .decode(entry["contents"].as_str().unwrap())
+                    .unwrap();
+                let previous = self.rebound.insert(path.into(), data);
+                assert!(previous.is_none() || path == FILEMAP);
             }
             if self.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -212,25 +257,50 @@ impl TargetMock {
         }
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        if let Some(tree) = path.strip_prefix("git/trees/") {
+            assert_eq!(auth, "Bearer mock-installation-token");
+            assert_eq!(query, Some("recursive=1"));
+            assert!(tree == PINNED_TREE || tree == self.tree());
+            let initial = tree == PINNED_TREE;
+            let mut files = BTreeMap::from([
+                ("lean", ("040000", "tree")),
+                (".chrono-harness", ("040000", "tree")),
+            ]);
+            let has_filemap = if initial {
+                !self.template_without_filemap
+            } else {
+                self.current_filemap().is_some()
+            };
+            if has_filemap {
+                files.insert(FILEMAP, ("100644", "blob"));
+            }
+            if self.obstructed_source {
+                files.insert("sources", ("120000", "blob"));
+            }
+            if !initial {
+                for path in self.rebound.keys().chain(self.admitted.keys()) {
+                    if path == FILEMAP && !has_filemap {
+                        continue;
+                    }
+                    files.insert(path.as_str(), ("100644", "blob"));
+                    for (index, _) in path.match_indices('/') {
+                        files.entry(&path[..index]).or_insert(("040000", "tree"));
+                    }
+                }
+            }
+            return Json(
+                json!({"sha":tree,"truncated":false,"tree":files.into_iter().map(
+                |(path,(mode,kind))| json!({"path":path,"mode":mode,"type":kind})
+            ).collect::<Vec<_>>()}),
+            )
+            .into_response();
+        }
         if let Some(file) = path.strip_prefix("contents/") {
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
-            if (file == INPUT_DIR || file == "lean/preparation") && revision != INITIAL_COMMIT {
-                let prefix = format!("{file}/");
-                return if self
-                    .rebound
-                    .keys()
-                    .chain(self.admitted.keys())
-                    .any(|path| path.starts_with(&prefix))
-                {
-                    Json(json!([])).into_response()
-                } else {
-                    StatusCode::NOT_FOUND.into_response()
-                };
-            }
             let content = match (file, revision) {
                 (REGISTRY, INITIAL_COMMIT) => {
                     let mut initial = registry(TEMPLATE);
@@ -248,7 +318,10 @@ impl TargetMock {
                 (_, INITIAL_COMMIT) if file == ANSWERS[1] => {
                     Some(format!("dev_branch: main\nrepository: {TEMPLATE}\n").into_bytes())
                 }
-                ("lean/targets" | "lean/preparation" | "lean/proofs", INITIAL_COMMIT) => None,
+                (FILEMAP, INITIAL_COMMIT) => {
+                    (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
+                }
+                (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
                 (WORKFLOW, ADMITTED) => {
                     Some(include_bytes!("fixtures/mathesis/paper-proof.yml").to_vec())
                 }
@@ -415,6 +488,8 @@ async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
         let mut mock = fixture.mock.lock().await;
         mock.target.rebound.remove(INPUT_README);
         mock.target.rebound.remove(INPUT_LEAN);
+        mock.target.rebound.remove(MANUSCRIPT);
+        mock.target.rebound.remove(FILEMAP);
         mock.target
             .rebound
             .insert(PROPOSAL.into(), b"maintainer work".to_vec());
@@ -434,7 +509,7 @@ async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
         .await
         .unwrap();
     let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetReadUnavailable);
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
     {
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.target.mutations, 1);
@@ -469,6 +544,95 @@ async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
     assert_eq!(mock.target.rebound[PROPOSAL], b"maintainer work");
     assert_eq!(mock.target.tokens, 2);
     assert_eq!(mock.target.mutations, 2);
+    assert!(mock.target.manuscript().starts_with("# Add zero\n"));
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn older_preparation_gets_registered_and_keeps_its_saved_link() {
+    let fixture = Fixture::new(Mock::default()).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.rebound.remove(MANUSCRIPT);
+        mock.target.rebound.remove(FILEMAP);
+        mock.target.filemap_removed = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.tokens, 1);
+        mock.target.filemap_removed = false;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    let saved = fixture.saved().await;
+    assert_eq!(
+        saved
+            .get_document("repository")
+            .unwrap()
+            .get_str("publicationCommitSha")
+            .unwrap(),
+        BOUND
+    );
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.head(), BACKFILLED);
+    assert_eq!(mock.target.mutations, 2);
+    assert_eq!(mock.target.publication().1, LEAN.as_bytes());
+    let map = std::str::from_utf8(&mock.target.rebound[FILEMAP]).unwrap();
+    let original: String = map
+        .lines()
+        .filter(|line| {
+            ![INPUT_README, INPUT_LEAN, MANUSCRIPT]
+                .iter()
+                .any(|path| line.contains(path))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        original.replace(r#", "verification": {"role": "data", "roots": []}"#, ""),
+        INITIAL_FILEMAP
+    );
+    let document: Value = serde_json::from_str(map).unwrap();
+    for row in document["files"].as_array().unwrap() {
+        if [INPUT_README, INPUT_LEAN, MANUSCRIPT, "lean/targets.json"]
+            .contains(&row["path"].as_str().unwrap())
+        {
+            assert_eq!(row["verification"], json!({"role":"data", "roots":[]}));
+        }
+    }
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            template_without_filemap: true,
+            obstructed_source: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.tokens, 0);
+        mock.target.obstructed_source = false;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.mutations, 1);
+    assert!(!mock.target.rebound.contains_key(FILEMAP));
+    assert!(mock.target.manuscript().starts_with("# Add zero\n"));
     drop(mock);
     fixture.finish(1).await;
 }

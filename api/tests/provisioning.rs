@@ -146,7 +146,8 @@ pub(crate) async fn mock_github(
         .map_or("", |header| header.to_str().unwrap())
         .to_owned();
     assert_eq!(request.headers()["x-github-api-version"], "2022-11-28");
-    let body = to_bytes(request.into_body(), 4096).await.unwrap();
+    let limit = if path == "/graphql" { 2 << 20 } else { 4096 };
+    let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
     let MockRepository { name, id } = mock.target.repository;
     match (method.as_str(), path.as_str()) {
@@ -292,7 +293,7 @@ pub(crate) async fn mock_github(
             let tree = if mock.replace_tree {
                 OTHER_TREE
             } else {
-                PINNED_TREE
+                mock.target.tree()
             };
             let parents = if mock.has_parent {
                 vec![json!({"sha": TEMPLATE_COMMIT})]

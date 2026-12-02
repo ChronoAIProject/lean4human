@@ -842,6 +842,11 @@ async fn admin_publication(interrupt_creation: bool) {
         let (readme, target) = github.target.publication();
         assert_eq!(target, lean_file.as_bytes());
         assert!(readme.contains("**Status: preparing**"));
+        let manuscript = github.target.manuscript();
+        assert!(manuscript.starts_with(&format!(
+            "# {}\n",
+            draft["content"]["title"].as_str().unwrap()
+        )));
         for (heading, field) in [
             ("Title", "title"),
             ("Original statement", "statement"),
@@ -850,6 +855,9 @@ async fn admin_publication(interrupt_creation: bool) {
         ] {
             let value = draft["content"][field].as_str().unwrap().trim_end();
             assert!(readme.contains(&format!("## {heading}\n\n    {value}\n")));
+            if field != "title" {
+                assert!(manuscript.contains(&format!("## {heading}\n\n{value}")));
+            }
         }
     }
     assert_eq!(recovered["content"], draft["content"]);
