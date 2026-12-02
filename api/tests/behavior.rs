@@ -1182,3 +1182,6 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
 
 #[path = "publishing.rs"]
 mod publishing;
+
+#[path = "research.rs"]
+mod research_tests;

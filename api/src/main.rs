@@ -10,6 +10,7 @@ mod provisioning;
 mod publishing;
 mod replay;
 mod research_ids;
+mod research;
 mod store;
 
 use axum::{
@@ -50,6 +51,7 @@ pub struct Application {
     spec: Value,
     pub problem_provisioner: provisioning::ProblemProvisioner,
     store: store::Store,
+    research: research::Versions,
     public_problems: problems::PublicProblems,
     account_contributions: contributions::AccountContributions,
     identity: identity::Verifier,
@@ -120,6 +122,7 @@ impl Application {
             source_publishers: publishing::source_publishers(env)?,
             identity: identity::Verifier::new(env, &store.db, agent_service.as_ref())?,
             store,
+            research: research::Versions::default(),
             public_problems: problems::PublicProblems::default(),
             account_contributions: contributions::AccountContributions::default(),
         }))
@@ -136,6 +139,7 @@ fn router(app: App) -> Router {
         .merge(discussions::routes())
         .merge(problems::routes())
         .merge(publishing::routes())
+        .merge(research::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .merge(proofs::routes())
         .fallback(|| async { MISSING })
