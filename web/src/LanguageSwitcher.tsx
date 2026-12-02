@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Check, ChevronDown, Globe2 } from 'lucide-react'
-import { languageLocation, locales } from './locale'
+import { languageLocation, locales, navigationEvent } from './locale'
 import type { Locale } from './locale'
 
 export function LanguageSwitcher({ locale, label, onSelect }: {
@@ -23,10 +23,12 @@ export function LanguageSwitcher({ locale, label, onSelect }: {
     document.addEventListener('pointerdown', outside)
     window.addEventListener('popstate', close)
     window.addEventListener('hashchange', close)
+    window.addEventListener(navigationEvent, close)
     return () => {
       document.removeEventListener('pointerdown', outside)
       window.removeEventListener('popstate', close)
       window.removeEventListener('hashchange', close)
+      window.removeEventListener(navigationEvent, close)
     }
   }, [])
 

@@ -1,5 +1,6 @@
 import type { AssistantHost, Json, ToolResult, z as schema } from '@chronoai/nyx-assistant-sdk'
 import { destination, discussionRequest, discussionsChanged, DiscussionError, feedHref, feedPath, limits, overLimit, threadHref } from './discussions.ts'
+import { navigateTo } from './locale.ts'
 import type { DiscussionContext, Visibility } from './discussions.ts'
 
 const threads = '/api/v1/threads'
@@ -17,8 +18,8 @@ type Options = {
   request?: typeof fetch
   confirm?: (change: Removal, locale: string, signal: AbortSignal) => Promise<boolean>
   changed?: () => void
-  navigate?: (hash: string) => void
-  currentHash?: () => string
+  navigate?: (href: string) => void
+  currentPath?: () => string
 }
 
 async function confirmDeletion(change: Removal, locale: string, signal: AbortSignal): Promise<boolean> {
@@ -75,7 +76,7 @@ async function confirmDeletion(change: Removal, locale: string, signal: AbortSig
 export function registerDiscussionTools(
   host: Pick<AssistantHost, 'registerTool'>, z: typeof schema, getLocale: () => string, getOwner: () => string | null,
   { request = fetch, confirm = confirmDeletion, changed = () => window.dispatchEvent(new Event(discussionsChanged)),
-    navigate = hash => { window.location.hash = hash }, currentHash = () => window.location.hash }: Options = {},
+    navigate = navigateTo, currentPath = () => window.location.pathname }: Options = {},
 ) {
   const lifecycle = new AbortController()
   const remove: (() => void)[] = []
@@ -156,7 +157,7 @@ export function registerDiscussionTools(
   register('read_thread', 'Read a thread and its current visibility. Omit threadId for the thread open on this page. Use account access for private content and your permissions.',
     z.object({ threadId: id.optional(), access }), async ({threadId, access}, signal) => {
       if (!threadId) {
-        const route = destination(currentHash())
+        const route = destination(currentPath(), getLocale())
         if (!('threadId' in route) || !id.safeParse(route.threadId).success) return failure('no_current_thread', 'Open a discussion thread or supply its ID.')
         threadId = route.threadId
       }
@@ -171,18 +172,18 @@ export function registerDiscussionTools(
       if (Boolean(threadId) === Boolean(space) || (space === 'organization') !== Boolean(orgId)) {
         return failure('invalid_target', 'Choose one thread or one feed. Organization feeds require an orgId.')
       }
-      let hash: string
+      let href: string
       if (threadId) {
         await read(threads + '/' + threadId, access === 'public' ? null : owner(), signal)
-        hash = threadHref(threadId)
+        href = threadHref(getLocale(), threadId)
       } else {
         const feed = { space: space!, orgId }
         if (space !== 'public') await read(feedPath(feed), owner(), signal)
-        hash = feedHref(feed)
+        href = feedHref(getLocale(), feed)
       }
       signal.throwIfAborted()
-      navigate(hash)
-      return success({ opened: hash })
+      navigate(href)
+      return success({ opened: href })
     })
   register('create_thread', 'Create a personal or organization thread with the requested audience and text.', z.object({
     ownerType: z.enum(['personal','organization']), orgId: org.optional(), visibility: audience, title, body,

@@ -13,7 +13,7 @@ body:
     id: outcome
     attributes:
       label: Acceptance criteria / 验收项
-      description: Give each outcome the user can verify its own checkbox. / 使用方能验证的每项结果单独写一行。
+      description: Give each outcome the user can verify its own checkbox, such as `- [ ] The new repository’s issue form shows acceptance criteria`. / 使用方能验证的每项结果单独写一行，例如 `- [ ] 新建仓库的 Issue 表单显示验收项`。
       value: '- [ ] '
     validations:
       required: true

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { docPath, languageLocation, localized, pageHash, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHash, maxSubjectBytes, problemHash, problemLabel, problemRoute } from './problems.ts'
+import { docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemLabel, problemRoute } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -10,40 +10,52 @@ test('the first visit uses English and a returning visit uses the saved language
   assert.equal(resolveRoute(new URL('https://app.test/'), 'other').locale, 'en')
 })
 
-test('an explicit deep link takes precedence over saved language', () => {
-  assert.deepEqual(resolveRoute(new URL('https://app.test/en/#identity'), 'zh'), { locale: 'en', page: 'identity' })
-  assert.deepEqual(resolveRoute(new URL('https://app.test/zh#settings'), 'en'), { locale: 'zh', page: 'studio' })
+test('shareable page links use the explicit language and survive switching back and refreshing', () => {
+  for (const page of portalPages) {
+    const url = new URL(pageHref('zh', page), 'https://app.test')
+    assert.equal(url.hash, '')
+    const route = resolveRoute(url, 'en')
+    assert.equal(route.locale, 'zh')
+    assert.equal(route.page, page)
+    assert.equal(languageLocation(url, 'zh'), url.pathname)
+    const translated = new URL(languageLocation(url, 'en'), url)
+    assert.equal(translated.pathname, pageHref('en', page))
+    assert.equal(resolveRoute(translated, 'zh').page, page)
+    assert.equal(languageLocation(translated, 'zh'), url.pathname)
+    assert.equal(isPortalPath(url.pathname), true)
+  }
+  assert.equal(pageHref('zh', 'overview'), '/zh/overview')
+  assert.equal(pageHref('zh', 'identity'), '/zh/developers/identity')
+  assert.equal(pageHref('en', 'studio'), '/en/studio')
+  for (const path of ['/api/auth/nyxid/login', '/assets/index.js', '/en/other']) assert.equal(isPortalPath(path), false)
 })
 
-test('localizing a legacy OAuth return preserves the status, query parameters and account destination', () => {
-  const url = new URL('https://app.test/?auth=cancelled&source=a%2Fb#account')
-  const { locale, page } = resolveRoute(url, 'zh')
-  assert.equal(page, 'account')
-  assert.equal(languageLocation(url, locale), '/zh/?auth=cancelled&source=a%2Fb#account')
-  url.search = ''
-  assert.equal(languageLocation(url, 'en'), '/en/#account')
-})
-
-test('switching language round-trips each portal page', () => {
-  assert.equal(resolveRoute(new URL('https://app.test/zh/#publishing'), 'en').page, 'publishing')
-  for (const hash of ['', '#studio', '#settings', '#account', '#publishing', '#discussions/thread/123', '#identity', '#developers',
-    '#developers/quickstart', '#developers/identity', '#developers/architecture', '#developers/deployment']) {
-    const original = new URL('https://app.test/en/' + hash)
-    const translated = new URL(languageLocation(original, 'zh'), original)
-    assert.equal(translated.pathname, '/zh/')
-    assert.equal(resolveRoute(original, 'zh').page, resolveRoute(translated, 'en').page)
-    assert.equal(languageLocation(translated, 'en'), original.pathname + original.hash)
+test('published bookmarks and a legacy OAuth return resolve to the canonical path', () => {
+  for (const [before, after] of [
+    ['/?auth=cancelled&source=a%2Fb#account', '/zh/account?auth=cancelled&source=a%2Fb'],
+    ['/zh#settings', '/zh/studio#settings'],
+    ['/zh/#problems/000001', '/zh/problems/000001'],
+    ['/zh/#publishing', '/zh/publishing'],
+    ['/zh/#overview', '/zh/overview'],
+    ['/zh/#studio', '/zh/studio'],
+    ['/zh/#identity', '/zh/developers/identity'],
+    ['/zh/#developers/architecture', '/zh/developers/architecture'],
+    ['/zh/?source=chat#discussions/thread/123', '/zh/discussions/thread/123?source=chat'],
+    ['/zh/#discussions/organization/team%3A1', '/zh/discussions/organization/team%3A1'],
+    ['/zh/account/?source=link#browser-heading', '/zh/account?source=link#browser-heading'],
+    ['/developers/deployment', '/zh/developers/deployment'],
+  ]) {
+    const url = new URL(before, 'https://app.test')
+    assert.equal(languageLocation(url, 'zh'), after)
+    assert.equal(resolveRoute(url, 'zh').page, resolveRoute(new URL(after, url), null).page)
   }
 })
 
-test('developer center routes share the canonical topic hashes and keep the identity alias', () => {
-  const hub = new URL('https://app.test/zh/#developers')
-  assert.deepEqual(resolveRoute(hub, 'en'), { locale: 'zh', page: 'developers' })
-  for (const topic of ['quickstart', 'identity', 'architecture', 'deployment'] as const) {
-    assert.equal(pageHash(topic), '#developers/' + topic)
-    assert.deepEqual(resolveRoute(new URL(pageHash(topic), hub), 'en'), { locale: 'zh', page: topic })
-  }
-  assert.deepEqual(resolveRoute(new URL('#identity', hub), 'en'), { locale: 'zh', page: 'identity' })
+test('changing language keeps the Studio inspector anchor and URL parameters', () => {
+  const bookmark = new URL('https://app.test/zh/?source=preview#settings')
+  const studio = new URL(languageLocation(bookmark, 'zh'), bookmark)
+  assert.equal(studio.pathname, '/zh/studio')
+  assert.equal(languageLocation(studio, 'en'), '/en/studio?source=preview#settings')
 })
 
 test('guide compilation preserves app actions and links to the correct repository anchors', () => {
@@ -55,61 +67,65 @@ test('guide compilation preserves app actions and links to the correct repositor
     '[Section of Identity](identity.zh.md#browser-setup)',
     '[OAuth](../api/oauth.zh.md#client)',
     '[Local section](#verify)',
-    '[Studio](/#studio)',
+    '[Studio](/zh/studio)',
     '[OpenAPI](/api/openapi.json)',
     '[External](https://example.com/docs#task)',
     '[English](quickstart.md)',
   ].join('\n\n'), 'quickstart.zh.md', source)
-  for (const href of ['#developers/identity', '#developers/architecture', '#developers/deployment',
+  for (const href of ['identity', 'architecture', 'deployment',
     source + '/blob/HEAD/docs/identity.zh.md#browser-setup', source + '/blob/HEAD/api/oauth.zh.md#client',
-    source + '/blob/HEAD/docs/quickstart.zh.md#verify', '#studio', '/api/openapi.json', 'https://example.com/docs#task',
-    '/en/#developers/quickstart']) {
+    source + '/blob/HEAD/docs/quickstart.zh.md#verify', '/zh/studio', '/api/openapi.json', 'https://example.com/docs#task',
+    '/en/developers/quickstart']) {
     assert.ok(html.includes('href="' + href + '"'), href)
   }
 })
 
 test('a third registered language uses the same navigation, catalog and documentation rules', () => {
   const languages = { defaultLocale: 'en', locales: [{ code: 'en', label: 'English' }, { code: 'pt-BR', label: 'Português' }] }
-  const url = new URL('https://app.test/pt-BR/#identity')
+  const url = new URL('https://app.test/pt-BR/developers/identity')
   assert.equal(resolveRoute(url, null, languages).locale, 'pt-BR')
   assert.equal(resolveRoute(new URL('https://app.test/'), 'pt-BR', languages).locale, 'pt-BR')
-  assert.equal(resolveRoute(new URL('https://app.test/en/#identity'), 'pt-BR', languages).locale, 'en')
+  assert.equal(resolveRoute(new URL('https://app.test/en/developers/identity'), 'pt-BR', languages).locale, 'en')
   assert.equal(localized({ en: 'guide', 'pt-BR': 'guia' }, 'pt-BR'), 'guia')
   assert.equal(localized({ en: 'guide' }, 'pt-BR'), 'guide')
   assert.equal(docPath('api/README.md', 'pt-BR'), 'api/README.pt-BR.md')
   assert.equal(docPath('api/README.md', 'en'), 'api/README.md')
 })
 
+function catalogRoute(href: string) {
+  return problemRoute(new URL(href, 'https://app.test'))
+}
+
 test('the catalog is the default and a decimal problem link survives a locale switch', () => {
   const root = new URL('https://app.test/')
-  assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'problems' })
+  assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'problems', suffix: '/problems' })
   const number = '9007199254740993'
-  const detail = new URL('/en/' + problemHash(number), root)
+  const detail = new URL(problemHref('en', number), root)
   const translated = new URL(languageLocation(detail, 'zh'), detail)
-  assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems' })
-  assert.equal(problemRoute(translated.hash).identifier, number)
+  assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems', suffix: '/problems/' + number })
+  assert.equal(problemRoute(translated).identifier, number)
   assert.equal(problemLabel(number), 'L4H-' + number)
   assert.equal(problemLabel('1'), 'L4H-000001')
-  assert.equal(problemRoute('#problems/9223372036854775808').identifier, undefined)
-  assert.equal(problemRoute('#problems/L4H-000001').identifier, '1')
+  assert.equal(catalogRoute('/en/problems/9223372036854775808').identifier, undefined)
+  assert.equal(catalogRoute('/en/problems/L4H-000001').identifier, '1')
 })
 
 test('canonical problem links and mixed page cursors preserve the exact long identifier', () => {
   const identifier = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
-  assert.equal(problemRoute(problemHash(identifier)).identifier, identifier)
+  assert.equal(catalogRoute(problemHref('en', identifier)).identifier, identifier)
   assert.equal(problemLabel(identifier), identifier)
-  const hash = catalogHash({ status: 'disproved', q: '', subjects: [], before: identifier })
-  assert.deepEqual(problemRoute(hash).filters, { status: 'disproved', q: '', subjects: [], before: identifier, after: undefined })
-  assert.equal(problemRoute(problemHash(identifier.toLowerCase())).identifier, undefined)
-  assert.equal(problemRoute(problemHash(identifier.replace('20261202', '20260230'))).identifier, undefined)
-  assert.equal(problemRoute(problemHash(identifier.replace('120102', '240102'))).identifier, undefined)
-  assert.equal(problemRoute(problemHash(identifier.replace('EveryEvenIntegerAboveTwo', '123'))).identifier, undefined)
+  const hash = catalogHref('en', { status: 'disproved', q: '', subjects: [], before: identifier })
+  assert.deepEqual(catalogRoute(hash).filters, { status: 'disproved', q: '', subjects: [], before: identifier, after: undefined })
+  assert.equal(catalogRoute(problemHref('en', identifier.toLowerCase())).identifier, undefined)
+  assert.equal(catalogRoute(problemHref('en', identifier.replace('20261202', '20260230'))).identifier, undefined)
+  assert.equal(catalogRoute(problemHref('en', identifier.replace('120102', '240102'))).identifier, undefined)
+  assert.equal(catalogRoute(problemHref('en', identifier.replace('EveryEvenIntegerAboveTwo', '123'))).identifier, undefined)
   for (const size of [4, 6, 8, 10, 12, 14, 16]) {
     const extended = identifier.replace('ABCD', 'A'.repeat(size))
-    assert.equal(problemRoute(problemHash(extended)).identifier, extended)
+    assert.equal(catalogRoute(problemHref('en', extended)).identifier, extended)
   }
   for (const suffix of ['ABC', 'ABCDE', 'abcd', 'GBCD', 'A'.repeat(18)]) {
-    assert.equal(problemRoute(problemHash(identifier.replace('ABCD', suffix))).identifier, undefined)
+    assert.equal(catalogRoute(problemHref('en', identifier.replace('ABCD', suffix))).identifier, undefined)
   }
 })
 
@@ -118,14 +134,15 @@ test('catalog search sends each subject once and leaves cursors as decimal strin
   const link = new URL('https://app.test/en/' + hash)
   const localized = new URL(languageLocation(link, 'zh'), link)
   assert.equal(resolveRoute(localized, 'en').page, 'problems')
-  assert.equal(localized.hash, hash)
+  assert.equal(localized.pathname + localized.search, '/zh/' + hash.slice(1))
+  assert.equal(localized.hash, '')
   const controller = new AbortController()
   const request: typeof fetch = async (url, options) => {
     assert.equal(url, '/api/v1/problems?status=all&q=%239007199254740993&subject=Physics&subject=Statistics&before=9007199254740993')
     assert.equal(options?.signal, controller.signal)
     return Response.json({ problems: [], nextBefore: null, previousAfter: null })
   }
-  assert.deepEqual(await browseProblems(problemRoute(localized.hash).filters, controller.signal, request),
+  assert.deepEqual(await browseProblems(problemRoute(localized).filters, controller.signal, request),
     { problems: [], nextBefore: null, previousAfter: null })
 })
 
@@ -135,13 +152,13 @@ test('published subject links and the picker send complete long names', async ()
   assert.equal(new TextEncoder().encode(longName).length, 192)
   assert.ok(longName.length <= maxSubjectBytes)
 
-  const start = problemRoute('#problems?status=all').filters
-  const tag = catalogHash({ ...start, subjects: [longName] })
-  assert.equal(addSubjectFilter(start, longName), tag)
-  const combined = addSubjectFilter(problemRoute(tag).filters, second)
+  const start = catalogRoute('/en/problems?status=all').filters
+  const tag = catalogHref('en', { ...start, subjects: [longName] })
+  assert.equal(addSubjectFilter('en', start, longName), tag)
+  const combined = addSubjectFilter('en', catalogRoute(tag).filters, second)
   assert.ok(combined)
   const signal = new AbortController().signal
-  for (const [hash, names] of [[tag, [longName]], [combined, [longName, second]]] as const) {
+  for (const [href, names] of [[tag, [longName]], [combined, [longName, second]]] as const) {
     const request: typeof fetch = async (url, options) => {
       const parsed = new URL(String(url), 'https://app.test')
       assert.equal(parsed.pathname, '/api/v1/problems')
@@ -150,15 +167,15 @@ test('published subject links and the picker send complete long names', async ()
       assert.equal(options?.signal, signal)
       return Response.json({ problems: [], nextBefore: null, previousAfter: null })
     }
-    await browseProblems(problemRoute(hash).filters, signal, request)
+    await browseProblems(catalogRoute(href).filters, signal, request)
   }
 
   const legacyName = '🧮'.repeat(80)
-  const legacyLink = addSubjectFilter(start, legacyName)
+  const legacyLink = addSubjectFilter('en', start, legacyName)
   assert.ok(legacyLink)
-  assert.deepEqual(problemRoute(legacyLink).filters.subjects, [legacyName])
-  assert.equal(addSubjectFilter(start, 'A'.repeat(193)), undefined)
+  assert.deepEqual(catalogRoute(legacyLink).filters.subjects, [legacyName])
+  assert.equal(addSubjectFilter('en', start, 'A'.repeat(193)), undefined)
   const eight = { ...start, subjects: Array.from('甲乙丙丁戊己庚辛', suffix => '学'.repeat(63) + suffix) }
-  assert.deepEqual(problemRoute(catalogHash(eight)).filters.subjects, eight.subjects)
-  assert.equal(addSubjectFilter(eight, second), undefined)
+  assert.deepEqual(catalogRoute(catalogHref('en', eight)).filters.subjects, eight.subjects)
+  assert.equal(addSubjectFilter('en', eight, second), undefined)
 })

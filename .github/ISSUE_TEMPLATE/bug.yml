@@ -13,7 +13,7 @@ body:
     id: expected
     attributes:
       label: Expected behavior and acceptance criteria / 预期结果与验收项
-      description: Give each observable outcome its own checkbox. / 每项可观察的预期结果单独写一行。
+      description: Give each observable outcome its own checkbox, such as `- [ ] The command exits nonzero for a missing input path`. / 每项可观察的预期结果单独写一行，例如 `- [ ] 输入不存在的文件路径时，命令返回非零退出码`。
       value: '- [ ] '
     validations:
       required: true

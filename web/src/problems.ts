@@ -1,3 +1,5 @@
+import { pageHref, type Locale } from './locale.ts'
+
 export type ProofStatus = 'unproved' | 'proved' | 'disproved' | 'conflicting'
 export type StatusFilter = ProofStatus | 'all'
 export const statusFilters: StatusFilter[] = ['unproved', 'proved', 'disproved', 'conflicting', 'all']
@@ -73,9 +75,8 @@ function validIdentifier(value: string | null): string | undefined {
   return number
 }
 
-export function problemRoute(hash: string) {
-  const [path, query] = hash.slice(1).split('?', 2)
-  const params = new URLSearchParams(query)
+export function problemRoute(url: URL) {
+  const params = url.searchParams
   const status = params.get('status')
   const filters: ProblemFilters = {
     status: statusFilters.find(filter => filter === status) ?? 'unproved',
@@ -84,7 +85,7 @@ export function problemRoute(hash: string) {
     before: validIdentifier(params.get('before')),
     after: params.has('before') ? undefined : validIdentifier(params.get('after')),
   }
-  const rawIdentifier = path.startsWith('problems/') ? path.slice('problems/'.length) : undefined
+  const rawIdentifier = url.pathname.split('/').slice(3).join('/') || undefined
   return { rawIdentifier, identifier: validIdentifier(rawIdentifier ?? null), filters }
 }
 
@@ -99,25 +100,25 @@ function filterQuery(filters: ProblemFilters) {
   return query ? '?' + query : ''
 }
 
-export function catalogHash(filters: ProblemFilters) {
-  return '#problems' + filterQuery(filters)
+export function catalogHref(locale: Locale, filters: ProblemFilters) {
+  return pageHref(locale, 'problems') + filterQuery(filters)
 }
 
-export function addSubjectFilter(filters: ProblemFilters, input: string) {
+export function addSubjectFilter(locale: Locale, filters: ProblemFilters, input: string) {
   // Use the same whitespace as the API so valid names containing U+FEFF remain exact.
   const subject = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
   if (!subject || filters.subjects.includes(subject) || filters.subjects.length >= maxSubjectFilters) return
   if (/\p{Cc}/u.test(subject) ||
     (new TextEncoder().encode(subject).length > maxSubjectBytes && [...subject].length > legacySubjectCharacters)) return
-  return catalogHash({ ...filters, subjects: [...filters.subjects, subject] })
+  return catalogHref(locale, { ...filters, subjects: [...filters.subjects, subject] })
 }
 
 export function problemLabel(identifier: string) {
   return /^[0-9]+$/.test(identifier) ? 'L4H-' + identifier.padStart(6, '0') : identifier
 }
 
-export function problemHash(identifier: string) {
-  return '#problems/' + encodeURIComponent(validIdentifier(identifier) ?? identifier)
+export function problemHref(locale: Locale, identifier: string) {
+  return pageHref(locale, 'problems') + '/' + encodeURIComponent(validIdentifier(identifier) ?? identifier)
 }
 
 export class CatalogError extends Error {

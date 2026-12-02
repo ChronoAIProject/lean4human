@@ -1,19 +1,9 @@
 @import '@fontsource-variable/inter/wght.css';
 @import '@fontsource-variable/inter-tight/wght.css';
 
-[data-theme="chronoai"] {
-  --bg: #000; --panel: #101113; --panel-raised: #1b1d22; --line: #2e3038;
-  --fg: #fff; --muted: #acaeb8; --subtle: #8a8f9c; --accent: #1d51f6; --on-accent: #fff;
-  --text-accent: #7691ff; --art: 226;
-  --font: 'Inter Variable', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-}
-[data-theme="chronoai"] :is(h1,h2,h3) { font-family: 'Inter Tight Variable', var(--font); }
-.app-page[data-theme="chronoai"] .app-hero { background: #000; border-color: var(--line); }
-.app-page[data-theme="chronoai"] .hero-art { mask-image: none; background: #000; }
-.app-page[data-theme="chronoai"] .orbit { inset: 0; width: 100%; height: 100%; }
-.swatch-chronoai i:first-child { background: #1d51f6; }
-.swatch-chronoai i:nth-child(2) { background: #7691ff; }
-.swatch-chronoai i:nth-child(3) { background: #000; }
+[data-theme="chronoai"] .app-hero { background: var(--bg); border-color: var(--line); }
+[data-theme="chronoai"] .hero-art { mask-image: none; background: var(--bg); }
+[data-theme="chronoai"] .orbit { inset: 0; width: 100%; height: 100%; }
 .wire-corporate { grid-template-columns: 3fr 2fr; grid-template-rows: 1fr 3px 3px; }
 .wire-corporate i { grid-area: 1 / 1 / 2 / 3; background: linear-gradient(90deg, var(--subtle) 55%, var(--text-accent) 55%); }
 .wire-corporate b, .wire-corporate em { grid-column: 1 / -1; }

@@ -24,7 +24,7 @@
 .discussion-actions, .delete-confirm { display: flex; align-items: center; gap: 10px 15px; flex-wrap: wrap; }
 .discussion-page .action-link, .discussion-page .account-link, .discussion-muted a, .discussion-feedback a { color: var(--text-accent); }
 .discussion-page .action-link { border: 0; background: none; padding: 4px 0; font-size: 13px; cursor: pointer; }
-.discussion-page .danger { color: #ffb8ad; }
+.discussion-page .danger { color: var(--danger); }
 .discussion-form { display: grid; gap: 15px; }
 .discussion-form label, .org-select { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
 .discussion-form input, .discussion-form textarea, .discussion-form select, .org-select select { width: 100%; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); padding: 10px 12px; color: var(--fg); font: inherit; }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowUpRight, BookOpen, CircleAlert, LibraryBig, MessagesSquare, PanelsTopLeft, SlidersHorizontal, UserRound } from 'lucide-react'
@@ -18,7 +18,7 @@ import { DeveloperCenter } from './DeveloperCenter'
 import { PublishingPage } from './PublishingPage'
 import { configFile, isAppConfig, storedDraft } from './config'
 import type { AppConfig } from './config'
-import { isDeveloperTopic, languageLocation, pageHash, resolveRoute } from './locale'
+import { isDeveloperTopic, isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, resolveRoute } from './locale'
 import type { Locale, Page } from './locale'
 import { resourceLinks, messages } from './messages'
 import './styles.css'
@@ -41,8 +41,8 @@ function readRoute() {
   try { saved = localStorage.getItem(languageKey) } catch { /* Explicit language URLs also work without storage. */ }
   const url = new URL(location.href)
   const route = resolveRoute(url, saved)
-  const target = languageLocation(url, route.locale)
-  if (target !== url.pathname + url.search + url.hash) history.replaceState(history.state, '', target)
+  const target = '/' + route.locale + route.suffix
+  if (new URL(target, url).href !== url.href) history.replaceState(history.state, '', target)
   document.documentElement.lang = route.locale
   try { localStorage.setItem(languageKey, route.locale) } catch { /* Storage is optional. */ }
   return route
@@ -71,19 +71,21 @@ function Application() {
   useEffect(() => { setServiceChatOwner(null) }, [subject])
 
   useEffect(() => {
-    let previousHash = location.hash
-    function navigate() {
-      setRoute(readRoute())
-      const catalogList = (hash: string) => !hash || /^#problems(?:\?|$)/.test(hash)
-      if (location.hash !== previousHash && location.hash !== '#settings'
-        && !(catalogList(previousHash) && catalogList(location.hash))) window.scrollTo(0, 0)
-      previousHash = location.hash
+    let previousPath = location.pathname
+    function changed() {
+      const route = readRoute()
+      setRoute(route)
+      const updatingFilters = location.pathname === previousPath && route.page === 'problems'
+      if (!location.hash && !updatingFilters) window.scrollTo(0, 0)
+      previousPath = location.pathname
     }
-    window.addEventListener('popstate', navigate)
-    window.addEventListener('hashchange', navigate)
+    window.addEventListener('popstate', changed)
+    window.addEventListener('hashchange', changed)
+    window.addEventListener(navigationEvent, changed)
     return () => {
-      window.removeEventListener('popstate', navigate)
-      window.removeEventListener('hashchange', navigate)
+      window.removeEventListener('popstate', changed)
+      window.removeEventListener('hashchange', changed)
+      window.removeEventListener(navigationEvent, changed)
     }
   }, [])
 
@@ -124,8 +126,7 @@ function Application() {
 
   function selectLanguage(next: Locale) {
     if (locale === next) return
-    history.pushState(null, '', languageLocation(new URL(location.href), next))
-    setRoute(readRoute())
+    navigateTo(languageLocation(new URL(location.href), next))
   }
 
   function save(value: AppConfig) {
@@ -134,10 +135,7 @@ function Application() {
   }
 
   function navigate(page: Page) {
-    const href = pageHash(page)
-    if ((location.hash || '#') !== href) history.pushState(null, '', href)
-    setRoute(readRoute())
-    window.scrollTo(0, 0)
+    navigateTo(pageHref(locale, page))
   }
 
   function select(value: AppConfig) { save(value); setNotice('') }
@@ -186,19 +184,30 @@ function Application() {
   } : null
   const isCatalog = page === 'problems'
   const theme = (page === 'studio' ? draft : base)?.theme ?? 'nyx'
-  return <div className={isCatalog ? "site catalog-site" : "site"} data-theme={theme}>
+  useLayoutEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
+
+  return <div className="site" onClick={event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+    if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
+    if (link.origin !== location.origin || !isPortalPath(link.pathname)) return
+    // Let the browser scroll to same-document anchors and preserve native link gestures.
+    if (link.hash && link.pathname === location.pathname && link.search === location.search) return
+    event.preventDefault()
+    navigateTo(link.pathname + link.search + link.hash)
+  }}>
     <header className="topbar portal-header"><div className="topbar-inner">
-      <a className="brand portal-brand" href="#" aria-label={t.home}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
+      <a className="brand portal-brand" href={pageHref(locale, 'problems')} aria-label={t.home}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
       <nav className="main-nav" aria-label={t.nav}>
-        {pages.map(({ id, icon: Icon }) => <a key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} href={pageHash(id)}><Icon size={15} aria-hidden="true" />{t[id]}</a>)}
+        {pages.map(({ id, icon: Icon }) => <a key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} href={pageHref(locale, id)}><Icon size={15} aria-hidden="true" />{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
         {!isCatalog && <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>}
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
       </div>
     </div></header>
-    {isCatalog ? <ProblemsPage locale={locale} hash={location.hash} />
-      : page === 'discussions' ? <Discussions key={account.session?.user?.subject} locale={locale} hash={location.hash} />
+    {isCatalog ? <ProblemsPage locale={locale} url={new URL(location.href)} />
+      : page === 'discussions' ? <Discussions key={account.session?.user?.subject} locale={locale} pathname={location.pathname} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : page === 'account' ? <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />

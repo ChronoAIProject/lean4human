@@ -1,3 +1,6 @@
+import { pageHref } from './locale.ts'
+import type { Locale } from './locale.ts'
+
 export type Visibility = 'public' | 'private' | 'internal'
 export const discussionsChanged = 'chrono-discussions-changed'
 export type Actor = { subject: string; name: string | null }
@@ -22,10 +25,12 @@ export type Reply = {
 export type Feed = { space: 'public' | 'personal' | 'organization'; orgId?: string }
 export type Destination = Feed | { threadId: string } | { invalid: true }
 
-export function destination(hash: string): Destination {
-  const [section, part, encoded, ...extra] = hash.split('/')
-  if (section !== '#discussions' || extra.length) return { invalid: true }
-  if (!part && !encoded) return { space: 'public' }
+export function destination(pathname: string, locale: Locale): Destination {
+  const base = pageHref(locale, 'discussions')
+  if (pathname === base) return { space: 'public' }
+  if (!pathname.startsWith(base + '/')) return { invalid: true }
+  const [part, encoded, ...extra] = pathname.slice(base.length + 1).split('/')
+  if (extra.length) return { invalid: true }
   if (part === 'personal' && !encoded) return { space: 'personal' }
   if (part === 'organization' && !encoded) return { space: 'organization' }
   let id = ''
@@ -36,12 +41,15 @@ export function destination(hash: string): Destination {
   return { invalid: true }
 }
 
-export function feedHref({ space, orgId }: Feed): string {
-  if (space === 'public') return '#discussions'
-  return '#discussions/' + space + (space === 'organization' && orgId ? '/' + encodeURIComponent(orgId) : '')
+export function feedHref(locale: Locale, { space, orgId }: Feed): string {
+  const base = pageHref(locale, 'discussions')
+  if (space === 'public') return base
+  return base + '/' + space + (space === 'organization' && orgId ? '/' + encodeURIComponent(orgId) : '')
 }
 
-export function threadHref(id: string): string { return '#discussions/thread/' + encodeURIComponent(id) }
+export function threadHref(locale: Locale, id: string): string {
+  return pageHref(locale, 'discussions') + '/thread/' + encodeURIComponent(id)
+}
 
 export function feedPath({ space, orgId }: Feed): string {
   const args = new URLSearchParams({ space })

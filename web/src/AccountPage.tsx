@@ -6,7 +6,7 @@ import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, resourceLinks } from './messages'
-import { pageHash } from './locale'
+import { pageHref } from './locale'
 import type { Locale } from './locale'
 
 export function Account({ config, locale, account, serviceChat, changeChat }: {
@@ -39,7 +39,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   }
 
   return <main className="shell account">
-    <a className="back-link" href="#"><ArrowLeft size={13} /> {copy.overview}</a>
+    <a className="back-link" href={pageHref(locale, 'overview')}><ArrowLeft size={13} /> {copy.overview}</a>
     <h1>{copy.title}</h1>
     {notice && <p className="notice" role="status">{copy[notice]}</p>}
     {githubOutcome && <p className="notice" role="status">{copy[githubOutcome]}</p>}
@@ -58,7 +58,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
             <dt>{copy.accountId}</dt><dd><code>{session.user.subject}</code></dd>
           </dl>
           <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} />{leaving ? copy.signingOut : copy.signOut}</button>
-          <div className="account-links"><a href={pageHash('publishing')}>{messages(locale, 'publishing').heading}</a></div>
+          <div className="account-links"><a href={pageHref(locale, 'publishing')}>{messages(locale, 'publishing').heading}</a></div>
         </> : session.enabled ? <>
           <p>{copy.signInDescription.replace('{appName}', () => displayName)}</p>
           <a className="primary-button" id="nyxid-sign-in" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}><LogIn size={15} /> {copy.signIn}</a>
@@ -90,7 +90,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         </> : <p>{copy.registrationDescription}</p>}
         <div className="account-links">
           <a href={links.openapi} target="_blank" rel="noreferrer"><Braces size={16} /> {copy.openapi} <ArrowUpRight size={14} /></a>
-          <a href={pageHash('identity')}><BookOpen size={16} /> {copy.guide}</a>
+          <a href={pageHref(locale, 'identity')}><BookOpen size={16} /> {copy.guide}</a>
         </div>
       </section>
     </div>

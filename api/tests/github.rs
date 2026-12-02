@@ -261,7 +261,7 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
     for wrong in [&other, &renewed, &HeaderMap::new()] {
         assert_eq!(
             github_callback(&app, wrong, &state, "code=same-flow").await,
-            "/en/?github=failed#account"
+            "/en/account?github=failed"
         );
     }
     let mut foreign = ada.clone();
@@ -274,7 +274,7 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
         Value::Null,
     )
     .await;
-    assert_eq!(response["location"], "/en/?github=failed#account");
+    assert_eq!(response["location"], "/en/account?github=failed");
     assert_eq!(calls.exchanged.load(SeqCst), 0);
 
     let (a, b) = tokio::join!(
@@ -284,8 +284,8 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
     assert_eq!(
         std::collections::BTreeSet::from([a.as_str(), b.as_str()]),
         std::collections::BTreeSet::from([
-            "/zh/?github=linked#account",
-            "/en/?github=failed#account",
+            "/zh/account?github=linked",
+            "/en/account?github=failed",
         ])
     );
     assert_eq!(calls.exchanged.load(SeqCst), 1);
@@ -293,11 +293,11 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
     let cancelled = github_start(&app, &ada, &calls, "cancelled").await;
     assert_eq!(
         github_callback(&app, &ada, &cancelled, "error=access_denied").await,
-        "/zh/?github=cancelled#account"
+        "/zh/account?github=cancelled"
     );
     assert_eq!(
         github_callback(&app, &ada, &cancelled, "code=cancelled").await,
-        "/en/?github=failed#account"
+        "/en/account?github=failed"
     );
 
     let expired = github_start(&app, &ada, &calls, "expired").await;
@@ -312,17 +312,17 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
         .unwrap();
     assert_eq!(
         github_callback(&app, &ada, &expired, "code=expired").await,
-        "/en/?github=failed#account"
+        "/en/account?github=failed"
     );
     assert_eq!(calls.exchanged.load(SeqCst), 1);
     let malformed = github_start(&app, &renewed, &calls, "non-numeric-id").await;
     assert_eq!(
         github_callback(&app, &renewed, &malformed, "code=non-numeric-id").await,
-        "/zh/?github=failed#account"
+        "/zh/account?github=failed"
     );
     assert_eq!(
         github_callback(&app, &renewed, &malformed, "code=non-numeric-id").await,
-        "/en/?github=failed#account"
+        "/en/account?github=failed"
     );
     assert_eq!(calls.exchanged.load(SeqCst), 2);
 
@@ -330,7 +330,7 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
         let state = github_start(&app, &ada, &calls, code).await;
         assert_eq!(
             github_callback(&app, &ada, &state, &format!("code={code}")).await,
-            "/zh/?github=failed#account"
+            "/zh/account?github=failed"
         );
     }
     assert_eq!(calls.redirected.load(SeqCst), 0);
@@ -353,12 +353,12 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
         github_callback(&app, &first, &first_state, "code=first"),
         github_callback(&app, &second, &second_state, "code=second"),
     );
-    let (winner, loser, subject) = if a.ends_with("linked#account") {
-        assert_eq!(b, "/zh/?github=conflict#account");
+    let (winner, loser, subject) = if a.ends_with("linked") {
+        assert_eq!(b, "/zh/account?github=conflict");
         (&first, &second, "one")
     } else {
-        assert_eq!(a, "/zh/?github=conflict#account");
-        assert_eq!(b, "/zh/?github=linked#account");
+        assert_eq!(a, "/zh/account?github=conflict");
+        assert_eq!(b, "/zh/account?github=linked");
         (&second, &first, "two")
     };
     let mapping = |login| json!({"githubId":"9007199254740993","login":login});
@@ -374,12 +374,12 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     let rename_state = github_start(&app, winner, &calls, "rename").await;
     assert_eq!(
         github_callback(&app, winner, &rename_state, "code=rename").await,
-        "/zh/?github=linked#account"
+        "/zh/account?github=linked"
     );
     let other_state = github_start(&app, winner, &calls, "other-account").await;
     assert_eq!(
         github_callback(&app, winner, &other_state, "code=other-account").await,
-        "/zh/?github=conflict#account"
+        "/zh/account?github=conflict"
     );
 
     let fresh = browser(&app, subject, None);
@@ -414,7 +414,7 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     let new_owner = github_start(&app, loser, &calls, "transfer").await;
     assert_eq!(
         github_callback(&app, loser, &new_owner, "code=transfer").await,
-        "/zh/?github=linked#account"
+        "/zh/account?github=linked"
     );
     app.store.db.drop().await.unwrap();
 }
@@ -530,7 +530,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let state = github_start(&app, &ada, &calls, "rename").await;
     assert_eq!(
         github_callback(&app, &ada, &state, "code=rename").await,
-        "/zh/?github=linked#account"
+        "/zh/account?github=linked"
     );
     for session in [&other, &other_issuer] {
         assert_eq!(
@@ -608,7 +608,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let state = github_start(&app, &ada, &calls, "other-account").await;
     assert_eq!(
         github_callback(&app, &ada, &state, "code=other-account").await,
-        "/zh/?github=linked#account"
+        "/zh/account?github=linked"
     );
     let rebound = expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await;
     assert_eq!(rebound["githubId"], alternate_id);

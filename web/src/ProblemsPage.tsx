@@ -5,10 +5,10 @@ import {
   CircleDashed, CircleX, Code2, GitCommitHorizontal, LibraryBig, Search, TriangleAlert, X,
 } from 'lucide-react'
 import { messages } from './messages'
-import type { Locale } from './locale'
+import { navigateTo, pageHref, type Locale } from './locale'
 import {
-  addSubjectFilter, browseProblems, CatalogError, catalogHash, maxSubjectBytes, maxSubjectFilters,
-  problemHash, problemLabel, problemRoute, readProblem, readSubjects, statusFilters,
+  addSubjectFilter, browseProblems, CatalogError, catalogHref, maxSubjectBytes, maxSubjectFilters,
+  problemHref, problemLabel, problemRoute, readProblem, readSubjects, statusFilters,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -37,8 +37,8 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   return { result, retry }
 }
 
-export function ProblemsPage({ locale, hash }: { locale: Locale; hash: string }) {
-  const route = problemRoute(hash)
+export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
+  const route = problemRoute(url)
   if (route.rawIdentifier !== undefined) {
     return <ProblemArticle key={route.identifier ?? 'missing'} identifier={route.identifier} locale={locale} />
   }
@@ -58,14 +58,14 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
     return () => request.abort()
   }, [])
   const start = { ...filters, before: undefined, after: undefined }
-  const activeQuery = catalogHash(filters)
+  const activeQuery = catalogHref(locale, filters)
   return <main className="problem-index catalog-frame">
     <section className="catalog-hero" aria-labelledby="catalog-title">
       <div className="catalog-geometry" aria-hidden="true"><i /><i /><i /><b /></div>
       <div className="catalog-hero-copy">
         <h1 id="catalog-title">{t.title}</h1>
         <p>{t.intro}</p>
-        <button className="catalog-primary" onClick={() => {
+        <button className="primary-button" onClick={() => {
           results.current?.focus({ preventScroll: true })
           results.current?.scrollIntoView({ block: 'start' })
         }}>{t.browse} <ArrowDown size={15} aria-hidden="true" /></button>
@@ -77,7 +77,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
         <nav aria-label={t.status}>
           {statusFilters.map(status => {
             const Icon = statusIcons[status]
-            return <a key={status} href={catalogHash({ ...start, status })}
+            return <a key={status} href={catalogHref(locale, { ...start, status })}
               aria-current={filters.status === status ? 'true' : undefined}>
               <Icon size={16} aria-hidden="true" />{t[status]}
             </a>
@@ -101,7 +101,7 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
   const [query, setQuery] = useState(filters.q)
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    location.hash = catalogHash({ ...filters, q: query.trim() })
+    navigateTo(catalogHref(locale, { ...filters, q: query.trim() }))
   }
   return <form className="catalog-search" onSubmit={search} role="search" aria-label={t.search}>
     <Search size={18} aria-hidden="true" />
@@ -116,10 +116,10 @@ function SubjectPicker({ locale, filters, available }: {
 }) {
   const t = messages(locale, 'problems')
   const [subject, setSubject] = useState('')
-  const href = addSubjectFilter(filters, subject)
+  const href = addSubjectFilter(locale, filters, subject)
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (href) location.hash = href
+    if (href) navigateTo(href)
   }
   return <div className="catalog-subjects">
     <h2><label htmlFor="catalog-subject">{t.subjects}</label></h2>
@@ -134,7 +134,7 @@ function SubjectPicker({ locale, filters, available }: {
     {filters.subjects.length > 0 && <ul className="catalog-tags">
       {filters.subjects.map(name => <li key={name}><a
         aria-label={t.remove.replace('{subject}', name)}
-        href={catalogHash({ ...filters, subjects: filters.subjects.filter(subject => subject !== name) })}
+        href={catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== name) })}
       >{name}<X size={12} aria-hidden="true" /></a></li>)}
     </ul>}
   </div>
@@ -150,7 +150,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     const invalid = result.error instanceof CatalogError && result.error.status === 400
     return <div className="catalog-message" role="alert">
       <h3>{invalid ? t.invalid : t.unavailable}</h3>
-      {invalid ? <a href={catalogHash(reset)}>{t.clear} <ArrowRight size={15} aria-hidden="true" /></a>
+      {invalid ? <a href={catalogHref(locale, reset)}>{t.clear} <ArrowRight size={15} aria-hidden="true" /></a>
         : <button onClick={retry}>{t.retry}</button>}
     </div>
   }
@@ -160,7 +160,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
       <BookOpen size={24} aria-hidden="true" />
       <h3>{narrowed ? t.noMatches : t[filters.status + 'Empty']}</h3>
       {filters.status !== 'all' || narrowed
-        ? <a href={catalogHash(reset)}>{t.viewAll} <ArrowRight size={15} aria-hidden="true" /></a>
+        ? <a href={catalogHref(locale, reset)}>{t.viewAll} <ArrowRight size={15} aria-hidden="true" /></a>
         : <p>{t.emptyNote}</p>}
     </div>
   }
@@ -168,7 +168,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   return <>
     <ol className="catalog-list" aria-label={t.index}>
       {problems.map(problem => <li className="catalog-row" key={problem.problemId ?? problem.number}>
-        <a href={problemHash(problem.problemId ?? problem.number)} className="catalog-row-link">
+        <a href={problemHref(locale, problem.problemId ?? problem.number)} className="catalog-row-link">
           <span className="catalog-number">{problemLabel(problem.problemId ?? problem.number)}</span>
           <strong>{problem.title}</strong>
           <Status status={problem.status} text={t[problem.status]} />
@@ -176,14 +176,14 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
         </a>
         {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
           {problem.subjects.map(subject => <li key={subject}><a
-            href={catalogHash({ ...filters, subjects: [subject], before: undefined, after: undefined })}
+            href={catalogHref(locale, { ...filters, subjects: [subject], before: undefined, after: undefined })}
           >{subject}</a></li>)}
         </ul>}
       </li>)}
     </ol>
     {(previousAfter || nextBefore) && <nav className="catalog-pagination" aria-label={t.pagination}>
-      {previousAfter && <a href={catalogHash({ ...filters, before: undefined, after: previousAfter })}><ArrowLeft size={15} aria-hidden="true" />{t.previous}</a>}
-      {nextBefore && <a href={catalogHash({ ...filters, before: nextBefore, after: undefined })}>{t.next}<ArrowRight size={15} aria-hidden="true" /></a>}
+      {previousAfter && <a href={catalogHref(locale, { ...filters, before: undefined, after: previousAfter })}><ArrowLeft size={15} aria-hidden="true" />{t.previous}</a>}
+      {nextBefore && <a href={catalogHref(locale, { ...filters, before: nextBefore, after: undefined })}>{t.next}<ArrowRight size={15} aria-hidden="true" /></a>}
     </nav>}
   </>
 }
@@ -193,7 +193,7 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
   const [load] = useState(() => (signal: AbortSignal) =>
     identifier ? readProblem(identifier, signal) : Promise.reject(new CatalogError(404)))
   const { result, retry } = useCatalogRequest(load)
-  const back = <a className="catalog-back" href="#problems"><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
+  const back = <a className="catalog-back" href={pageHref(locale, 'problems')}><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
   if (!result || 'error' in result) {
     const missing = result?.error instanceof CatalogError && result.error.status === 404
     return <main className="catalog-frame catalog-article">
@@ -212,7 +212,7 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
       <h1>{problem.title}</h1>
       {problem.status === 'conflicting' && <p role="status">{t.conflictingHelp}</p>}
       {problem.subjects.length > 0 && <ul className="catalog-tags">
-        {problem.subjects.map(subject => <li key={subject}><a href={catalogHash({ status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
+        {problem.subjects.map(subject => <li key={subject}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
       </ul>}
     </header>
     <div className="problem-detail-grid">
@@ -238,7 +238,7 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
       <aside className="problem-sidebar">
         <section>
           <h2>{t.participate}</h2>
-          <a className="catalog-primary" href={problem.repository.contributionUrl ?? problem.repository.proofUrl}>
+          <a className="primary-button" href={problem.repository.contributionUrl ?? problem.repository.proofUrl}>
             {problem.repository.contributionUrl ? t.contributeProof : t.proofFile}<ArrowUpRight size={16} aria-hidden="true" />
           </a>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>

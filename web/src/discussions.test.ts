@@ -5,16 +5,16 @@ import type { DiscussionContext } from './discussions.ts'
 import { languageLocation, resolveRoute } from './locale.ts'
 
 test('feed and thread links remain scoped when switching languages or sharing', () => {
-  const href = threadHref('thread-123')
-  const url = new URL('https://app.test/en/' + href)
+  const href = threadHref('en', 'thread-123')
+  const url = new URL(href, 'https://app.test')
   assert.equal(resolveRoute(url, null).page, 'discussions')
-  assert.equal(languageLocation(url, 'zh'), '/zh/' + href)
-  assert.deepEqual(destination(href), { threadId: 'thread-123' })
+  assert.equal(languageLocation(url, 'zh'), '/zh/discussions/thread/thread-123')
+  assert.deepEqual(destination(href, 'en'), { threadId: 'thread-123' })
   const feed = { space: 'organization' as const, orgId: 'org:a' }
-  assert.deepEqual(destination(feedHref(feed)), feed)
+  assert.deepEqual(destination(feedHref('zh', feed), 'zh'), feed)
   assert.equal(feedPath(feed), '/api/v1/threads?space=organization&orgId=org%3Aa')
-  for (const bad of ['#discussions/thread', '#discussions/thread/a%2Fb', '#discussions/thread/%', '#discussions/thread/..']) {
-    assert.deepEqual(destination(bad), { invalid: true })
+  for (const bad of ['/en/discussions/thread', '/en/discussions/thread/a%2Fb', '/en/discussions/thread/%', '/en/discussions/thread/..']) {
+    assert.deepEqual(destination(bad, 'en'), { invalid: true })
   }
 })
 

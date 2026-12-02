@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { pageHash } from './locale'
+import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { problemHash, problemLabel } from './problems'
+import { problemHref, problemLabel } from './problems'
 import { draftIdentifierPreview, parseSubjects, publishingApi, PublishingError } from './publishing'
 import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -25,7 +25,7 @@ export function PublishingPage({ account, locale }: { account: BrowserAccount; l
       <button className="secondary-button" onClick={account.refresh}>{copy.retry}</button></>
       : !account.session ? <p role="status">{copy.loading}</p>
       : !account.session.user ? <><p>{copy.signInRequired}</p>
-        <a href={pageHash('account')} className="primary-button">{copy.account}</a></>
+        <a href={pageHref(locale, 'account')} className="primary-button">{copy.account}</a></>
       : <Editor key={account.session.user.subject} copy={copy} locale={locale} subject={account.session.user.subject} />}
   </main>
 }
@@ -122,7 +122,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
   const identifierPreview = draft && content ? draftIdentifierPreview(content, row?.id) : undefined
   const invalidSlug = Boolean(content?.statementSlug && !identifierPreview?.valid && draft)
   const publicLink = row?.stage === 'ready' && identifier
-    ? new URL('/' + locale + '/' + problemHash(identifier), window.location.origin).href
+    ? new URL(problemHref(locale, identifier), window.location.origin).href
     : undefined
   const canPublish = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
     row.content.statement.trim() && row.content.leanStatement.trim() && identifierPreview?.candidate

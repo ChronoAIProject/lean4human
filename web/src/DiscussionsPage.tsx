@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowLeft, ChevronRight, Globe2, LockKeyhole, MessageSquare, Plus, UsersRound } from 'lucide-react'
 import { messages } from './messages'
+import { navigateTo, pageHref } from './locale'
 import type { Locale } from './locale'
 import {
   appendPage, canPost, canPublish, destination, discussionRequest, discussionsChanged, errorKey, feedHref, feedPath, limits, overLimit, threadHref,
@@ -51,10 +52,10 @@ function useWrite() {
   return { write, pending, error }
 }
 
-function Feedback({ t, error, retry }: { t: Copy; error: string; retry?: () => void }) {
+function Feedback({ t, locale, error, retry }: Props & { error: string; retry?: () => void }) {
   return <div className="discussion-feedback" role="alert">
     <p>{t[error]}</p>
-    {(error === 'orgLogin' || error === 'signInRequired') && <a href="#account">{t.account}</a>}
+    {(error === 'orgLogin' || error === 'signInRequired') && <a href={pageHref(locale, 'account')}>{t.account}</a>}
     {retry && <button type="button" className="secondary-button" onClick={retry}>{t.retry}</button>}
   </div>
 }
@@ -64,8 +65,8 @@ function Stamp({ value, locale }: { value: string; locale: Locale }) {
   return Number.isNaN(date.getTime()) ? null : <time dateTime={value}>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date)}</time>
 }
 
-function ThreadForm({ thread, feed, t, allowPublic, back, saved, reloadThread }: {
-  thread?: Thread; feed: Feed; t: Copy; allowPublic: boolean; back: () => void; saved: (result: Thread) => void; reloadThread?: () => void
+function ThreadForm({ thread, feed, t, locale, allowPublic, back, saved, reloadThread }: Props & {
+  thread?: Thread; feed: Feed; allowPublic: boolean; back: () => void; saved: (result: Thread) => void; reloadThread?: () => void
 }) {
   const [title, setTitle] = useState(thread?.title ?? '')
   const [body, setBody] = useState(thread?.body ?? '')
@@ -101,7 +102,7 @@ function ThreadForm({ thread, feed, t, allowPublic, back, saved, reloadThread }:
     {tooLong && <p className="discussion-muted" role="status">{t.threadLimits}</p>}
     {error === 'visibilityConflict' && reloadThread ? <div className="discussion-feedback" role="alert"><p>{t.reloadThreadEdit}</p>
       <button type="button" className="secondary-button" onClick={reloadThread}>{t.reloadThread}</button></div>
-      : error && <Feedback t={t} error={error} />}
+      : error && <Feedback locale={locale} t={t} error={error} />}
     <div className="discussion-actions">
       <button className="primary-button" disabled={pending || error === 'visibilityConflict' || tooLong || !title.trim() || !body.trim()}>{pending ? t.saving : thread ? t.save : t.publish}</button>
       <button className="secondary-button" type="button" disabled={pending} onClick={back}>{t.cancel}</button>
@@ -109,8 +110,8 @@ function ThreadForm({ thread, feed, t, allowPublic, back, saved, reloadThread }:
   </form>
 }
 
-function ReplyForm({ t, id, visibility, reloadThread, comment, cancel, saved }: {
-  t: Copy; id: string; visibility: Visibility; reloadThread: () => void; comment?: Reply; cancel?: () => void; saved: () => void
+function ReplyForm({ t, locale, id, visibility, reloadThread, comment, cancel, saved }: Props & {
+  id: string; visibility: Visibility; reloadThread: () => void; comment?: Reply; cancel?: () => void; saved: () => void
 }) {
   const [body, setBody] = useState(comment?.body ?? '')
   const { write, pending, error } = useWrite()
@@ -127,7 +128,7 @@ function ReplyForm({ t, id, visibility, reloadThread, comment, cancel, saved }: 
     {tooLong && <p className="discussion-muted" role="status">{t.commentLimit}</p>}
     {visibilityChanged ? <div className="discussion-feedback" role="alert"><p>{t.reloadVisibility}</p>
       <button type="button" className="secondary-button" onClick={reloadThread}>{t.reloadThread}</button></div>
-      : error && <Feedback t={t} error={error} />}
+      : error && <Feedback locale={locale} t={t} error={error} />}
     <div className="discussion-actions">
       <button className="primary-button" disabled={pending || tooLong || visibilityChanged || !body.trim()}>{pending ? t.saving : comment ? t.save : t.postComment}</button>
       {cancel && <button type="button" className="secondary-button" disabled={pending} onClick={cancel}>{t.cancel}</button>}
@@ -135,7 +136,7 @@ function ReplyForm({ t, id, visibility, reloadThread, comment, cancel, saved }: 
   </form>
 }
 
-function DeleteAction({ t, path, kind, done }: { t: Copy; path: string; kind: 'thread'|'comment'; done: () => void }) {
+function DeleteAction({ t, locale, path, kind, done }: Props & { path: string; kind: 'thread'|'comment'; done: () => void }) {
   const [confirming, setConfirming] = useState(false)
   const { write, pending, error } = useWrite()
   if (!confirming) return <button className="action-link danger" onClick={() => setConfirming(true)}>{kind === 'thread' ? t.deleteThread : t.deleteComment}</button>
@@ -143,7 +144,7 @@ function DeleteAction({ t, path, kind, done }: { t: Copy; path: string; kind: 't
     <span>{kind === 'thread' ? t.confirmThread : t.confirmComment}</span>
     <button className="secondary-button danger" disabled={pending} onClick={() => void write(path, 'DELETE', undefined, done)}>{pending ? t.saving : t.remove}</button>
     <button className="action-link" disabled={pending} onClick={() => setConfirming(false)}>{t.cancel}</button>
-    {error && <Feedback t={t} error={error} />}
+    {error && <Feedback locale={locale} t={t} error={error} />}
   </div>
 }
 
@@ -155,20 +156,20 @@ function Comments({ id, visibility, reloadThread, permitted, guest, locale, t }:
   function reload() { setEditing(''); setRevision(n => n + 1) }
   return <section className="discussion-comments" aria-label={t.comments}>
     <h2>{t.comments}</h2>
-    {permitted && <ReplyForm id={id} visibility={visibility} reloadThread={reloadThread} t={t} saved={reload} />}
-    {!permitted && guest && <a className="account-link" href="#account">{t.loginReply}</a>}
+    {permitted && <ReplyForm locale={locale} id={id} visibility={visibility} reloadThread={reloadThread} t={t} saved={reload} />}
+    {!permitted && guest && <a className="account-link" href={pageHref(locale, 'account')}>{t.loginReply}</a>}
     <div className="comment-list">
       {list.items?.map(comment => <article key={comment.id} className="comment-card">
         <div className="discussion-meta"><strong>{comment.author.name || comment.author.subject}</strong><Stamp locale={locale} value={comment.createdAt} /></div>
-        {editing === comment.id ? <ReplyForm id={id} visibility={visibility} reloadThread={reloadThread} comment={comment} t={t} cancel={() => setEditing('')} saved={reload} /> : <>
+        {editing === comment.id ? <ReplyForm locale={locale} id={id} visibility={visibility} reloadThread={reloadThread} comment={comment} t={t} cancel={() => setEditing('')} saved={reload} /> : <>
           <p className="discussion-text">{comment.body}</p><div className="discussion-actions">
             {comment.permissions.edit && <button className="action-link" onClick={() => setEditing(comment.id)}>{t.editComment}</button>}
-            {comment.permissions.delete && <DeleteAction kind="comment" t={t} path={path + '/' + encodeURIComponent(comment.id)} done={reload} />}
+            {comment.permissions.delete && <DeleteAction locale={locale} kind="comment" t={t} path={path + '/' + encodeURIComponent(comment.id)} done={reload} />}
           </div></>}
       </article>)}
     </div>
     {!list.items?.length && list.items && <p className="discussion-muted">{t.noComments}</p>}
-    <ListStatus t={t} list={list} />
+    <ListStatus locale={locale} t={t} list={list} />
   </section>
 }
 
@@ -203,9 +204,9 @@ function usePages<T extends {id: string}>(path: string, field: 'threads'|'commen
 }
 
 type ListState = { pending:boolean; error:string; next: string|null; more:()=>void; retry:()=>void }
-function ListStatus({ t, list }: { t: Copy; list: ListState }) {
+function ListStatus({ t, locale, list }: Props & { list: ListState }) {
   if (list.pending) return <p className="discussion-muted" role="status">{t.loading}</p>
-  if (list.error) return <Feedback t={t} error={list.error} retry={list.retry} />
+  if (list.error) return <Feedback locale={locale} t={t} error={list.error} retry={list.retry} />
   return list.next ? <button className="secondary-button" onClick={list.more}>{t.more}</button> : null
 }
 
@@ -214,20 +215,20 @@ function ThreadView({ id, guest, t, locale }: Props & { id:string; guest:boolean
   const [revision, setRevision] = useState(0)
   const result = useRead<{thread: Thread}>(path, revision)
   const [editing, setEditing] = useState(false)
-  if (result.error) return <Feedback t={t} error={result.error} retry={() => setRevision(n => n + 1)} />
+  if (result.error) return <Feedback locale={locale} t={t} error={result.error} retry={() => setRevision(n => n + 1)} />
   if (!result.data) return <p className="discussion-muted" role="status">{t.loading}</p>
   const { thread } = result.data
   const feed: Feed = thread.visibility === 'public' ? { space: 'public' } :
     thread.ownerType === 'organization' ? { space:'organization', orgId:thread.ownerId } : { space:'personal' }
   function updated() { setEditing(false); setRevision(n => n + 1) }
   return <div className="discussion-reading">
-    <a className="back-link" href={feedHref(feed)}><ArrowLeft size={14} />{t.back}</a>
-    {editing ? <ThreadForm thread={thread} feed={feed} t={t} allowPublic={thread.permissions.changeVisibility && !(thread.visibility !== 'public' && thread.commentCount > 0)} back={() => setEditing(false)} reloadThread={updated} saved={updated} /> : <article className="thread-article">
+    <a className="back-link" href={feedHref(locale, feed)}><ArrowLeft size={14} />{t.back}</a>
+    {editing ? <ThreadForm locale={locale} thread={thread} feed={feed} t={t} allowPublic={thread.permissions.changeVisibility && !(thread.visibility !== 'public' && thread.commentCount > 0)} back={() => setEditing(false)} reloadThread={updated} saved={updated} /> : <article className="thread-article">
       <div className="discussion-meta"><span className="visibility">{t[thread.visibility]}</span><span>{thread.author.name || thread.author.subject}</span><Stamp value={thread.createdAt} locale={locale} /></div>
       <h2>{thread.title}</h2><p className="discussion-text">{thread.body}</p>
       <div className="discussion-actions">
         {(thread.permissions.edit || thread.permissions.changeVisibility) && <button className="action-link" onClick={() => setEditing(true)}>{t.editThread}</button>}
-        {thread.permissions.delete && <DeleteAction t={t} kind="thread" path={path} done={() => { location.hash = feedHref(feed) }} />}
+        {thread.permissions.delete && <DeleteAction locale={locale} t={t} kind="thread" path={path} done={() => navigateTo(feedHref(locale, feed))} />}
       </div>
     </article>}
     <Comments id={thread.id} visibility={thread.visibility} reloadThread={updated} permitted={thread.permissions.comment} guest={guest} t={t} locale={locale} />
@@ -241,18 +242,18 @@ function FeedView({ feed, context, t, locale }: Props & { feed: Feed; context: D
     <header className="discussion-heading"><h2>{feed.space === 'organization' ? context?.organizations.find(org => org.id === feed.orgId)?.name : t[feed.space + 'Feed']}</h2>
       {canPost(context, feed) && !creating && <button className="primary-button" onClick={() => setCreating(true)}><Plus size={16} />{t.newThread}</button>}
     </header>
-    {creating && <ThreadForm feed={feed} t={t} allowPublic={canPublish(context,feed)} back={() => setCreating(false)} saved={thread => { location.hash = threadHref(thread.id) }} />}
-    <div className="thread-list">{list.items?.map(thread => <a className="thread-row" href={threadHref(thread.id)} key={thread.id}>
+    {creating && <ThreadForm locale={locale} feed={feed} t={t} allowPublic={canPublish(context,feed)} back={() => setCreating(false)} saved={thread => navigateTo(threadHref(locale, thread.id))} />}
+    <div className="thread-list">{list.items?.map(thread => <a className="thread-row" href={threadHref(locale, thread.id)} key={thread.id}>
       <span className="thread-marker"><MessageSquare size={19} /></span><span className="thread-summary"><strong>{thread.title}</strong>
         <span className="discussion-meta"><span>{thread.author.name || thread.author.subject}</span><Stamp locale={locale} value={thread.createdAt} /><span>{t[thread.visibility]}</span><span>{t.commentCount.replace('{count}', String(thread.commentCount))}</span></span></span>
       <ChevronRight size={16} />
     </a>)}</div>
     {!list.items?.length && list.items && <p className="discussion-muted">{t.noThreads}</p>}
-    <ListStatus t={t} list={list} />
+    <ListStatus locale={locale} t={t} list={list} />
   </section>
 }
 
-export function Discussions({ locale, hash }: { locale: Locale; hash: string }) {
+export function Discussions({ locale, pathname }: { locale: Locale; pathname: string }) {
   const t = messages(locale, 'discussions')
   const [revision, setRevision] = useState(0)
   const { data, error, checking } = useRead<DiscussionContext>(contextPath, revision, true)
@@ -275,7 +276,7 @@ export function Discussions({ locale, hash }: { locale: Locale; hash: string }) 
       document.removeEventListener('visibilitychange', changed)
     }
   }, [])
-  const route = destination(hash)
+  const route = destination(pathname, locale)
   const wanted = 'space' in route ? route.space : undefined
   const orgs = data?.organizations ?? []
   const org = 'orgId' in route && route.orgId ? orgs.find(item => item.id === route.orgId) : orgs[0]
@@ -287,13 +288,13 @@ export function Discussions({ locale, hash }: { locale: Locale; hash: string }) 
     if (form) form.dataset.draft = 'true'
   }}>
     <header className="discussion-title"><div><h1>{t.heading}</h1><p>{t.intro}</p></div>
-      {!data?.actor && data && <a className="secondary-button" href="#account">{t.signIn}</a>}
+      {!data?.actor && data && <a className="secondary-button" href={pageHref(locale, 'account')}>{t.signIn}</a>}
     </header>
     <nav className="discussion-tabs" aria-label={t.spaces}>
       {([{ space:'public', icon:Globe2 }, { space:'personal', icon:LockKeyhole }, { space:'organization', icon:UsersRound }] as const).map(({ space, icon: Icon }) =>
-        <a key={space} href={feedHref({space})} aria-current={wanted === space ? 'page' : undefined}><Icon size={16} />{t[space + 'Tab']}</a>)}
+        <a key={space} href={feedHref(locale, {space})} aria-current={wanted === space ? 'page' : undefined}><Icon size={16} />{t[space + 'Tab']}</a>)}
     </nav>
-    {error && <Feedback t={t} error={error} retry={() => setRevision(n => n + 1)} />}
+    {error && <Feedback locale={locale} t={t} error={error} retry={() => setRevision(n => n + 1)} />}
     {updatesWaiting && <div className="discussion-feedback" role="status">
       <span>{t.updatesWaiting}</span><button className="secondary-button" onClick={() => {
         setUpdatesWaiting(false); setContentRevision(n => n + 1)
@@ -302,19 +303,19 @@ export function Discussions({ locale, hash }: { locale: Locale; hash: string }) 
     {checking && data && <p role="status" className="discussion-muted">{t.loading}</p>}
     <div key={contentRevision} hidden={Boolean(checking && data)}>
     {wanted === 'organization' && data?.actor && <>
-      {data.organizationsUnavailable && <Feedback t={t} error={data.organizationsError === 'organization_sign_in_required' ? 'orgLogin' : 'orgUnavailable'} retry={() => setRevision(n => n + 1)} />}
+      {data.organizationsUnavailable && <Feedback locale={locale} t={t} error={data.organizationsError === 'organization_sign_in_required' ? 'orgLogin' : 'orgUnavailable'} retry={() => setRevision(n => n + 1)} />}
       {orgs.length > 0 && <label className="org-select">{t.pickOrganization}
-        <select value={org?.id ?? ''} onChange={e => { location.hash = feedHref({space:'organization',orgId:e.target.value}) }}>
+        <select value={org?.id ?? ''} onChange={e => navigateTo(feedHref(locale, {space:'organization',orgId:e.target.value}))}>
           {!org && <option value="">{t.choose}</option>}
           {orgs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>}
     </>}
-    {'invalid' in route ? <Feedback t={t} error="notFound" /> :
+    {'invalid' in route ? <Feedback locale={locale} t={t} error="notFound" /> :
       !data && !error ? <p role="status" className="discussion-muted">{t.loading}</p> :
       'threadId' in route ? <ThreadView key={actorKey + '/' + route.threadId} id={route.threadId} guest={!data?.actor} t={t} locale={locale} /> :
-      wanted !== 'public' && !data?.actor ? <p className="discussion-muted">{t.loginSpace} <a href="#account">{t.account}</a></p> :
+      wanted !== 'public' && !data?.actor ? <p className="discussion-muted">{t.loginSpace} <a href={pageHref(locale, 'account')}>{t.account}</a></p> :
       wanted === 'organization' && !org ? !data?.organizationsUnavailable && <p className="discussion-muted">{t.noOrganizations}</p> :
-      feed ? <FeedView key={actorKey + feedHref(feed)} context={data ?? null} feed={feed} t={t} locale={locale} /> : null}
+      feed ? <FeedView key={actorKey + feedHref(locale, feed)} context={data ?? null} feed={feed} t={t} locale={locale} /> : null}
     </div>
   </main>
 }

@@ -96,7 +96,7 @@ On the first rollout from the in-memory version, earlier claims exist only in th
 
 ## Discussion spaces
 
-Visitors use `/en/#discussions`. The API checks each thread's stored owner and visibility for list, detail and comment access. A signed proxy identity can post, reply and edit with the permissions shown for the resource. Browser writes check the session and origin. Deletions require this browser session.
+Visitors use `/en/discussions`. The API checks each thread's stored owner and visibility for list, detail and comment access. A signed proxy identity can post, reply and edit with the permissions shown for the resource. Browser writes check the session and origin. Deletions require this browser session.
 
 | Space | Who can read | Who can participate |
 | --- | --- | --- |
