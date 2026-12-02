@@ -13,7 +13,7 @@
   "add": "Add",
   "remove": "Remove {subject} filter",
   "search": "Search",
-  "searchHint": "Search by number or title",
+  "searchHint": "Search by identifier or title",
   "loading": "Loading problems…",
   "unavailable": "The catalog is temporarily unavailable.",
   "invalid": "These search filters are invalid.",
@@ -42,5 +42,13 @@
   "history": "Verified proofs",
   "noProof": "No verified proofs yet.",
   "run": "Verification run",
-  "more": "More proof commits"
+  "more": "More proof commits",
+  "disproved": "Disproved",
+  "conflicting": "Conflicting evidence",
+  "disprovedEmpty": "No problems have verified disproofs yet.",
+  "conflictingEmpty": "No problems have conflicting verified evidence.",
+  "conflictingHelp": "Verified records for both the proposition and its negation are available for this target.",
+  "disproofHistory": "Verified disproofs",
+  "pullRequest": "Pull request",
+  "moreDisproofs": "More disproof commits"
 }

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { pageHash } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { problemHash } from './problems'
-import { parseSubjects, publishingApi, PublishingError } from './publishing'
+import { problemHash, problemLabel } from './problems'
+import { draftIdentifierPreview, parseSubjects, publishingApi, PublishingError } from './publishing'
 import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
 import type { BrowserAccount } from './useBrowserAccount'
 import './publishing.css'
@@ -26,11 +26,11 @@ export function PublishingPage({ account, locale }: { account: BrowserAccount; l
       : !account.session ? <p role="status">{copy.loading}</p>
       : !account.session.user ? <><p>{copy.signInRequired}</p>
         <a href={pageHash('account')} className="primary-button">{copy.account}</a></>
-      : <Editor key={account.session.user.subject} copy={copy} subject={account.session.user.subject} />}
+      : <Editor key={account.session.user.subject} copy={copy} locale={locale} subject={account.session.user.subject} />}
   </main>
 }
 
-function Editor({ copy, subject }: { copy: Copy; subject: string }) {
+function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject: string }) {
   const api = useMemo(() => publishingApi(subject), [subject])
   const [rows, setRows] = useState<ProblemSummary[] | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -118,12 +118,29 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
 
   const dirty = content !== row?.content || subjects !== row?.content.subjects.join('\n')
   const draft = !row || row.stage === 'draft'
+  const identifier = row?.problemId ?? row?.number
+  const identifierPreview = draft && content ? draftIdentifierPreview(content, row?.id) : undefined
+  const invalidSlug = Boolean(content?.statementSlug && !identifierPreview?.valid && draft)
+  const publicLink = row?.stage === 'ready' && identifier
+    ? new URL('/' + locale + '/' + problemHash(identifier), window.location.origin).href
+    : undefined
   const canPublish = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
-    row.content.statement.trim() && row.content.leanStatement.trim()
-  const canRecover = row?.number && row.publishedRevision !== null &&
+    row.content.statement.trim() && row.content.leanStatement.trim() && identifierPreview?.candidate
+  const canRecover = row && identifier && row.publishedRevision !== null &&
     (row.stage === 'queued' || row.stage === 'provisioning' || row.stage === 'failed')
   const progress = row?.provisioning
   const repository = row?.repository
+
+  async function copyText(value: string) {
+    setError('')
+    setFeedback('')
+    try {
+      await navigator.clipboard.writeText(value)
+      setFeedback('copied')
+    } catch {
+      setError('copyFailed')
+    }
+  }
 
   function changeReference(index: number, field: keyof Reference, value: string) {
     setContent(previous => previous && {
@@ -146,7 +163,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             <button type="button" disabled={busy} aria-pressed={row?.id === entry.id}
               onClick={() => void run(signal => open(signal, entry.id))}>
               <strong>{entry.title || copy.untitled}</strong>
-              <span>{[entry.number, copy[entry.stage]].filter(Boolean).join(' · ')}</span>
+              <span>{[entry.problemId ?? (entry.number && problemLabel(entry.number)), copy[entry.stage]].filter(Boolean).join(' · ')}</span>
             </button>
           </li>)}</ul>
           {cursor && <button className="secondary-button" disabled={busy}
@@ -154,7 +171,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
         </section>
         {content && <section className="publishing-editor">
           <header className="publishing-actions">
-            <h2>{row?.number ?? copy.draft}</h2>
+            <h2>{identifier ? problemLabel(identifier) : copy.draft}</h2>
             {row && <span>{copy[row.stage]}</span>}
             {row && <button className="secondary-button" disabled={busy}
               onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
@@ -176,11 +193,20 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             {repository?.publicationUrl && <a href={repository.publicationUrl}>{copy.publicationInput}</a>}
             {repository?.url && repository.initialCommitSha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repository.initialCommitSha) &&
               <a href={repository.url + '/commit/' + repository.initialCommitSha}>{copy.initialCommit}</a>}
-            {row?.stage === 'ready' && row.number &&
-              <a href={problemHash(row.number.slice(4).replace(/^0+/, ''))}>{copy.publicProblem}</a>}
+            {identifier && <button type="button" className="secondary-button" onClick={() => void copyText(problemLabel(identifier))}>
+              {copy.copyIdentifier}
+            </button>}
+            {publicLink && <>
+              <a href={publicLink}>{copy.publicProblem}</a>
+              <button type="button" className="secondary-button" onClick={() => void copyText(publicLink)}>{copy.copyPublicLink}</button>
+            </>}
           </div>
           {preview && row ? <div className="publishing-preview">
             <h3>{copy.preview}</h3>
+            {identifierPreview?.candidate && <div>
+              <p>{copy.identifierPreview}</p>
+              <pre>{identifierPreview.candidate}</pre>
+            </div>}
             <dl>{fields.map(field => <div key={field}>
               <dt>{field === 'leanStatement' ? copy[row.content.leanInputKind] : copy[field]}</dt>
               <dd><pre>{row.content[field] || copy.blank}</pre></dd>
@@ -197,6 +223,16 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
               <label>{copy.title}
                 <input value={content.title} onChange={event => setContent({ ...content, title: event.target.value })} />
               </label>
+              {draft && identifierPreview && <label>{copy.statementSlug}
+                <input value={content.statementSlug ?? ''} placeholder={identifierPreview.slug}
+                  pattern="[A-Za-z0-9]+(?:\x2d[A-Za-z0-9]+)*" autoCapitalize="off" spellCheck={false}
+                  aria-describedby="statement-slug-help" aria-invalid={invalidSlug}
+                  onChange={event => setContent({ ...content, statementSlug: event.target.value || undefined })} />
+                <span id="statement-slug-help">{copy.statementSlugHelp}</span>
+                {identifierPreview.remaining >= 0
+                  ? <span>{copy.slugRemaining.replace('{count}', String(identifierPreview.remaining))}</span>
+                  : <span role="status">{copy.statement_slug_too_long}</span>}
+              </label>}
               {(['statement', 'source', 'assumptions'] as const).map(field => <label key={field}>{copy[field]}
                 <textarea value={content[field]} readOnly={!draft} rows={3}
                   onChange={event => setContent({ ...content, [field]: event.target.value })} />
@@ -253,7 +289,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
                 >{copy.addReference}</button>
               </fieldset>
               <div className="publishing-actions">
-                <button type="submit" className="primary-button" disabled={!dirty}>{draft ? copy.saveDraft : copy.saveMetadata}</button>
+                <button type="submit" className="primary-button" disabled={!dirty || invalidSlug}>{draft ? copy.saveDraft : copy.saveMetadata}</button>
                 {draft && <button type="button" className="secondary-button" disabled={!canPublish} onClick={() => {
                   setError('')
                   setFeedback('')
@@ -263,7 +299,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
               {draft && !canPublish && <p>{copy.previewHelp}</p>}
             </fieldset>
           </form>}
-          {canPublish && row && <>
+          {preview && canPublish && row && <>
             <p>{copy.publishHelp}</p>
             <button type="button" className="primary-button" disabled={busy}
               onClick={() => void run(async signal => {

@@ -2,21 +2,23 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
-  CircleDashed, Code2, GitCommitHorizontal, LibraryBig, Search, X,
+  CircleDashed, CircleX, Code2, GitCommitHorizontal, LibraryBig, Search, TriangleAlert, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import type { Locale } from './locale'
 import {
   addSubjectFilter, browseProblems, CatalogError, catalogHash, maxSubjectBytes, maxSubjectFilters,
-  problemHash, problemLabel, problemRoute, readProblem, readSubjects,
+  problemHash, problemLabel, problemRoute, readProblem, readSubjects, statusFilters,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
 
-const statuses: StatusFilter[] = ['unproved', 'proved', 'all']
+const statusIcons: Record<StatusFilter, typeof CircleCheck> = {
+  unproved: CircleDashed, proved: CircleCheck, disproved: CircleX, conflicting: TriangleAlert, all: LibraryBig,
+}
 
 function Status({ status, text }: { status: ProofStatus; text: string }) {
-  const Icon = status === 'proved' ? CircleCheck : CircleDashed
+  const Icon = statusIcons[status]
   return <span className="problem-status" data-status={status}><Icon size={14} aria-hidden="true" />{text}</span>
 }
 
@@ -37,8 +39,8 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
 
 export function ProblemsPage({ locale, hash }: { locale: Locale; hash: string }) {
   const route = problemRoute(hash)
-  if (route.rawNumber !== undefined) {
-    return <ProblemArticle key={route.number ?? 'missing'} number={route.number} locale={locale} />
+  if (route.rawIdentifier !== undefined) {
+    return <ProblemArticle key={route.identifier ?? 'missing'} identifier={route.identifier} locale={locale} />
   }
   return <ProblemIndex locale={locale} filters={route.filters} />
 }
@@ -73,15 +75,13 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
       <aside className="catalog-filters" aria-label={t.filters}>
         <h2>{t.status}</h2>
         <nav aria-label={t.status}>
-          {statuses.map(status => <a
-            key={status} href={catalogHash({ ...start, status })}
-            aria-current={filters.status === status ? 'true' : undefined}
-          >
-            {status === 'unproved' ? <CircleDashed size={16} aria-hidden="true" />
-              : status === 'proved' ? <CircleCheck size={16} aria-hidden="true" />
-              : <LibraryBig size={16} aria-hidden="true" />}
-            {t[status]}
-          </a>)}
+          {statusFilters.map(status => {
+            const Icon = statusIcons[status]
+            return <a key={status} href={catalogHash({ ...start, status })}
+              aria-current={filters.status === status ? 'true' : undefined}>
+              <Icon size={16} aria-hidden="true" />{t[status]}
+            </a>
+          })}
         </nav>
         <SubjectPicker key={JSON.stringify(filters.subjects)} locale={locale} filters={start} available={available} />
       </aside>
@@ -167,9 +167,9 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   const { problems, previousAfter, nextBefore } = result.data
   return <>
     <ol className="catalog-list" aria-label={t.index}>
-      {problems.map(problem => <li className="catalog-row" key={problem.number}>
-        <a href={problemHash(problem.number)} className="catalog-row-link">
-          <span className="catalog-number">{problemLabel(problem.number)}</span>
+      {problems.map(problem => <li className="catalog-row" key={problem.problemId ?? problem.number}>
+        <a href={problemHash(problem.problemId ?? problem.number)} className="catalog-row-link">
+          <span className="catalog-number">{problemLabel(problem.problemId ?? problem.number)}</span>
           <strong>{problem.title}</strong>
           <Status status={problem.status} text={t[problem.status]} />
           <ArrowUpRight className="catalog-row-arrow" size={16} aria-hidden="true" />
@@ -188,10 +188,10 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
-function ProblemArticle({ number, locale }: { number?: string; locale: Locale }) {
+function ProblemArticle({ identifier, locale }: { identifier?: string; locale: Locale }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
-    number ? readProblem(number, signal) : Promise.reject(new CatalogError(404)))
+    identifier ? readProblem(identifier, signal) : Promise.reject(new CatalogError(404)))
   const { result, retry } = useCatalogRequest(load)
   const back = <a className="catalog-back" href="#problems"><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
   if (!result || 'error' in result) {
@@ -208,8 +208,9 @@ function ProblemArticle({ number, locale }: { number?: string; locale: Locale })
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <div><span className="catalog-number">{problemLabel(problem.number)}</span><Status status={problem.status} text={t[problem.status]} /></div>
+      <div><span className="catalog-number">{problemLabel(problem.problemId ?? problem.number)}</span><Status status={problem.status} text={t[problem.status]} /></div>
       <h1>{problem.title}</h1>
+      {problem.status === 'conflicting' && <p role="status">{t.conflictingHelp}</p>}
       {problem.subjects.length > 0 && <ul className="catalog-tags">
         {problem.subjects.map(subject => <li key={subject}><a href={catalogHash({ status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
       </ul>}
@@ -244,15 +245,16 @@ function ProblemArticle({ number, locale }: { number?: string; locale: Locale })
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
         </section>
         <ProofHistory locale={locale} problem={problem} />
+        {problem.disproofs?.length > 0 && <ProofHistory locale={locale} problem={problem} disproof />}
       </aside>
     </div>
   </main>
 }
 
-function ProofHistory({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; problem: ProblemDetail; disproof?: boolean }) {
   const t = messages(locale, 'problems')
-  const [proofs, setProofs] = useState<Proof[]>(problem.proofs)
-  const [cursor, setCursor] = useState(problem.nextProofBefore)
+  const [proofs, setProofs] = useState<Proof[]>(disproof ? problem.disproofs : problem.proofs)
+  const [cursor, setCursor] = useState(disproof ? problem.nextDisproofBefore : problem.nextProofBefore)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   const active = useRef<AbortController | null>(null)
@@ -264,10 +266,11 @@ function ProofHistory({ locale, problem }: { locale: Locale; problem: ProblemDet
     setLoading(true)
     setFailed(false)
     try {
-      const next = await readProblem(problem.number, request.signal, cursor)
+      const next = await readProblem(problem.problemId ?? problem.number, request.signal,
+        disproof ? { disproofBefore: cursor } : { proofBefore: cursor })
       if (request.signal.aborted) return
-      setProofs(previous => [...previous, ...next.proofs])
-      setCursor(next.nextProofBefore)
+      setProofs(previous => [...previous, ...(disproof ? next.disproofs : next.proofs)])
+      setCursor(disproof ? next.nextDisproofBefore : next.nextProofBefore)
     } catch {
       if (!request.signal.aborted) setFailed(true)
     } finally {
@@ -276,18 +279,19 @@ function ProofHistory({ locale, problem }: { locale: Locale; problem: ProblemDet
     }
   }
   return <section>
-    <h2>{t.history}</h2>
+    <h2>{disproof ? t.disproofHistory : t.history}</h2>
     {proofs.length === 0 ? <p>{t.noProof}</p> : <ul className="problem-history">
       {proofs.map(proof => <li key={proof.proofSha}>
         <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha}>
           <GitCommitHorizontal size={16} aria-hidden="true" /><code>{proof.proofSha.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
         </a>
         {proof.runUrl && <a className="catalog-text-link" href={proof.runUrl}>{t.run}<ArrowUpRight size={14} aria-hidden="true" /></a>}
+        {proof.pullRequestUrl && <a className="catalog-text-link" href={proof.pullRequestUrl}>{t.pullRequest}<ArrowUpRight size={14} aria-hidden="true" /></a>}
       </li>)}
     </ul>}
     {failed && <p role="alert">{t.unavailable}</p>}
     {cursor && <button className="catalog-more" onClick={() => void more()} disabled={loading}>
-      {loading ? t.loading : failed ? t.retry : t.more}
+      {loading ? t.loading : failed ? t.retry : disproof ? t.moreDisproofs : t.more}
     </button>}
   </section>
 }

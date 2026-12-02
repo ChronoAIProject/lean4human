@@ -1,3 +1,5 @@
+import { validProblemId } from './problems.ts'
+
 export type BrowserSession = {
   enabled: boolean
   hostedNyxID?: boolean
@@ -97,8 +99,10 @@ export async function requestGitHubAccount(
   return { enabled: data.enabled, identity: { githubId, login } }
 }
 
-type Contribution = {
-  problemNumber: string
+type Contribution = (
+  { problemId: string; problemNumber?: string | null } |
+  { problemId?: null; problemNumber: string }
+) & {
   problemTitle: string
   repositoryId: string
   pullRequestNumber: string
@@ -118,7 +122,10 @@ const decimalId = /^[1-9][0-9]{0,19}$/
 const githubRun = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/
 
 function isContribution(row: Partial<Contribution> | null): row is Contribution {
-  if (!row || typeof row.problemNumber !== 'string' || !decimalId.test(row.problemNumber) ||
+  if (!row ||
+      (row.problemId != null && (typeof row.problemId !== 'string' || !validProblemId(row.problemId))) ||
+      (row.problemNumber != null && (typeof row.problemNumber !== 'string' || !decimalId.test(row.problemNumber))) ||
+      (row.problemId == null && row.problemNumber == null) ||
       typeof row.problemTitle !== 'string' || !row.problemTitle ||
       typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
       typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||

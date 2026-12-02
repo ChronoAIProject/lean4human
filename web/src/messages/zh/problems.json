@@ -42,5 +42,13 @@
   "history": "已验证的证明",
   "noProof": "暂无经过验证的证明。",
   "run": "验证运行",
-  "more": "更多证明提交"
+  "more": "更多证明提交",
+  "disproved": "已否证",
+  "conflicting": "证据冲突",
+  "disprovedEmpty": "暂无已有验证否证的题目。",
+  "conflictingEmpty": "暂无验证结果相互冲突的题目。",
+  "conflictingHelp": "该目标同时有命题及其否定的验证记录。",
+  "disproofHistory": "已验证的否证",
+  "pullRequest": "拉取请求",
+  "moreDisproofs": "更多否证提交"
 }

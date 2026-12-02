@@ -47,7 +47,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
       : page.contributions.length === 0 ? <p>{copy.contributionsEmpty}</p>
         : <ul className="account-contribution-list">
           {page.contributions.map(row => <li key={row.repositoryId + ':' + row.pullRequestNumber}>
-            <a href={problemHash(row.problemNumber)}>{problemLabel(row.problemNumber)} · {row.problemTitle}</a>
+            <a href={problemHash(row.problemId ?? row.problemNumber)}>{problemLabel(row.problemId ?? row.problemNumber)} · {row.problemTitle}</a>
             <div className="account-contribution-links">
               <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
               <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
