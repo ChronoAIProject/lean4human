@@ -22,14 +22,6 @@ on:
 permissions:
   contents: read
 
-# Git pathspecs select the affected suites and form the inputs of a production release.
-# The deploy job uses the same paths to recognize superseding commits.
-env:
-  WEB_INPUTS: web locales.json docs/quickstart*.md docs/identity*.md docs/architecture*.md docs/deployment*.md .dockerignore .github/workflows/web.yml
-  API_INPUTS: api app.config.json locales.json .dockerignore .github/workflows/api.yml
-  SPEC_INPUTS: infra/chrono-cd/*.mjs .github/workflows/deploy-check.yml
-  PIPELINE_INPUTS: .github/workflows/publish.yml .github/workflows/check.yml
-
 jobs:
   select:
     if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
@@ -42,7 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+      - name: Install registered check tools
+        run: sh .chrono-harness/ci/bootstrap.sh
       - name: Select checks from the event revisions
         id: delta
         env:
@@ -63,26 +57,18 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
               base=$(git rev-parse HEAD^1)
-            elif [[ "$BEFORE" =~ ^0+$ ]]; then
-              base=$(git hash-object -t tree --stdin </dev/null)
             else
               base=$BEFORE
+            fi
+            if [[ ! "$base" =~ ^0+$ ]]; then
               if ! git cat-file -e "$base^{commit}"; then
                 git fetch --no-tags --depth=1 origin "$base"
               fi
+              selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$GITHUB_SHA")
+              web=$(jq -r .web <<< "$selected")
+              api=$(jq -r .api <<< "$selected")
+              spec=$(jq -r .spec <<< "$selected")
             fi
-            changed() {
-              local files
-              files=$(git diff --name-only --no-renames "$base" "$GITHUB_SHA" -- "$@") || return 1
-              if [[ -n "$files" ]]; then echo true; else echo false; fi
-            }
-            read -ra web_paths <<< "$WEB_INPUTS"
-            read -ra api_paths <<< "$API_INPUTS"
-            read -ra spec_paths <<< "$SPEC_INPUTS"
-            read -ra pipeline <<< "$PIPELINE_INPUTS"
-            web=$(changed "${web_paths[@]}" "${pipeline[@]}")
-            api=$(changed "${api_paths[@]}" "${pipeline[@]}")
-            spec=$(changed "${spec_paths[@]}" "${pipeline[@]}")
             if [[ "$GITHUB_EVENT_NAME" == push && -n "$CD_PROJECT$CD_APP$CD_ORG" ]]; then
               if [[ -z "$CD_PROJECT" || -z "$CD_APP" ]]; then
                 echo 'Configure both repository variables CD_PROJECT and CD_APP to enable deployment.' >&2
@@ -97,6 +83,9 @@ jobs:
             fi
           fi
           printf 'web=%s\napi=%s\nspec=%s\npublish=%s\n' "$web" "$api" "$spec" "$publish" >> "$GITHUB_OUTPUT"
+  files:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+    uses: ./.github/workflows/file-checks.yml
   harness:
     if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     uses: ./.github/workflows/check.yml
@@ -115,15 +104,16 @@ jobs:
   check:
     name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
     if: always() && (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
-    needs: [select, harness, web, api, spec]
+    needs: [select, files, harness, web, api, spec]
     runs-on: ubuntu-24.04
     steps:
       - name: Require the registered checks for this change
         env:
           RESULTS: ${{ toJSON(needs) }}
+          FILES_RESULT: ${{ github.event_name == 'workflow_dispatch' && 'skipped' || 'success' }}
         run: |
           jq -e '
-            . as $jobs | .select.result == "success" and .harness.result == "success" and
+            . as $jobs | .select.result == "success" and .files.result == env.FILES_RESULT and .harness.result == "success" and
             all("web", "api", "spec";
               . as $name | $jobs[$name].result ==
                 (if $jobs.select.outputs[$name] == "true" then "success" else "skipped" end))
@@ -221,15 +211,23 @@ jobs:
         run: |
           git fetch --no-tags origin "refs/heads/$GITHUB_REF_NAME"
           tip=$(git rev-parse FETCH_HEAD)
-          read -ra paths <<< "$WEB_INPUTS $API_INPUTS $SPEC_INPUTS $PIPELINE_INPUTS"
-          later=$(git rev-list -1 --first-parent "$GITHUB_SHA..$tip" -- "${paths[@]}")
           if ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip"; then
             echo 'Deployment skipped. The candidate is outside the current default-branch history.' >> "$GITHUB_STEP_SUMMARY"
-          elif [[ -n "$later" ]]; then
-            echo 'Deployment skipped. A later default-branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            sh .chrono-harness/ci/bootstrap.sh
+            later=$(git rev-list --first-parent "$GITHUB_SHA..$tip")
+            for revision in $later; do
+              base=$(git rev-parse "$revision^1")
+              selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$revision")
+              if jq -e 'any(.[]; . == true)' <<< "$selected" >/dev/null; then
+                echo 'Deployment skipped. A later default-branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            done
+          fi
+          echo 'deploy=true' >> "$GITHUB_OUTPUT"
       - name: Apply and verify chrono-cd rollout
         id: rollout
         if: steps.current.outputs.deploy == 'true'

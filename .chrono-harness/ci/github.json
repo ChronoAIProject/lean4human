@@ -25,5 +25,6 @@
   "facts_config": ".chrono-harness/config.json",
   "checkout_action": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
   "upload_artifact_action": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
-  "include_hidden_files": true
+  "include_hidden_files": true,
+  "workflow_call_only": true
 }

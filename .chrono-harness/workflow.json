@@ -18,7 +18,10 @@
   },
   "integration": {
     "tests": [
-      "setup-proof"
+      "setup-proof",
+      "api-tests",
+      "web-tests",
+      "deploy-spec-tests"
     ],
     "bind": [
       "base",

@@ -4,9 +4,156 @@
   "owners": [
     "host",
     "setup",
-    "setup-proof"
+    "setup-proof",
+    "web",
+    "web-tests",
+    "api",
+    "api-tests",
+    "deploy-spec",
+    "deploy-spec-tests"
   ],
-  "projects": [],
+  "projects": [
+    {
+      "id": "web",
+      "kind": "production",
+      "root": "web",
+      "language": "typescript",
+      "test_project": "web-tests",
+      "actions": {
+        "build": {
+          "operation": "build.web",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "npm",
+            "run",
+            "build",
+            "--prefix",
+            "web"
+          ]
+        },
+        "install": {
+          "operation": "prepare.web",
+          "tool": "mise",
+          "argv": [
+            "run",
+            "app-install-web"
+          ]
+        }
+      },
+      "manifest": "web/package.json",
+      "lockfile": "web/package-lock.json"
+    },
+    {
+      "id": "web-tests",
+      "kind": "test",
+      "language": "typescript",
+      "tests_for": "web",
+      "actions": {
+        "execute": {
+          "operation": "test.web",
+          "tool": "mise",
+          "argv": [
+            "exec",
+            "node@24",
+            "--",
+            "npm",
+            "test",
+            "--prefix",
+            "web"
+          ]
+        }
+      }
+    },
+    {
+      "id": "api",
+      "kind": "production",
+      "root": "api",
+      "language": "rust",
+      "test_project": "api-tests",
+      "actions": {
+        "build": {
+          "operation": "build.api",
+          "tool": "rustup",
+          "argv": [
+            "run",
+            "--install",
+            "1.97.0",
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "api/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/api/cargo"
+          ]
+        }
+      },
+      "manifest": "api/Cargo.toml",
+      "lockfile": "api/Cargo.lock"
+    },
+    {
+      "id": "api-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "api",
+      "actions": {
+        "execute": {
+          "operation": "test.api",
+          "tool": "rustup",
+          "argv": [
+            "run",
+            "--install",
+            "1.97.0",
+            "cargo",
+            "test",
+            "--locked",
+            "--manifest-path",
+            "api/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/api/cargo"
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-spec",
+      "kind": "production",
+      "root": "infra/chrono-cd",
+      "language": "javascript",
+      "test_project": "deploy-spec-tests",
+      "actions": {
+        "build": {
+          "operation": "build.deploy-spec",
+          "tool": "node",
+          "argv": [
+            "infra/chrono-cd/release.mjs",
+            "manifest"
+          ]
+        }
+      }
+    },
+    {
+      "id": "deploy-spec-tests",
+      "kind": "test",
+      "language": "javascript",
+      "tests_for": "deploy-spec",
+      "actions": {
+        "execute": {
+          "operation": "test.deploy-spec",
+          "tool": "node",
+          "argv": [
+            "--test",
+            "infra/chrono-cd/release.test.mjs",
+            "infra/chrono-cd/deploy.test.mjs",
+            "infra/chrono-cd/scope.test.mjs"
+          ]
+        }
+      }
+    }
+  ],
   "scripts": [
     {
       "id": "setup",
