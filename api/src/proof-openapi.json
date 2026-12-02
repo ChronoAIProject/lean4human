@@ -2,8 +2,8 @@
   "/api/github/webhook": {
     "post": {
       "operationId": "githubProofWebhook",
-      "summary": "Process a signed GitHub workflow completion",
-      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. The portal attempts proof receipt verification during delivery. A successful repository-signed paper-publish completion can also trigger readback of a pending target against the saved installation.",
+      "summary": "Receive signed GitHub workflow events",
+      "description": "GitHub App and repository hooks use distinct HMAC secrets. The portal records the pinned proof workflow source on in_progress and verifies the original receipt on successful completion. A repository-signed paper-publish completion can trigger verification of a pending target.",
       "security": [{ "GitHubWebhookHmac": [] }],
       "parameters": [
         { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } }
@@ -13,8 +13,8 @@
         "content": { "application/json": { "schema": { "type": "object" } } }
       },
       "responses": {
-        "202": { "description": "The target was verified and is ready, or the proof attempt is in the durable inbox." },
-        "204": { "description": "The signed delivery required no change." },
+        "202": { "description": "The target became ready, or the proof attempt or its verified source was durably recorded." },
+        "204": { "description": "The signed delivery required no change or lacked verifiable evidence." },
         "400": { "description": "The signed workflow event was malformed or internally inconsistent." },
         "401": { "description": "The request signature was missing or invalid." },
         "413": { "description": "The request exceeds GitHub's webhook payload limit." },

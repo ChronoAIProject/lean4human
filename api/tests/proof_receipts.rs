@@ -7,7 +7,7 @@ use mongodb::bson::oid::ObjectId;
 use std::{
     io::Write,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc,
     },
 };
@@ -112,7 +112,7 @@ fn exact_source_and_pinned_receipt_are_required() {
     let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
     let source = &fixture["source"]["data"]["node"];
     assert!(attempt
-        .check_source(&run, serde_json::from_value(source.clone()).unwrap())
+        .check_source(&run, &serde_json::from_value(source.clone()).unwrap())
         .is_ok());
     for (field, value) in [
         ("/workflowRun/runAttempt", json!(2)),
@@ -126,7 +126,7 @@ fn exact_source_and_pinned_receipt_are_required() {
         let mut changed = source.clone();
         *changed.pointer_mut(field).unwrap() = value;
         assert!(attempt
-            .check_source(&run, serde_json::from_value(changed).unwrap())
+            .check_source(&run, &serde_json::from_value(changed).unwrap())
             .is_err());
     }
     let pull = attempt.check_pull(&run).unwrap();
@@ -283,6 +283,16 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
+    receipt_delivery(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn delayed_first_success_requires_its_own_captured_source_after_second_attempt_fails() {
+    receipt_delivery(true).await;
+}
+
+async fn receipt_delivery(delayed: bool) {
     let mut settings = crate::provisioning::tests::settings();
     settings.insert("GITHUB_WEBHOOK_SECRET".into(), "test-proof-app-hook".into());
     settings.insert("MONGODB_URI".into(), env::var("TEST_MONGODB_URI").unwrap());
@@ -312,6 +322,7 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     let blob = format!("{origin}blob");
     let available = Arc::new(AtomicBool::new(false));
     let canonical_author_available = Arc::new(AtomicBool::new(false));
+    let current_attempt = Arc::new(AtomicI64::new(1));
     let routes = Router::new()
         .route("/app/installations/20/access_tokens", post(|Json(body): Json<Value>| async move {
             assert_eq!(body, json!({
@@ -323,12 +334,18 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         .route("/graphql", post({
             let response = fixture["source"].clone();
             let available = available.clone();
+            let current_attempt = current_attempt.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
                 assert_eq!(body["variables"]["suite"], "CS_kwDOWDb1jc8AAAAdc_cekQ");
                 assert_eq!(headers["authorization"], "Bearer mock-read-token");
                 let mut response = response.clone();
+                let attempt = current_attempt.load(Ordering::Acquire);
+                response["data"]["node"]["workflowRun"]["runAttempt"] = json!(attempt);
                 if !available.load(Ordering::Acquire) {
                     response["data"]["node"]["workflowRun"]["file"] = Value::Null;
+                } else if attempt == 2 {
+                    response["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
+                        json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
                 }
                 async { Json(response) }
             }
@@ -336,6 +353,28 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/1"), get({
             let response = fixture["attempt"].clone();
             move || async move { Json(response) }
+        }))
+        .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/2"), get({
+            let mut response = fixture["attempt"].clone();
+            response["run_attempt"] = json!(2);
+            response["conclusion"] = json!("failure");
+            move || async move { Json(response) }
+        }))
+        .route(&format!("/repos/{SLUG}/actions/runs/{RUN}"), get({
+            let response = fixture["attempt"].clone();
+            let current_attempt = current_attempt.clone();
+            move || async move {
+                let mut response = response;
+                let attempt = current_attempt.load(Ordering::Acquire);
+                response["run_attempt"] = json!(attempt);
+                if attempt == 1 {
+                    response["status"] = json!("in_progress");
+                    response["conclusion"] = Value::Null;
+                } else {
+                    response["conclusion"] = json!("failure");
+                }
+                Json(response)
+            }
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/1/jobs"), get({
             let response = fixture["jobs"].clone();
@@ -395,26 +434,28 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         .insert_one(registration_doc)
         .await
         .unwrap();
-    let body = json!({
+    let completed = json!({
         "action": "completed", "installation": {"id": 20}, "repository": {"id": REPOSITORY},
         "workflow_run": {"id": RUN, "run_attempt": 1, "workflow_id": WORKFLOW, "repository": {"id": REPOSITORY},
-            "status": "completed","conclusion": "success"}
-    }).to_string();
-    let signature = hmac::sign(app.github_webhook_key.as_ref().unwrap(), body.as_bytes());
-    let signature: String = signature
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let send = || {
+            "status": "completed", "conclusion": "success", "path": PATH, "event": "pull_request"}
+    });
+    let send_event = |event: &Value| {
+        let body = event.to_string();
+        let signature = hmac::sign(app.github_webhook_key.as_ref().unwrap(), body.as_bytes());
+        let signature: String = signature
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         router(app.clone()).oneshot(
             Request::post("/api/github/webhook")
                 .header("x-github-event", "workflow_run")
                 .header("x-hub-signature-256", format!("sha256={signature}"))
-                .body(Body::from(body.clone()))
+                .body(Body::from(body))
                 .unwrap(),
         )
     };
+    let send = || send_event(&completed);
     let history = || async {
         let response = router(app.clone())
             .oneshot(
@@ -428,38 +469,93 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
             .unwrap()
     };
-    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
-    assert_eq!(history().await["status"], "unproved");
-    let saved = app
-        .store
-        .proof_attempts()
-        .await
-        .unwrap()
-        .find_one(doc! {"_id": attempt(&binding).key()})
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        saved.get_str("receiptReason").unwrap(),
-        "workflow_source_unavailable"
-    );
+    let inbox = app.store.proof_attempts().await.unwrap();
+    let key = doc! {"_id": attempt(&binding).key()};
+    let pending_reason = || async {
+        assert_eq!(history().await["status"], "unproved");
+        inbox
+            .find_one(key.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("receiptReason")
+            .unwrap()
+            .to_owned()
+    };
+    if delayed {
+        available.store(true, Ordering::Release);
+        let mut progress = completed.clone();
+        progress["action"] = json!("in_progress");
+        progress["workflow_run"]["status"] = json!("in_progress");
+        progress["workflow_run"]["conclusion"] = Value::Null;
+        let mut unrelated = progress.clone();
+        unrelated["workflow_run"]["path"] = json!(".github/workflows/build.yml");
+        assert_eq!(
+            send_event(&unrelated).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(inbox.find_one(key.clone()).await.unwrap().is_none());
+        assert_eq!(
+            send_event(&progress).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        let source = saved.get_document("workflowSource").unwrap().clone();
+        assert!(!saved.contains_key("receiptStatus"));
+        assert_eq!(history().await["status"], "unproved");
 
-    available.store(true, Ordering::Release);
-    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
-    assert_eq!(history().await["status"], "unproved");
-    let saved = app
-        .store
-        .proof_attempts()
-        .await
-        .unwrap()
-        .find_one(doc! {"_id": attempt(&binding).key()})
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        saved.get_str("receiptReason").unwrap(),
-        "canonical_pull_request_mismatch"
-    );
+        current_attempt.store(2, Ordering::Release);
+        let mut failed = completed.clone();
+        failed["workflow_run"]["run_attempt"] = json!(2);
+        failed["workflow_run"]["conclusion"] = json!("failure");
+        assert_eq!(
+            send_event(&failed).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let mut second_attempt = attempt(&binding);
+        second_attempt.attempt = 2;
+        assert_eq!(
+            process(&app, &second_attempt, None).await.unwrap().reason,
+            Some("run_not_successful")
+        );
+        assert_eq!(history().await["status"], "unproved");
+
+        inbox
+            .update_one(key.clone(), doc! {"$unset": {"workflowSource": ""}})
+            .await
+            .unwrap();
+        assert_eq!(
+            send_event(&progress).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(pending_reason().await, "workflow_source_unavailable");
+        let mut conflicting = source.clone();
+        conflicting
+            .get_document_mut("workflowRun")
+            .unwrap()
+            .get_document_mut("file")
+            .unwrap()
+            .insert("repositoryFileUrl", "invalid");
+        inbox
+            .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
+            .await
+            .unwrap();
+        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(pending_reason().await, "workflow_source_mismatch");
+        inbox
+            .update_one(key.clone(), doc! {"$set": {"workflowSource": source}})
+            .await
+            .unwrap();
+        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
+    } else {
+        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(pending_reason().await, "workflow_source_unavailable");
+        available.store(true, Ordering::Release);
+        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
+    }
 
     canonical_author_available.store(true, Ordering::Release);
     assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
@@ -467,6 +563,10 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     let public = history().await;
     assert_eq!(public["status"], "proved");
     assert_eq!(public["proofs"][0]["proofSha"], HEAD);
+    assert!(public["proofs"][0]["runUrl"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("/actions/runs/{RUN}/attempts/1")));
     assert_eq!(public["proofs"][0]["pullRequestNumber"], "4");
     assert_eq!(public["proofs"][0]["author"]["githubId"], "234");
     assert_eq!(public["proofs"][0]["author"]["login"], "fixture-author");
