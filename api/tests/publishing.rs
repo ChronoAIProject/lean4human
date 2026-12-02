@@ -582,6 +582,17 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let read = expect(&restarted, M::GET, &legacy_path, &headers, Value::Null, 200).await;
     assert_eq!(read["content"]["subjects"], json!([]));
     assert_eq!(read["content"]["references"], json!([]));
+    let public_legacy = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems/1",
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public_legacy["source"], "A book, page 3");
+    assert_eq!(public_legacy["references"], json!([]));
     let corrected = expect(&restarted, M::PATCH, &format!("{legacy_path}/metadata"), &headers, json!({
         "revision": 0, "title": "Legacy", "subjects": ["Mathematics"], "references": [{"citation": "A book", "locator": "page 3"}]
     }), 200).await;
@@ -624,7 +635,7 @@ async fn publisher_callback_admits_an_admin_publication_to_the_anonymous_catalog
 
 async fn admin_publication(interrupt_creation: bool) {
     use crate::provisioning::tests as github;
-    use github::target_tests::{ADMITTED, BOUND, PUBLISHER};
+    use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
 
     let gate = Arc::new(github::Gate::default());
@@ -694,14 +705,17 @@ async fn admin_publication(interrupt_creation: bool) {
         "publisher-user".parse().unwrap(),
     );
     let mut content = fixture("Adding zero");
-    content["statement"] = json!("For every natural number n, n + 0 = n.");
+    content["statement"] = json!(STATEMENT);
     content["source"] = json!("Original formulation.\n");
     content["assumptions"] = json!("n is a natural number.");
     content["leanInputKind"] = json!("proposition");
     content["leanStatement"] = json!("∀ n : Nat, n + 0 = n");
+    if interrupt_creation {
+        content["references"] = json!([]);
+    }
     let lean_file =
         "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n";
-    let draft = expect(&app, M::POST, PROBLEMS, &h, content, 201).await;
+    let draft = expect(&app, M::POST, PROBLEMS, &h, content.clone(), 201).await;
     let id = draft["id"].as_str().unwrap();
     let path = format!("{PROBLEMS}/{id}");
     let publish = format!("{path}/publish");
@@ -711,14 +725,7 @@ async fn admin_publication(interrupt_creation: bool) {
     let mut wrong_origin = h.clone();
     wrong_origin.insert("origin", "https://other.example".parse().unwrap());
     expect(&app, M::POST, &recover, &wrong_origin, Value::Null, 403).await;
-    let event = json!({
-        "action":"completed", "repository":{"id":github::REPOSITORY},
-        "workflow_run":{
-            "id":502, "run_attempt":1, "workflow_id":18, "path":PUBLISHER, "event":"workflow_run",
-            "head_branch":"main", "head_sha":ADMITTED, "head_repository":{"id":github::REPOSITORY},
-            "repository":{"id":github::REPOSITORY}, "status":"completed", "conclusion":"success",
-        },
-    });
+    let event = publisher_completed(github::REPOSITORY);
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
     assert_eq!(deliver(&app, &event, secret).await, 204);
     assert_eq!(
@@ -882,7 +889,7 @@ async fn admin_publication(interrupt_creation: bool) {
         )
         .await
         .unwrap();
-    github_state.lock().await.target.admit(lean_file);
+    github_state.lock().await.target.admit(lean_file, STATEMENT);
     let ready = if interrupt_creation {
         github_state.lock().await.target.publish_elaboration();
         expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
@@ -960,6 +967,8 @@ async fn admin_publication(interrupt_creation: bool) {
     let detail = expect(&restarted, M::GET, &public, &anon, Value::Null, 200).await;
     assert_eq!(detail["status"], "unproved");
     assert_eq!(detail["leanStatement"], draft["content"]["leanStatement"]);
+    assert_eq!(detail["source"], content["source"]);
+    assert_eq!(detail["references"], content["references"]);
     assert_eq!(detail["repository"]["contributionUrl"], format!(
         "https://github.com/lean4human/{}/new/main?filename=lean%2Fproofs%2Fexample%2FSolution.lean",
         github::NAME
@@ -1014,7 +1023,109 @@ async fn admin_publication(interrupt_creation: bool) {
     assert_eq!(provider.target.mutations, 1);
     assert_eq!(provider.target.tokens, 1);
     drop(provider);
+
+    const SECOND_REPOSITORY: u64 = github::REPOSITORY + 1;
+    // Reuse the provider mock for the next repository in the same catalog.
+    *github_state.lock().await = github::Mock::for_repository("problem-1000000", SECOND_REPOSITORY);
+    let second_statement = "For every natural number n, 0 + n = n.";
+    let second_lean =
+        "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, 0 + n = n\n)\n";
+    let mut second_content = json!({
+        "title": "Zero plus n",
+        "statement": second_statement,
+        "source": "Lecture notes, page 7.",
+        "leanInputKind": "proposition",
+        "leanStatement": "∀ n : Nat, 0 + n = n",
+        "subjects": ["Mathematics"],
+        "references": [],
+    });
+    if !interrupt_creation {
+        second_content["references"] = json!([
+            {"citation": "arXiv:2401.12345v2", "url": "https://arxiv.org/abs/2401.12345v2", "locator": "Thm. 3"}
+        ]);
+    }
+    let second = expect(
+        &restarted,
+        M::POST,
+        PROBLEMS,
+        &h,
+        second_content.clone(),
+        201,
+    )
+    .await;
+    let second_path = format!("{PROBLEMS}/{}", second["id"].as_str().unwrap());
+    let second_published =
+        publish_revision(&restarted, &h, &format!("{second_path}/publish"), 1, 200).await;
+    assert_eq!(ready["number"], "L4H-999999");
+    assert_eq!(second_published["number"], "L4H-1000000");
+    assert_eq!(second_published["provisioning"]["step"], "awaiting_target");
+    assert_eq!(
+        second_published["repository"]["url"],
+        "https://github.com/lean4human/problem-1000000"
+    );
+    assert_eq!(
+        second_published["repository"]["id"],
+        SECOND_REPOSITORY.to_string()
+    );
+    {
+        let mut provider = github_state.lock().await;
+        provider.target.admit(second_lean, second_statement);
+        provider.target.publish_elaboration();
+    }
+    let second_event = publisher_completed(SECOND_REPOSITORY);
+    assert_eq!(deliver(&restarted, &second_event, secret).await, 202);
+    let second_detail = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems/1000000",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second_detail["number"], "1000000");
+    assert_eq!(second_detail["status"], "unproved");
+    assert_eq!(second_detail["statement"], second_statement);
+    assert_eq!(second_detail["source"], second_content["source"]);
+    assert_eq!(second_detail["references"], second_content["references"]);
+    assert_eq!(
+        second_detail["repository"]["url"],
+        "https://github.com/lean4human/problem-1000000"
+    );
+    assert_eq!(
+        second_detail["repository"]["id"],
+        SECOND_REPOSITORY.to_string()
+    );
+    let first_again = expect(&restarted, M::GET, &public, &anon, Value::Null, 200).await;
+    assert_eq!(first_again, detail);
+    for number in ["999999", "1000000"] {
+        let page = expect(
+            &restarted,
+            M::GET,
+            &format!("/api/v1/problems?q=L4H-{number}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(page["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(page["problems"][0]["number"], number);
+    }
+    assert_eq!(github_state.lock().await.generate_calls, 1);
     restarted.store.db.drop().await.unwrap();
+}
+
+fn publisher_completed(repository: u64) -> Value {
+    use crate::provisioning::tests::target_tests::{ADMITTED, PUBLISHER};
+
+    json!({
+        "action":"completed", "repository":{"id":repository},
+        "workflow_run":{
+            "id":502, "run_attempt":1, "workflow_id":18, "path":PUBLISHER, "event":"workflow_run",
+            "head_branch":"main", "head_sha":ADMITTED, "head_repository":{"id":repository},
+            "repository":{"id":repository}, "status":"completed", "conclusion":"success",
+        },
+    })
 }
 
 async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
