@@ -521,9 +521,13 @@ async fn process(
     let outcome = match result {
         Ok(evidence) => {
             let proved = evidence.get_str("verdict").ok() == Some("proved");
-            if proved || attempt.registration.source_delivered {
+            if proved {
                 app.store
                     .insert_verified_proof(attempt.registration.proof_filter(), evidence)
+                    .await?;
+            } else if attempt.registration.source_delivered {
+                app.store
+                    .insert_source_negative_proof(attempt.registration.proof_filter(), evidence)
                     .await?;
             }
             ReceiptStatus {

@@ -708,10 +708,12 @@ async fn source_view(a: &App, row: Document) -> Result<Json<Value>> {
         for verdict in ["proved", "disproved", "source_conflict"] {
             let mut filter = binding.clone();
             filter.insert("verdict", verdict);
-            if let Some(record) = a
-                .store
-                .db
-                .collection::<Document>("proofRecords")
+            let collection = if verdict == "proved" {
+                a.store.db.collection::<Document>("proofRecords")
+            } else {
+                a.store.source_negative_records().await?.clone()
+            };
+            if let Some(record) = collection
                 .find_one(filter)
                 .sort(doc! {"_id": 1})
                 .projection(doc! {"_id": 0, "authorRetryAt": 0})

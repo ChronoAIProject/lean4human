@@ -1289,3 +1289,42 @@ async fn source_delivery_preserves_identity_and_frozen_evidence() {
     );
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_negative_receipt_does_not_reserve_positive_proof_identity() {
+    let app = mongo_app().await;
+    let binding = doc! {"repositoryId":"22","targetDigest":"a".repeat(64),"targetId":"one","installationId":"33","baselineSha":"b".repeat(40)};
+    let negative = doc! {"proofSha":"c".repeat(40),"verdict":"source_conflict"};
+    let positive = doc! {"proofSha":"c".repeat(40),"verdict":"proved"};
+    for _ in 0..2 {
+        app.store
+            .insert_source_negative_proof(binding.clone(), negative.clone())
+            .await
+            .unwrap();
+        app.store
+            .insert_verified_proof(binding.clone(), positive.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        app.store
+            .db
+            .collection::<Document>("proofRecords")
+            .count_documents(doc! {"verdict":"proved"})
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        app.store
+            .source_negative_records()
+            .await
+            .unwrap()
+            .count_documents(doc! {"verdict":"source_conflict"})
+            .await
+            .unwrap(),
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}
