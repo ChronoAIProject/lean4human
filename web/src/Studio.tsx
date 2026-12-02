@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import type { Device } from './portalTools'
 import {
   ArrowLeft, Check, Download, Monitor, RotateCcw, Smartphone, SquareDashed,
@@ -5,6 +6,7 @@ import {
 import { AppPage } from './AppPage'
 import { layouts, themes } from './config'
 import type { AppConfig } from './config'
+import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
@@ -14,9 +16,12 @@ export function Studio({ draft, update, reset, locale, device, setDevice, notice
 }) {
   const t = messages(locale, 'studio')
   const app = messages(locale, 'app')
+  useEffect(() => {
+    if (location.hash === '#settings') document.getElementById('settings')?.scrollIntoView()
+  }, [locale])
   return <main className="shell studio">
     <div className="page-heading">
-      <div><a className="back-link" href="#"><ArrowLeft size={13} /> {t.overview}</a><h1>{t.title}</h1></div>
+      <div><a className="back-link" href={pageHref(locale, 'overview')}><ArrowLeft size={13} /> {t.overview}</a><h1>{t.title}</h1></div>
       <button className="primary-button" onClick={download}><Download size={16} /> {t.export}</button>
     </div>
     <p className="studio-intro">{t.intro}</p>

@@ -1,5 +1,37 @@
-_commit: v0.1.55
+_commit: v0.1.67
 _src_path: gh:chrono-harness/chrono-harness-copier
+check_landed_dependencies: false
+dependabot_auto_merge: true
+dependabot_updates:
+-   directory: /
+    groups:
+        chrono-host-bootstrap:
+            patterns:
+            - chrono-harness/chrono-harness-host-bootstrap
+        chrono-host-release:
+            patterns:
+            - chrono-harness/chrono-harness-host-release
+        chrono-pr:
+            patterns:
+            - chrono-harness/chrono-harness-pr
+        github-actions:
+            patterns:
+            - '*'
+    package-ecosystem: github-actions
+    schedule:
+        interval: daily
+-   cooldown:
+        default-days: 3
+        exclude:
+        - '@chronoai/nyx-assistant-sdk'
+    directory: /web
+    package-ecosystem: npm
+    schedule:
+        interval: daily
+-   directory: /api
+    package-ecosystem: cargo
+    schedule:
+        interval: daily
 dev_branch: "dev"
 features:
 - cache
@@ -26,19 +58,18 @@ features:
 generate_check: false
 github_templates: true
 local_check_retention: false
-native_check_keep_seconds: 0
 manage_roadmap: true
-project_guide: '本地开发运行 `mise run app-dev`。'
+native_check_keep_seconds: 0
+project_guide: 本地开发运行 `mise run app-dev`。
 publisher_workflow: Release
 release_plan: {}
 repository: "the-omega-institute/lean4human"
 required_check: check
-tool_install_channels: preview
-tool_versions: {}
-host_release_artifact: {"version": "0.1.15", "linux_sha256": "13cc8a4f0992f04c5f02da11933b433ad2772895cd161efc90b90be583bb32ac", "macos_sha256": "705cf0996404485bd53c6d9622f0903a010c3e555c58852b1949c48d5a43b21a"}
-install_resolver_artifact: {"version": "0.1.15", "linux_sha256": "13cc8a4f0992f04c5f02da11933b433ad2772895cd161efc90b90be583bb32ac", "macos_sha256": "705cf0996404485bd53c6d9622f0903a010c3e555c58852b1949c48d5a43b21a"}
-dependabot_auto_merge: true
-dependabot_updates:
-- {"package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "daily"}, "groups": {"chrono-host-bootstrap": {"patterns": ["chrono-harness/chrono-harness-host-bootstrap"]}, "chrono-pr": {"patterns": ["chrono-harness/chrono-harness-pr"]}, "chrono-host-release": {"patterns": ["chrono-harness/chrono-harness-host-release"]}, "github-actions": {"patterns": ["*"]}}}
-- {"package-ecosystem": "npm", "directory": "/web", "schedule": {"interval": "daily"}, "cooldown": {"default-days": 3, "exclude": ["@chronoai/nyx-assistant-sdk"]}}
-- {"package-ecosystem": "cargo", "directory": "/api", "schedule": {"interval": "daily"}}
+roadmap_actions_lock: false
+strict_host_adapters: {}
+tool_install_channels: stable
+tool_versions:
+  chrono-harness: v0.1.31
+  chrono-judge-ci: v0.1.20
+  chrono-judge-filemap: v0.1.14
+  chrono-judge-registration: v0.1.22

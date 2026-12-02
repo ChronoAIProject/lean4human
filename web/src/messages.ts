@@ -1,4 +1,4 @@
-import { defaultLocale, docPath, pageHash } from './locale'
+import { defaultLocale, docPath, pageHref } from './locale'
 import type { Locale } from './locale'
 
 export function docsUrl(path: string, locale: Locale): string {
@@ -22,7 +22,7 @@ export function resourceLinks(locale: Locale) {
     docs: docsUrl('README.md', locale),
     openapi: '/api/openapi.json',
     config: docsUrl('app.config.json', locale),
-    deployment: pageHash('deployment'),
+    deployment: pageHref(locale, 'deployment'),
     oauth: docsUrl('api/oauth.md', locale),
   }
 }

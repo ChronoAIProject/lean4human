@@ -47,8 +47,8 @@
 @media (max-width: 500px) {
   .portal-label { font-size: 11px; padding-left: 7px; }
   .portal-tools { gap: 9px; }
-  .portal-header .main-nav { justify-content: space-between; gap: 2px; }
-  .portal-header .main-nav a { justify-content: center; min-height: 44px; padding-inline: 3px; font-size: 12px; line-height: 1.2; text-align: center; gap: 4px; }
+  .portal-header .main-nav { justify-content: flex-start; gap: 12px; overflow-x: auto; }
+  .portal-header .main-nav a { flex: none; justify-content: center; min-height: 44px; padding-inline: 3px; font-size: 12px; line-height: 1.2; text-align: center; gap: 4px; }
 }
 @media (max-width: 390px) {
   .portal-header .main-nav svg, .portal-tools .docs-link { display: none; }

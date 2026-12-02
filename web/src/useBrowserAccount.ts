@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { resolveRoute } from './locale'
 import { accountChannelName, requestSession } from './account'
 import type { BrowserSession } from './account'
 
@@ -27,7 +28,7 @@ export function useBrowserAccount(enabled: boolean) {
     if (channel.current) {
       channel.current.onmessage = refresh
       // OAuth returns to a new document. Other open tabs may hold the previous account.
-      if (location.hash === '#account') channel.current.postMessage('refresh')
+      if (resolveRoute(new URL(location.href), null).page === 'account') channel.current.postMessage('refresh')
     }
     const visible = () => { if (document.visibilityState === 'visible') void refresh() }
     const restored = (event: PageTransitionEvent) => { if (event.persisted) void refresh() }

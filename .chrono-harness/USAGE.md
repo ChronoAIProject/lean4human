@@ -2,7 +2,7 @@
 
 **English** · [简体中文](USAGE.zh.md)
 
-In the repository root, run `mise trust` and `mise run harness-setup`. By default each installation queries GitHub Releases, picks the most recent preview by its public release time and verifies the SHA-256 for the current platform. This channel applies to branches and detached commits. Rust and Verus use the compatible versions in the template. Successful selections and Linux/macOS checksums are stored in `.chrono-harness/state/tool-selection/versions.toml`. The generated mise configuration resolves download URLs. A GitHub pagination error stops installation and preserves the previous successful selection.
+In the repository root, run `mise trust` and `mise run harness-setup`. The installer uses the exact releases in `tool_versions` and selects the most recent stable releases for the remaining tools. It verifies the SHA-256 for the current platform. This channel applies to branches and detached commits. Rust and Verus use the compatible versions in the template. Successful selections and Linux/macOS checksums are stored in `.chrono-harness/state/tool-selection/versions.toml`. The generated mise configuration resolves download URLs. A GitHub pagination error stops installation and preserves the previous successful selection.
 
 ## Update the upstream template
 
