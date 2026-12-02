@@ -14,6 +14,8 @@ on:
 permissions:
   contents: read
   issues: write
+env:
+  CHRONO_ROADMAP_LANGUAGE: en
 jobs:
   release-issue:
     if: github.event_name == 'workflow_run'
