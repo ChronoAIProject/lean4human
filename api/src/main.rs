@@ -4,6 +4,7 @@ mod contributions;
 mod discussions;
 mod github;
 mod identity;
+mod problem_ids;
 mod problems;
 mod proofs;
 mod provisioning;

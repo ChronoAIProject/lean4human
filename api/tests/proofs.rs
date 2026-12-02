@@ -14,6 +14,8 @@ const RUN_ID: &str = "9007199254740997";
 const AUTHOR: &str = "9007199254741001";
 const BASELINE: &str = "1111111111111111111111111111111111111111";
 const PROOF: &str = "2222222222222222222222222222222222222222";
+const DISPROOF: &str = "3333333333333333333333333333333333333333";
+const CANONICAL_ID: &str = "L4H-20261202-150401-7A3C-EveryEvenIntegerAboveTwoIsASumOfTwoPrimes";
 const WORKFLOW: &str = include_str!("fixtures/proof-workflow.json");
 const PULL: &str = include_str!("fixtures/proof-pull.json");
 
@@ -380,6 +382,7 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
     assert_eq!(history["status"], "proved");
     assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
     let proof = &history["proofs"][0];
+    assert_eq!(proof["verdict"], "proved");
     assert_eq!(proof["proofSha"], PROOF);
     assert_eq!(
         proof["runUrl"],
@@ -391,6 +394,10 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
     );
     assert_eq!(proof["author"]["githubId"], AUTHOR);
     assert_eq!(proof["author"]["login"], "fork-author");
+    assert_eq!(
+        read(&app, "/api/v1/problems/L4H-000001/proofs").await,
+        (StatusCode::OK, history)
+    );
 
     let (_, final_page) = read(&app, &format!("/api/v1/problems/1/proofs?after={PROOF}")).await;
     assert_eq!(
@@ -402,6 +409,110 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
         StatusCode::NOT_FOUND
     );
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_target() {
+    let settings = mongo_settings();
+    let portal = app(&settings).await;
+    let mut ready = ready_problem(1);
+    ready.remove("number");
+    ready.insert("problemId", CANONICAL_ID);
+    let mut draft = ready.clone();
+    let draft_id = CANONICAL_ID.replace("7A3C", "7A3D");
+    draft.insert("problemId", &draft_id);
+    draft.insert("stage", "draft");
+    portal
+        .store
+        .db
+        .collection::<Document>("proofProblems")
+        .insert_many([ready.clone(), draft])
+        .await
+        .unwrap();
+    let binding = Registration::read(&ready).unwrap().proof_filter();
+    let evidence = doc! {
+        "proofSha": DISPROOF, "verdict": "disproved", "runId": RUN_ID, "runAttempt": 1_i64,
+        "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"}
+    };
+    let mut malformed = binding.clone();
+    malformed.extend(evidence.clone());
+    malformed.insert("proofSha", "4444444444444444444444444444444444444444");
+    malformed.remove("runAttempt");
+    let mut wrong_installation = binding.clone();
+    wrong_installation.extend(evidence.clone());
+    wrong_installation.insert("proofSha", "5555555555555555555555555555555555555555");
+    wrong_installation.insert("installationId", "123");
+    let records = portal.store.db.collection::<Document>("proofRecords");
+    records
+        .insert_many([malformed, wrong_installation])
+        .await
+        .unwrap();
+
+    let path = format!("/api/v1/problems/{CANONICAL_ID}/proofs");
+    assert_eq!(read(&portal, &path).await.1["status"], "unproved");
+    for missing in [CANONICAL_ID.replace("Every", "every"), draft_id] {
+        assert_eq!(
+            read(&portal, &format!("/api/v1/problems/{missing}/proofs"))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    portal
+        .store
+        .insert_verified_proof(binding.clone(), evidence.clone())
+        .await
+        .unwrap();
+    let mut retry = evidence.clone();
+    retry.insert("runAttempt", 2_i64);
+    portal
+        .store
+        .insert_verified_proof(binding.clone(), retry)
+        .await
+        .unwrap();
+    let mut invalid = evidence.clone();
+    invalid.insert("verdict", "proved");
+    assert!(portal
+        .store
+        .insert_verified_proof(binding.clone(), invalid)
+        .await
+        .is_err());
+
+    let reopened = app(&settings).await;
+    let (code, history) = read(&reopened, &path).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(history["status"], "disproved");
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+    assert_eq!(history["proofs"][0]["verdict"], "disproved");
+    assert_eq!(history["proofs"][0]["runAttempt"], 1);
+    assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
+
+    let mut proof = evidence;
+    proof.insert("verdict", "proved");
+    proof.insert("proofSha", PROOF);
+    proof.insert("runId", "2");
+    portal
+        .store
+        .insert_verified_proof(binding, proof)
+        .await
+        .unwrap();
+    let (_, history) = read(&reopened, &path).await;
+    assert_eq!(history["status"], "conflicting");
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 2);
+    assert_eq!(history["proofs"][0]["verdict"], "proved");
+    assert_eq!(history["proofs"][1]["verdict"], "disproved");
+    let (_, page) = read(&reopened, &format!("{path}?after={PROOF}")).await;
+    assert_eq!(page["status"], "conflicting");
+    assert_eq!(page["proofs"].as_array().unwrap().len(), 1);
+    assert_eq!(page["proofs"][0]["verdict"], "disproved");
+    let (_, page) = read(&reopened, &format!("{path}?after={DISPROOF}")).await;
+    assert_eq!(
+        page,
+        json!({"status":"conflicting","proofs":[],"nextCursor":null})
+    );
+    portal.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

@@ -65,16 +65,16 @@ pub(crate) struct Gate {
     pub(crate) release: Notify,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct MockRepository {
-    name: &'static str,
+    name: String,
     id: u64,
 }
 
 impl Default for MockRepository {
     fn default() -> Self {
         Self {
-            name: NAME,
+            name: NAME.to_owned(),
             id: REPOSITORY,
         }
     }
@@ -149,7 +149,7 @@ pub(crate) async fn mock_github(
     let limit = if path == "/graphql" { 2 << 20 } else { 4096 };
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
-    let MockRepository { name, id } = mock.target.repository;
+    let MockRepository { name, id } = mock.target.repository.clone();
     match (method.as_str(), path.as_str()) {
         ("GET", "/app/installations/20") => {
             assert_app_jwt(&auth);
@@ -267,7 +267,7 @@ pub(crate) async fn mock_github(
                     .into_response();
             }
             assert!(mock.repository.is_none());
-            let repo = repository(name, id, description, true);
+            let repo = repository(&name, id, description, true);
             mock.repository = Some(repo.clone());
             if mock.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -359,10 +359,11 @@ pub(crate) async fn mock_github(
 }
 
 impl Mock {
-    pub(crate) fn for_repository(name: &'static str, id: u64) -> Self {
-        let mut mock = Self::default();
-        mock.target.repository = MockRepository { name, id };
-        mock
+    pub(crate) fn expect_repository(&mut self, name: &str, id: u64) {
+        self.target.repository = MockRepository {
+            name: name.to_owned(),
+            id,
+        };
     }
 
     pub(crate) fn interrupted_creation(gate: Arc<Gate>) -> Self {

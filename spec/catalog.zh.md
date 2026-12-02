@@ -8,7 +8,7 @@
 
 门户保存已发布目标的已验证证明提交，并提供原始 CI 运行次数和 PR 链接。
 
-- GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。发布管理员可重放原运行次数。门户核对独立工作流的固定版本、原 PR 和提交、已发布的目标与环境、正向回执与原始内核日志后，公开历史显示「已证明」。
+- GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。发布管理员可重放原运行次数。门户核对独立工作流的固定版本、原 PR 和提交、已发布的目标与环境、回执与原始内核日志后，根据被证明的是 P 还是 ¬P，在公开历史显示「已证明」或「已否证」。
 - 门户可在收到签名的运行中事件后，趁 GitHub 仍指向该次运行，在收件箱保存固定工作流来源。如果第一次成功的通知晚于重跑失败，门户可用保存的原始来源核验第一次运行。来源缺失或不一致时保留待核验状态。
 - 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
 - 以 PR 作者的 GitHub 数字 ID 补充署名，并匹配当前账户绑定。
@@ -82,7 +82,7 @@
 `lean4human/account-proof-contributions`
 
 - 登录后按 NyxID 签发方和主体读取当前 GitHub 绑定。绑定前已验证的贡献会显示，GitHub 改名后仍按数字 ID 匹配。解绑立即移除贡献视图，新绑定显示对应账号的历史。
-- 只显示已发布目标的正向证明，同一仓库和 PR 只显示一条。每条链接到已就绪的题目、PR、通过验证的提交和原验证运行的具体尝试。
+- 显示已发布目标的已验证证明与否证，同一仓库和 PR 只显示一条。每条链接到已就绪的题目、PR、通过验证的提交和原验证运行的具体尝试。
 - 重复记录不会跨页重复显示，后续失败不会移除先前已通过的证据。解绑保留公开证明的署名。[需求 #10](https://github.com/the-omega-institute/lean4human/issues/10)
 
 ## 在公开、个人及组织空间讨论
@@ -107,7 +107,7 @@
 - 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。
 - 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID 和 App 安装 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
 - 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置启用的 JSON `workflow_run` webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
-- 仓库和 webhook 核验后，在同一个 GitHub 提交中改绑空的 Mathesis 登记表和两个 harness 应答文件，写入冻结的准备文件和 `sources/portal-publication.md`，并在目标仓的 FILEMAP 中登记新增文件。经核验的模板树没有 FILEMAP 时可直接发布。仅为已核验的仓库 ID 申请 Contents 写入权限，按已检查的分支提交核对后写入。恢复时核对原仓及其分支，尚无就绪目标的工作区可补齐发布文件和登记，保留已有文件、登记内容及已保存的准备链接。
+- 仓库和 webhook 核验后，在同一个 GitHub 提交中改绑空的 Mathesis 登记表和两个 harness 应答文件，写入冻结的准备文件，并将命题放到仓库 README 开头，并在目标仓的 FILEMAP 中登记新增文件。经核验的模板树没有 FILEMAP 时可直接发布。仅为已核验的仓库 ID 申请 Contents 写入权限，按已检查的分支提交核对后写入。恢复时核对原仓及其分支，尚无就绪目标的工作区可补齐发布文件和登记，保留已有文件、登记内容及已保存的准备链接。
 - 空登记表、准备中的目标或尚缺匹配默认分支演绎证据的目标留在公开题库之外。仅采纳单一已准入的开放命题，且 `Target.lean` 与由冻结格式和文本生成的 Lean 文件逐字节相同。核验原始来源和审核材料、维护者 PR 和固定 Mathesis 演绎记录属于同一仓库及基线，再原子保存目标和 `ready` 状态。
 
 ## 用 Nyx Assistant 文字聊天、语音通话和操作门户
@@ -153,11 +153,11 @@
 - Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及当前管理员角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
-- 所有学科共用同一序列。数据库用 BSON int64 存储题号，显示时在 `L4H-` 后补足至少六位。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。序列允许跳号。
+- 各学科共用命题仓名格式。首次发布时，服务端从草稿 ObjectId 生成 UTC 日期时间与至少四位的十六进制短尾码，冻结英文命题短句和完整题号。发生碰撞时原子延长尾码。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。历史数字题号继续解析。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
 - 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
 - 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
-- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用数字 `number` 生成 `problem-{number:06}`，并保留 `frozen` 供初始化使用。
+- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，新题使用正式题号原样建仓，旧题沿用已登记的仓名，并保留 `frozen` 供初始化使用。
 - 后台显示建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。回调只能在证据通过后登记就绪。管理员仍可主动恢复。
 
@@ -167,4 +167,4 @@
 
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，选一个或多个学科，按证明状态和分页浏览。默认展示待证明题，只有已就绪的题可被访问。
 - 访客可分享带语言和题号的永久链接。详情显示冻结的题目原文、假设、完整 Lean 陈述和自由文本来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件及默认分支的证明提交入口。
-- 已证明状态来自与登记的安装、仓库及固定目标 ID、摘要与基线 SHA匹配的正向记录。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

@@ -22,13 +22,13 @@
       }
     }
   },
-  "/api/v1/admin/problems/{number}/proof-attempts/{run}/{attempt}/replay": {
+  "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay": {
     "post": {
       "operationId": "replayProofAttempt",
       "summary": "Verify the original proof workflow attempt again or recover a missed delivery",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }],
       "parameters": [
-        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "path", "name": "identifier", "required": true, "description": "Exact canonical problem ID, legacy L4H alias, or legacy decimal number.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
         { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
         { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
         { "in": "header", "name": "X-Chrono-Expected-Subject", "required": false, "description": "Optional browser account check. Omit this header for signed NyxID proxy calls.", "schema": { "type": "string" } }
@@ -49,40 +49,41 @@
             }
           }
         },
-        "400": { "description": "The problem number, run ID or attempt is malformed." },
+        "400": { "description": "The problem identifier, run ID or attempt is malformed." },
         "401": { "description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required." },
         "403": { "description": "Only current administrators of the configured publishing organization can replay an attempt. Browser requests require the same origin." },
-        "404": { "description": "There is no ready problem with this number." },
+        "404": { "description": "There is no ready problem with this identifier." },
         "409": { "description": "The browser account changed or the stored attempt is bound to a different registration." },
         "503": { "description": "Publisher authorization, registration or storage is unavailable." }
       }
     }
   },
-  "/api/v1/problems/{number}/proofs": {
+  "/api/v1/problems/{identifier}/proofs": {
     "get": {
       "operationId": "problemProofHistory",
-      "summary": "Read the published target's verified proof history",
+      "summary": "Read the published target's verified proof and disproof history",
       "parameters": [
-        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "path", "name": "identifier", "required": true, "description": "Exact canonical problem ID, legacy L4H alias, or legacy decimal number.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
         { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
       ],
       "responses": {
         "200": {
-          "description": "The target status and up to 50 verified proof commits, in SHA order.",
+          "description": "The target verdict across all history and up to 50 verified proof or disproof commits, in SHA order.",
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "required": ["status", "proofs", "nextCursor"],
                 "properties": {
-                  "status": { "type": "string", "enum": ["proved", "unproved"] },
+                  "status": { "type": "string", "enum": ["proved", "disproved", "unproved", "conflicting"], "description": "Conflicting means both a verified proof and a verified disproof are present." },
                   "nextCursor": { "type": ["string", "null"] },
                   "proofs": {
                     "type": "array",
                     "items": {
                       "type": "object",
-                      "required": ["proofSha", "proofUrl", "runId", "runAttempt", "runUrl", "pullRequestNumber", "pullRequestUrl", "author"],
+                      "required": ["verdict", "proofSha", "proofUrl", "runId", "runAttempt", "runUrl", "pullRequestNumber", "pullRequestUrl", "author"],
                       "properties": {
+                        "verdict": { "type": "string", "enum": ["proved", "disproved"] },
                         "proofSha": { "type": "string" },
                         "proofUrl": { "type": "string", "format": "uri" },
                         "runId": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
@@ -106,8 +107,8 @@
             }
           }
         },
-        "400": { "description": "The problem number or cursor is malformed." },
-        "404": { "description": "There is no ready problem with this number." },
+        "400": { "description": "The history cursor is malformed." },
+        "404": { "description": "There is no ready problem with this identifier." },
         "503": { "description": "The proof registration or storage is unavailable." }
       }
     }

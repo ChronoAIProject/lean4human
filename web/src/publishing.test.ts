@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSubjects, publishingApi, PublishingError } from './publishing.ts'
+import { draftIdentifierPreview, parseSubjects, publishingApi, PublishingError } from './publishing.ts'
 import type { Problem, ProblemContent } from './publishing.ts'
 
 const content: ProblemContent = {
@@ -17,7 +17,7 @@ const draft: Problem = { id: 'abc123', revision: 4, publishedRevision: null, num
 
 test('publishing uses the saved revision only and binds the browser subject', async () => {
   const signal = new AbortController().signal
-  const queued = { ...draft, stage: 'queued', publishedRevision: 4, number: 'L4H-1000000' }
+  const queued = { ...draft, stage: 'queued', publishedRevision: 4, problemId: 'L4H-20261202-120102-ABCD-Displacement' }
   const api = publishingApi('test/subject', async (path, options) => {
     assert.equal(path, '/api/v1/admin/problems/abc123/publish')
     assert.equal(options?.method, 'POST')
@@ -62,22 +62,38 @@ test('recover keeps the saved publication on a partial response', async () => {
 
 test('draft and published edits send the correct fields and surface stale revisions', async () => {
   const signal = new AbortController().signal
+  const edited = { ...content, statementSlug: 'UniformDisplacement-Is-Additive' }
   const calls: { path: string; method?: string; body: unknown }[] = []
   const api = publishingApi('admin', async (path, options) => {
     calls.push({ path: String(path), method: options?.method, body: JSON.parse(String(options?.body)) })
     return Response.json({ error: 'problem_revision_conflict' }, { status: 409 })
   })
   for (const current of [undefined, draft, { ...draft, stage: 'ready' as const }]) {
-    await assert.rejects(api.save(signal, content, current), error =>
+    await assert.rejects(api.save(signal, edited, current), error =>
       error instanceof PublishingError && error.status === 409 && error.code === 'problem_revision_conflict')
   }
   assert.deepEqual(calls, [
-    { path: '/api/v1/admin/problems', method: 'POST', body: content },
-    { path: '/api/v1/admin/problems/abc123', method: 'PUT', body: { revision: 4, content } },
+    { path: '/api/v1/admin/problems', method: 'POST', body: edited },
+    { path: '/api/v1/admin/problems/abc123', method: 'PUT', body: { revision: 4, content: edited } },
     {
       path: '/api/v1/admin/problems/abc123/metadata', method: 'PATCH',
       body: { revision: 4, title: content.title, subjects: content.subjects, references: content.references },
     },
   ])
   assert.deepEqual(parseSubjects(' Physics \r\n\n数学\n'), ['Physics', '数学'])
+})
+
+test('preview uses the draft ObjectId UTC timestamp and reserves the full suffix length', () => {
+  const id = '6b1047b5001234567890abcd'
+  const preview = (title: string, statementSlug?: string) => draftIdentifierPreview({ title, statementSlug }, id)
+  assert.equal(preview('Additive displacement!').candidate, 'L4H-20261202-163045-ABCD-AdditiveDisplacement')
+  assert.equal(draftIdentifierPreview({ title: 'A proposition' }).candidate, null)
+  assert.equal(preview('加法 n').valid, false)
+  assert.equal(preview('Title', '12-34').valid, false)
+  assert.equal(preview('Title', 'A--B').valid, false)
+  assert.equal(preview('Title', 'A\n').valid, false)
+  const longest = preview('Title', 'a'.repeat(63))
+  assert.equal(longest.remaining, 0)
+  assert.equal(longest.candidate?.replace('ABCD', '01234567890AABCD').length, 100)
+  assert.equal(preview('Title', 'a'.repeat(64)).valid, false)
 })

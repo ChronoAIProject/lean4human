@@ -437,6 +437,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     );
     let first_id = "9007199254740993";
     let alternate_id = "777";
+    let problem_id = "L4H-20261202-120102-ABCD-ProvesItsStatement";
     let baseline = "a".repeat(40);
     let positive = "b".repeat(40);
     let problem = |number: i64, stage, repository, slug| {
@@ -447,12 +448,15 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
                 "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
         }
     };
+    let mut canonical = problem(84, "ready", "101", "second");
+    canonical.remove("number");
+    canonical.insert("problemId", problem_id);
     app.store
         .db
         .collection("proofProblems")
         .insert_many([
             problem(82, "ready", "100", "first"),
-            problem(84, "ready", "101", "second"),
+            canonical,
             problem(85, "draft", "102", "draft"),
         ])
         .await
@@ -481,6 +485,8 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     rejected.insert("verdict", "refuted");
     let mut missing_verdict = proof("100", "96", first_id, "43", 1, &positive);
     missing_verdict.remove("verdict");
+    let mut disproof = proof("101", "44", first_id, "44", 1, &"f".repeat(40));
+    disproof.insert("verdict", "disproved");
     records
         .insert_many([
             proof("100", "42", first_id, "9", 3, &"c".repeat(40)),
@@ -497,6 +503,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
             wrong_installation,
             rejected,
             missing_verdict,
+            disproof,
             unattributed,
         ])
         .await
@@ -536,13 +543,13 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(first["githubId"], first_id);
-    assert_eq!(first["nextCursor"], Value::Null);
+    assert_eq!(first["nextCursor"], "101:42");
     let rows = first["contributions"].as_array().unwrap();
     assert_eq!(rows.len(), 20);
     assert_eq!(
         rows[18],
         json!({
-            "problemNumber":"82", "problemTitle":"Problem 82", "repositoryId":"100",
+            "problemId":null, "problemNumber":"82", "problemTitle":"Problem 82", "repositoryId":"100",
             "pullRequestNumber":"42", "proofSha": positive,
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -550,6 +557,8 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         })
     );
     assert_eq!(rows[19]["repositoryId"], "101");
+    assert_eq!(rows[19]["problemId"], problem_id);
+    assert_eq!(rows[19]["problemNumber"], Value::Null);
     assert_eq!(rows[19]["pullRequestNumber"], "42");
 
     records
@@ -570,7 +579,12 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         200,
     )
     .await;
-    assert_eq!(next["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(next["contributions"].as_array().unwrap().len(), 2);
+    assert_eq!(next["contributions"][1]["pullRequestNumber"], "44");
+    assert_eq!(
+        next["contributions"][1]["runUrl"],
+        "https://github.com/lean4human/second/actions/runs/44/attempts/1"
+    );
     assert_eq!(next["contributions"][0]["pullRequestNumber"], "43");
     assert_eq!(next["nextCursor"], Value::Null);
 

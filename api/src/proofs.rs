@@ -5,7 +5,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, serialize_to_document, DateTime, Document};
-use mongodb::Collection;
+use mongodb::{options::Collation, Collection};
 use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -130,8 +130,13 @@ fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
     Ok(event)
 }
 
+enum ProblemIdentity {
+    LegacyNumber(i64),
+    CanonicalId(String),
+}
+
 struct Registration {
-    number: i64,
+    identity: ProblemIdentity,
     installation_id: String,
     repository_id: String,
     target_id: String,
@@ -145,14 +150,18 @@ impl Registration {
             .get_document("repository")
             .map_err(|_| BAD_REGISTRY)?;
         let target = problem.get_document("target").map_err(|_| BAD_REGISTRY)?;
-        let number = problem.get_i64("number").map_err(|_| BAD_REGISTRY)?;
         let baseline_sha = registered_str(target, "baselineSha")?;
-        if number <= 0 || !sha(baseline_sha) {
+        if !sha(baseline_sha) {
             return Err(BAD_REGISTRY);
         }
+        // Keep the identity of inbox snapshots already recorded for numbered pilots.
+        let identity = match problem.get_i64("number") {
+            Ok(number) if number > 0 => ProblemIdentity::LegacyNumber(number),
+            _ => ProblemIdentity::CanonicalId(registered_str(problem, "problemId")?.to_owned()),
+        };
 
         Ok(Self {
-            number,
+            identity,
             installation_id: stored_id(repository, "installationId")?,
             repository_id: stored_id(repository, "id")?,
             target_id: registered_str(target, "id")?.to_owned(),
@@ -188,15 +197,52 @@ pub(crate) fn proof_binding(
     }
 }
 
-pub(crate) fn positive_proofs(mut filter: Document) -> Document {
-    // BSON schema checks scalar types, including when a stored field is an array.
-    filter.insert(
-        "$jsonSchema",
-        doc! {
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProofVerdict {
+    #[default]
+    Proved,
+    Disproved,
+}
+
+impl ProofVerdict {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "proved" => Some(Self::Proved),
+            "disproved" => Some(Self::Disproved),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Proved => "proved",
+            Self::Disproved => "disproved",
+        }
+    }
+
+    fn filter(self, mut filter: Document) -> Document {
+        let exact_run = doc! {
+            "required": ["runId", "runAttempt"],
+            "properties": {
+                "runId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
+                "runAttempt": {"bsonType": ["int", "long"], "minimum": 1_i64}
+            }
+        };
+        let mut alternatives = vec![exact_run];
+        if matches!(self, Self::Proved) {
+            // Older positive records may only have a run URL.
+            alternatives.push(doc! {
+                "properties": {"runId": {"bsonType": "null"}, "runAttempt": {"bsonType": "null"}}
+            });
+        }
+        filter.insert("verdict", self.as_str());
+        // BSON schema checks scalar types, including when a stored field is an array.
+        let schema = doc! {
             "required": ["verdict", "proofSha", "installationId", "repositoryId", "targetId",
                          "targetDigest", "baselineSha"],
             "properties": {
-                "verdict": {"enum": ["proved"]},
+                "verdict": {"enum": [self.as_str()]},
                 "proofSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
                 "installationId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
                 "repositoryId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
@@ -206,22 +252,22 @@ pub(crate) fn positive_proofs(mut filter: Document) -> Document {
                 "runUrl": {"bsonType": ["string", "null"]},
                 "pullRequestNumber": {"bsonType": ["string", "null"], "pattern": GITHUB_ID_PATTERN}
             },
-            "oneOf": [
-                {
-                    "required": ["runId", "runAttempt"],
-                    "properties": {
-                        "runId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
-                        "runAttempt": {"bsonType": ["int", "long"], "minimum": 1_i64}
-                    }
-                },
-                {"properties": {"runId": {"bsonType": "null"}, "runAttempt": {"bsonType": "null"}}}
-            ]
-        },
-    );
-    filter
+            "oneOf": alternatives
+        };
+        filter.insert("$jsonSchema", schema);
+        filter
+    }
 }
 
-pub(crate) fn proof_lookup_filter() -> Document {
+pub(crate) fn positive_proofs(filter: Document) -> Document {
+    ProofVerdict::Proved.filter(filter)
+}
+
+pub(crate) fn negative_proofs(filter: Document) -> Document {
+    ProofVerdict::Disproved.filter(filter)
+}
+
+fn lookup_binding() -> Document {
     let equality = proof_binding(
         "$$installation",
         "$$repo",
@@ -232,7 +278,15 @@ pub(crate) fn proof_lookup_filter() -> Document {
     .into_iter()
     .map(|(field, binding)| doc! {"$eq": [format!("${field}"), binding]})
     .collect::<Vec<_>>();
-    positive_proofs(doc! {"$expr": {"$and": equality}})
+    doc! {"$expr": {"$and": equality}}
+}
+
+pub(crate) fn proof_lookup_filter() -> Document {
+    positive_proofs(lookup_binding())
+}
+
+pub(crate) fn disproved_lookup_filter() -> Document {
+    negative_proofs(lookup_binding())
 }
 
 fn registered_str<'a>(doc: &'a Document, field: &str) -> Result<&'a str> {
@@ -477,13 +531,17 @@ async fn process(
         if !check_snapshot(&saved, signed_workflow) {
             return Err(CHANGED);
         }
-        if let Ok(status @ ("proved" | "disproved")) = saved.get_str("receiptStatus") {
+        let verdict = saved
+            .get_str("receiptStatus")
+            .ok()
+            .and_then(ProofVerdict::parse);
+        // Earlier versions kept disproofs in the inbox without publishing them.
+        if let Some(verdict) = verdict.filter(|verdict| {
+            matches!(verdict, ProofVerdict::Proved)
+                || saved.get_bool("receiptPublished").unwrap_or(false)
+        }) {
             return Ok(ReceiptStatus {
-                status: if status == "proved" {
-                    "proved"
-                } else {
-                    "disproved"
-                },
+                status: verdict.as_str(),
                 reason: None,
             });
         }
@@ -515,26 +573,25 @@ async fn process(
     }
     let result = attempt.verify(&access, &app.http, &run, &saved).await;
     let outcome = match result {
-        Ok(Some(evidence)) => {
+        Ok((verdict, evidence)) => {
             app.store
                 .insert_verified_proof(attempt.registration.proof_filter(), evidence)
                 .await?;
             ReceiptStatus {
-                status: "proved",
+                status: verdict.as_str(),
                 reason: None,
             }
         }
-        Ok(None) => ReceiptStatus {
-            status: "disproved",
-            reason: None,
-        },
         Err(reason) => ReceiptStatus::pending(reason),
     };
     let mut update = key;
-    update.insert("receiptStatus", doc! {"$nin": ["proved", "disproved"]});
+    update.insert("receiptStatus", doc! {"$ne": "proved"});
+    update.insert("receiptPublished", doc! {"$ne": true});
     let mut status = doc! {"receiptStatus": outcome.status};
     if let Some(reason) = outcome.reason {
         status.insert("receiptReason", reason);
+    } else {
+        status.insert("receiptPublished", true);
     }
     let mut changes = doc! {"$set": status};
     if outcome.reason.is_none() {
@@ -547,17 +604,20 @@ async fn process(
 async fn replay_attempt(
     State(app): State<App>,
     headers: HeaderMap,
-    Path((number, run, attempt)): Path<(i64, u64, i64)>,
+    Path((identifier, run, attempt)): Path<(String, u64, i64)>,
 ) -> Result<Json<ReceiptStatus>> {
     auth::publisher(&app, &headers, axum::http::Method::POST).await?;
-    if number <= 0 || run == 0 || attempt <= 0 {
+    if run == 0 || attempt <= 0 {
         return Err(invalid("invalid_proof_attempt"));
     }
+    let filter =
+        ready_problem_filter(&identifier).ok_or_else(|| invalid("invalid_proof_attempt"))?;
     let problem = app
         .store
         .db
         .collection::<Document>("proofProblems")
-        .find_one(doc! {"number": number, "stage": "ready"})
+        .find_one(filter)
+        .collation(identifier_collation())
         .await?
         .ok_or(MISSING)?;
     let registration = Registration::read(&problem)?;
@@ -584,6 +644,9 @@ async fn replay_attempt(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofRecord {
+    // Positive-only catalog projections may omit the verdict.
+    #[serde(default)]
+    pub(crate) verdict: ProofVerdict,
     pub(crate) proof_sha: String,
     run_id: Option<String>,
     run_attempt: Option<i64>,
@@ -657,7 +720,7 @@ async fn refresh_author(
     proof: &mut ProofRecord,
     now: DateTime,
 ) {
-    let mut filter = positive_proofs(registration.proof_filter());
+    let mut filter = proof.verdict.filter(registration.proof_filter());
     filter.extend(doc! {
         "proofSha": &proof.proof_sha,
         "pullRequestNumber": &proof.pull_request_number,
@@ -714,6 +777,7 @@ struct History {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicProof {
+    verdict: ProofVerdict,
     proof_sha: String,
     proof_url: String,
     run_id: Option<String>,
@@ -746,6 +810,7 @@ impl ProofRecord {
     fn public(self, repository_url: &str) -> PublicProof {
         let run_url = self.run_url(repository_url);
         PublicProof {
+            verdict: self.verdict,
             proof_url: format!("{repository_url}/commit/{}", self.proof_sha),
             run_url,
             pull_request_url: self
@@ -764,21 +829,30 @@ impl ProofRecord {
     }
 }
 
+fn ready_problem_filter(identifier: &str) -> Option<Document> {
+    let mut filter = problems::problem_identifier_filter(identifier)?;
+    filter.insert("stage", "ready");
+    Some(filter)
+}
+
+fn identifier_collation() -> Collation {
+    Collation::builder().locale("simple").build()
+}
+
 async fn history(
     State(app): State<App>,
-    Path(number): Path<i64>,
+    Path(identifier): Path<String>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<History>> {
-    if number <= 0 {
-        return Err(MISSING);
-    }
+    let filter = ready_problem_filter(&identifier).ok_or(MISSING)?;
     if query.after.as_deref().is_some_and(|value| !sha(value)) {
         return Err(invalid("invalid_proof_cursor"));
     }
 
     let problems = app.store.db.collection::<Document>("proofProblems");
     let problem = problems
-        .find_one(doc! {"number": number, "stage": "ready"})
+        .find_one(filter)
+        .collation(identifier_collation())
         .await?
         .ok_or(MISSING)?;
     if problem.get_document("repository").is_ok_and(|repository| {
@@ -800,8 +874,9 @@ async fn history(
     let repository_url =
         problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
     let records = app.store.proof_records().await?;
-    let filter = positive_proofs(registration.proof_filter());
-    let mut page_filter = filter.clone();
+    let binding = registration.proof_filter();
+    let mut page_filter = binding.clone();
+    page_filter.insert("$or", [positive_proofs(doc! {}), negative_proofs(doc! {})]);
     if let Some(after) = &query.after {
         page_filter.insert("proofSha", doc! {"$gt": after});
     }
@@ -813,8 +888,26 @@ async fn history(
         .await?
         .try_collect()
         .await?;
-    let proved = !proofs.is_empty()
-        || (query.after.is_some() && records.find_one(filter.clone()).await?.is_some());
+    let proved = proofs
+        .iter()
+        .any(|proof| proof.verdict == ProofVerdict::Proved);
+    let disproved = proofs
+        .iter()
+        .any(|proof| proof.verdict == ProofVerdict::Disproved);
+    let (proved, disproved) = if query.after.is_some() || proofs.len() > PAGE_SIZE {
+        tokio::try_join!(
+            has_verdict(records, proved, ProofVerdict::Proved, binding.clone()),
+            has_verdict(records, disproved, ProofVerdict::Disproved, binding),
+        )?
+    } else {
+        (proved, disproved)
+    };
+    let status = match (proved, disproved) {
+        (true, true) => "conflicting",
+        (true, false) => "proved",
+        (false, true) => "disproved",
+        (false, false) => "unproved",
+    };
     let next_cursor = if proofs.len() > PAGE_SIZE {
         proofs.truncate(PAGE_SIZE);
         proofs.last().map(|proof| proof.proof_sha.clone())
@@ -835,7 +928,7 @@ async fn history(
     }
 
     Ok(Json(History {
-        status: if proved { "proved" } else { "unproved" },
+        status,
         proofs: proofs
             .into_iter()
             .map(|proof| proof.public(repository_url.as_str()))
@@ -844,15 +937,32 @@ async fn history(
     }))
 }
 
+async fn has_verdict(
+    records: &Collection<ProofRecord>,
+    on_page: bool,
+    verdict: ProofVerdict,
+    binding: Document,
+) -> Result<bool> {
+    if on_page {
+        return Ok(true);
+    }
+    Ok(records
+        .clone_with_type::<Document>()
+        .find_one(verdict.filter(binding))
+        .projection(doc! {"_id": 1})
+        .await?
+        .is_some())
+}
+
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
             "/api/github/webhook",
             post(webhook).layer(DefaultBodyLimit::max(MAX_WORKFLOW_BODY)),
         )
-        .route("/api/v1/problems/{number}/proofs", get(history))
+        .route("/api/v1/problems/{identifier}/proofs", get(history))
         .route(
-            "/api/v1/admin/problems/{number}/proof-attempts/{run}/{attempt}/replay",
+            "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay",
             post(replay_attempt),
         )
 }

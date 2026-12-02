@@ -2,6 +2,7 @@ export type Reference = { citation: string; url?: string; locator?: string }
 
 export type ProblemContent = {
   title: string
+  statementSlug?: string | null
   statement: string
   source: string
   assumptions: string
@@ -16,6 +17,7 @@ export type ProblemStage = 'draft' | 'queued' | 'provisioning' | 'ready' | 'fail
 export type ProblemSummary = {
   id: string
   revision: number
+  problemId?: string | null
   number: string | null
   stage: ProblemStage
   title: string
@@ -55,6 +57,28 @@ export class PublishingError extends Error {
 
 export function parseSubjects(value: string): string[] {
   return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+}
+
+const maxStatementSlugLength = 100 - 'L4H-YYYYMMDD-HHMMSS-0000000000000000-'.length
+const statementSlugPattern = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+
+export function draftIdentifierPreview(
+  { title, statementSlug }: Pick<ProblemContent, 'title' | 'statementSlug'>,
+  draftId?: string,
+) {
+  const words = Array.from(title).every(char => char.charCodeAt(0) < 128) ? title.match(/[A-Za-z0-9]+/g) : null
+  const slug = statementSlug || (words ?? []).map(word => word[0].toUpperCase() + word.slice(1)).join('')
+  const remaining = maxStatementSlugLength - slug.length
+  const valid = remaining >= 0 && /[A-Za-z]/.test(slug) && statementSlugPattern.exec(slug)?.[0] === slug
+  let candidate = null
+  if (valid && draftId && /^[0-9a-f]{24}$/i.test(draftId)) {
+    const iso = new Date(parseInt(draftId.slice(0, 8), 16) * 1000).toISOString()
+    const date = iso.slice(0, 10).replaceAll('-', '')
+    const clock = iso.slice(11, 19).replaceAll(':', '')
+    const suffix = draftId.slice(-4).toUpperCase()
+    candidate = `L4H-${date}-${clock}-${suffix}-${slug}`
+  }
+  return { slug, remaining, valid, candidate }
 }
 
 export function publishingApi(subject: string, request: typeof fetch = fetch) {

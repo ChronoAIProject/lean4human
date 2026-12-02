@@ -109,7 +109,7 @@ impl TargetMock {
     }
 
     pub(crate) fn admit(&mut self, lean: &str, statement: &str) {
-        let name = self.repository.name;
+        let name = &self.repository.name;
         let repo = format!("lean4human/{name}");
         let mut registry = registry(&repo);
         let scope = json!({
@@ -150,7 +150,7 @@ impl TargetMock {
     }
 
     fn release_assets(&self) -> [Vec<u8>; 2] {
-        let name = self.repository.name;
+        let name = &self.repository.name;
         let elaboration = json!({
             "schema":"mathesis.target-elaboration.v1", "closed_prop_guard":true,
             "environment":registry(TEMPLATE)["environment"],
@@ -180,7 +180,7 @@ impl TargetMock {
         auth: &str,
         body: &[u8],
     ) -> Response {
-        let MockRepository { name, id } = self.repository;
+        let MockRepository { name, id } = &self.repository;
         let repo = format!("lean4human/{name}");
         if method == "POST" && path == "/graphql" {
             assert_eq!(auth, "Bearer mock-target-contents-token");

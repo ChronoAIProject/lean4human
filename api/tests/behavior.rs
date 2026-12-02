@@ -1180,5 +1180,150 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     app.store.db.drop().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evidence() {
+    use mongodb::bson::doc;
+
+    let app = mongo_app().await;
+    let headers = HeaderMap::new();
+    let canonical = "L4H-20261202-120102-ABCD-PreservesItsCase";
+    let extended = "L4H-20261202-120102-FEABCD-ExtendedSuffix";
+    let pending = "L4H-20261202-120104-1234-Pending";
+    let baseline = "a".repeat(40);
+    let ready = |repo, stage| {
+        doc! {
+            "stage": stage, "title": "Corrected display title", "statement": "The statement",
+            "source": "", "assumptions": "", "leanStatement": "True",
+            "repository": {"id": repo, "installationId": "10", "url": "https://github.com/example/renamed"},
+            "target": {"id": "proposition", "digest": "fixed", "baselineSha": &baseline,
+                       "sourcePath": "Target.lean", "proofPath": "Proof.lean"},
+        }
+    };
+    let mut legacy = ready("1", "ready");
+    legacy.insert("number", 1_i64);
+    let mut canonical_row = ready("2", "ready");
+    canonical_row.insert("problemId", canonical);
+    canonical_row.insert(
+        "frozen",
+        doc! {
+            "statement": "The frozen statement", "leanStatement": "False",
+            "source": "Original source", "assumptions": "Original assumptions"
+        },
+    );
+    let mut extended_row = ready("3", "ready");
+    extended_row.insert("problemId", extended);
+    extended_row.insert("number", i64::MAX);
+    let mut pending_row = ready("4", "provisioning");
+    pending_row.insert("problemId", pending);
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_many([legacy, canonical_row, extended_row, pending_row])
+        .await
+        .unwrap();
+
+    let evidence = |repo, verdict, proof_sha: String| {
+        doc! {
+            "repositoryId": repo, "installationId": "10", "targetId": "proposition",
+            "targetDigest": "fixed", "baselineSha": &baseline, "verdict": verdict,
+            "proofSha": proof_sha, "runId": "300", "runAttempt": 2_i64, "pullRequestNumber": "15"
+        }
+    };
+    let mut wrong_target = evidence("1", "disproved", "c".repeat(40));
+    wrong_target.insert("targetDigest", "stale");
+    let mut missing_attempt = evidence("1", "disproved", "d".repeat(40));
+    missing_attempt.remove("runAttempt");
+    app.store
+        .db
+        .collection("proofRecords")
+        .insert_many([
+            evidence("2", "disproved", "b".repeat(40)),
+            evidence("3", "disproved", "b".repeat(40)),
+            evidence("3", "proved", "e".repeat(40)),
+            wrong_target,
+            missing_attempt,
+        ])
+        .await
+        .unwrap();
+    let browse =
+        async |query: String| expect(&app, M::GET, &query, &headers, Value::Null, 200).await;
+    let list = "/api/v1/problems";
+    let all = format!("{list}?status=all");
+    let first = browse(format!("{all}&limit=1")).await;
+    assert_eq!(first["problems"][0]["problemId"], extended);
+    assert_eq!(first["problems"][0]["status"], "conflicting");
+    assert_eq!(first["nextBefore"], extended);
+    let second = browse(format!("{all}&limit=1&before={extended}")).await;
+    assert_eq!(second["problems"][0]["problemId"], canonical);
+    assert_eq!(second["problems"][0]["number"], Value::Null);
+    assert_eq!(second["problems"][0]["status"], "disproved");
+    let last = browse(format!("{all}&limit=1&before={canonical}")).await;
+    assert_eq!(last["problems"][0]["number"], "1");
+    assert_eq!(last["problems"][0]["status"], "unproved");
+    assert_eq!(last["nextBefore"], Value::Null);
+    let back = browse(format!("{all}&limit=1&after=1")).await;
+    assert_eq!(back["problems"], second["problems"]);
+    let back = browse(format!("{all}&limit=1&after={canonical}")).await;
+    assert_eq!(back["problems"], first["problems"]);
+    for (status, expected) in [("disproved", canonical), ("conflicting", extended)] {
+        let page = browse(format!("{list}?status={status}")).await;
+        assert_eq!(page["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(page["problems"][0]["problemId"], expected);
+    }
+    let found = browse(format!("{all}&q={canonical}")).await;
+    assert_eq!(found["problems"], second["problems"]);
+    let found = browse(format!("{all}&q=L4H-{:06}", i64::MAX)).await;
+    assert_eq!(found["problems"], first["problems"]);
+    let detail = browse(format!("{list}/{canonical}")).await;
+    assert_eq!(detail["problemId"], canonical);
+    assert_eq!(detail["status"], "disproved");
+    assert_eq!(detail["statement"], "The frozen statement");
+    assert_eq!(detail["leanStatement"], "False");
+    assert_eq!(
+        detail["repository"]["url"],
+        "https://github.com/example/renamed"
+    );
+    assert_eq!(detail["proofs"], json!([]));
+    assert_eq!(
+        detail["disproofs"][0]["runUrl"],
+        "https://github.com/example/renamed/actions/runs/300/attempts/2"
+    );
+    assert_eq!(
+        detail["disproofs"][0]["pullRequestUrl"],
+        "https://github.com/example/renamed/pull/15"
+    );
+    let history = browse(format!("{list}/{canonical}/proofs")).await;
+    assert_eq!(history["status"], detail["status"]);
+    assert_eq!(history["proofs"][0]["verdict"], "disproved");
+    assert_eq!(
+        history["proofs"][0]["proofSha"],
+        detail["disproofs"][0]["proofSha"]
+    );
+    let history = browse(format!("{list}/{extended}/proofs")).await;
+    assert_eq!(history["status"], "conflicting");
+    let empty_disproof_page = browse(format!("{list}/{canonical}?disproofBefore={baseline}")).await;
+    assert_eq!(empty_disproof_page["status"], "disproved");
+    assert_eq!(empty_disproof_page["disproofs"], json!([]));
+    let old = browse(format!("{list}/L4H-000001")).await;
+    assert_eq!(old["number"], "1");
+    let alias = browse(format!("{list}/L4H-{}?proofBefore={baseline}", i64::MAX)).await;
+    assert_eq!(alias["problemId"], extended);
+    assert_eq!(alias["status"], "conflicting");
+    assert_eq!(alias["proofs"], json!([]));
+    for identifier in [pending.to_owned(), canonical.to_ascii_lowercase()] {
+        expect(
+            &app,
+            M::GET,
+            &format!("{list}/{identifier}"),
+            &headers,
+            Value::Null,
+            404,
+        )
+        .await;
+    }
+    app.store.db.drop().await.unwrap();
+}
+
 #[path = "publishing.rs"]
 mod publishing;

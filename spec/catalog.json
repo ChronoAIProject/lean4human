@@ -76,11 +76,11 @@
     {
       "id": "lean4human/account-proof-contributions",
       "title": "Find your verified Lean proof contributions",
-      "behavior": "Signed-in contributors see historical positive proofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
+      "behavior": "Signed-in contributors see historical verified proofs and disproofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
       "acceptance": [
         "Proofs dated before binding appear once the corresponding GitHub ID is linked. Renames preserve the match. Unlinking removes the contribution view, and a new binding shows the new account's history.",
         "Show one entry per repository and PR for published targets. Each entry links to the ready problem, the PR, the verified SHA, and the original verification run attempt.",
-        "Repeated positive records do not duplicate entries across pages. Later failures leave the positive evidence available. Unlinking preserves public proof attribution."
+        "Repeated receipts do not duplicate entries across pages. Later failures preserve the original evidence. Unlinking preserves public proof attribution."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/10"
@@ -104,13 +104,13 @@
     {
       "id": "app/numbered-repository-provisioning",
       "title": "Provision a repository for a numbered problem",
-      "behavior": "Provision a public lean4human/problem-NNNNNN repository from the registered public proof template using the publishing organization's GitHub App. Keep the permanent problem number and durable creation evidence across retries.",
+      "behavior": "Provision a public lean4human repository whose name exactly matches the published proposition ID from the registered public proof template using the publishing organization's GitHub App. Keep the permanent problem number and durable creation evidence across retries.",
       "acceptance": [
         "Before generation, verify that the installation covers newly created repositories and grants Repository creation write and Contents read. Mint a token scoped to those permissions and Metadata read. Verify the public template and save its default-branch commit and tree alongside a creation identifier.",
         "After an ambiguous generation response, check the public repository identity and creation identifier, and verify the template ID whenever GitHub supplies it. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
         "Record the positive repository and App installation IDs as decimal strings and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified.",
         "Before handing over to target initialization, configure an active JSON workflow_run webhook on the verified repository using a token restricted to that repository ID and Webhooks write. Deliver to the configured HTTPS portal at /api/github/webhook using the repository signing secret. Save the hook ID and recover an ambiguous response using the same publication's hook. An unrelated hook stays untouched. Public proof status requires a verified proved receipt.",
-        "After repository and webhook verification, bind the empty Mathesis registry and two harness answer files, add the frozen preparation files and sources/portal-publication.md, and register the new files in the destination FILEMAP in one GitHub commit. A verified template tree with no FILEMAP can publish without one. Use Contents write on only the verified repository ID and compare against the inspected branch head. Recover by reading the saved repository and its branch. Backfill missing publication files and registrations in workspaces without a ready target while preserving existing files, registry content, and saved preparation links.",
+        "After repository and webhook verification, bind the empty Mathesis registry and two harness answer files, add the frozen preparation files and prepend the proposition to the repository README, and register the new files in the destination FILEMAP in one GitHub commit. A verified template tree with no FILEMAP can publish without one. Use Contents write on only the verified repository ID and compare against the inspected branch head. Recover by reading the saved repository and its branch. Backfill missing publication files and registrations in workspaces without a ready target while preserving existing files, registry content, and saved preparation links.",
         "Keep an empty or preparing registry and a target awaiting its matching default-branch elaboration outside the public catalog. Adopt only a single admitted open question whose Target.lean bytes match the candidate file derived deterministically from the frozen input format and text. Bind the original source and audit packets, the owner maintenance PR and the pinned Mathesis elaboration to the exact repository and commit before persisting the target and ready stage together.",
         "Use a repository-signed completion of the pinned default-branch paper-publish workflow to read back an initialized publication with its saved repository installation. The callback can only persist verified readiness. Keep explicit administrator recovery available."
       ],
@@ -157,7 +157,7 @@
         "Require the current admin role in the configured NyxID organization for every publishing read and write. Browser mutations check the same origin, and an expected-subject header binds the request to the browser account when supplied.",
         "NyxID OpenAPI discovery exposes listing, reading, creating and saving drafts, publishing, recovery, metadata edits and publisher proof replay. Each proxy call requires a fresh signed assertion and matching active-account authorization from the short-lived account:read delegation token. When the delegation header is absent, a forwarded NyxID bearer with matching userinfo can prove the same live role. Proxy authorization uses the signed subject and ignores browser cookies.",
         "Require a title, original statement and Lean statement at publication. Preserve the exact saved statement, source, assumptions and Lean text in the frozen inputs together with the saved title, publishing subject and selected Lean input format. Preserve complete file bytes or generate a deterministic module declaring wishpool_target_prop from a closed Prop expression.",
-        "Assign a permanent positive BSON int64 from one server sequence only when saving a publication. Display L4H- with at least six digits. The first successful publish starts repository provisioning after the freeze. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
+        "When publishing, freeze the draft ObjectId UTC date and time, a collision-checked uppercase hex suffix of at least four characters and an English phrase describing the proposition into a single repo-safe permanent ID. Preserve existing numeric problem aliases. The first successful publish starts repository provisioning after the freeze. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
         "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
@@ -182,11 +182,11 @@
     {
       "id": "lean4human/public-proof-catalog",
       "title": "Find a published Lean problem and its verified proof evidence",
-      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by decimal problem number.",
+      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by the published proposition ID, including historical numeric aliases.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
         "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline. Adopted targets link to creation of the solution file on the registered default branch.",
-        "Report a proof only for a positive record that matches the registered installation and repository and the pinned target ID, digest and baseline SHA. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
+        "Show proved or disproved for a matching verified receipt of P or its negation, bound to the registered installation, repository, target ID, digest and baseline SHA. Link to the verified commit and original run. A failed run leaves the claim unresolved in the absence of prior evidence. The first real published problem and its baseline require repository initialization."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/7",
@@ -199,7 +199,7 @@
       "title": "Read verified proofs and their contributors",
       "behavior": "The portal keeps verified proof commits for a published target and links each commit to the original CI run attempt and PR.",
       "acceptance": [
-        "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. Publisher admins can replay the original attempt. The public history shows proved after the pinned independent workflow, original PR and commit, frozen target and environment, and the original positive receipt and kernel log are verified.",
+        "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. Publisher admins can replay the original attempt. The public history identifies whether the verified proof establishes the fixed proposition or its negation. Verify the pinned independent workflow, original PR and commit, frozen target and environment, receipt and kernel log for either result.",
         "The inbox can capture the pinned workflow source after a signed in-progress event while GitHub still identifies that exact attempt. When the first successful completion arrives after a failed rerun, the original attempt remains verifiable with its captured source. Missing or inconsistent source leaves the attempt unverified.",
         "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
         "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding."
