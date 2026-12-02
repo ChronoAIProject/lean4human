@@ -197,7 +197,7 @@ pub(crate) async fn list(
         .account_contributions
         .records
         .get_or_try_init(|| async {
-            let collection = app.store.proof_records().await?.clone_with_type();
+            let collection = app.store.db.collection(store::PROOF_RECORDS);
             collection
                 .create_index(
                     IndexModel::builder()

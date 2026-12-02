@@ -124,7 +124,7 @@ test('both catalog entry points expose the same status filters and default to op
       assert.equal(href, pageHref(locale, 'problems') + (status === 'unproved' ? '' : `?status=${status}`))
       const link = new URL(href, entry)
       const translated = new URL(languageLocation(link, other), link)
-      assert.deepEqual(resolveRoute(translated, locale), { locale: other, page: 'problems', suffix: '/problems' })
+      assert.deepEqual(resolveRoute(translated, locale), { locale: other, page: 'problems', suffix: '/problems' + link.search })
       assert.deepEqual(problemRoute(translated).filters, { ...initial, status })
     }
   }
