@@ -11,7 +11,8 @@ import './publishing.css'
 const fields = ['title', 'statement', 'source', 'assumptions', 'leanStatement'] as const
 const referenceFields = ['citation', 'url', 'locator'] as const
 const emptyContent: ProblemContent = {
-  title: '', statement: '', source: '', assumptions: '', leanStatement: '', subjects: [], references: [],
+  title: '', statement: '', source: '', assumptions: '', leanStatement: '', leanInputKind: 'proposition',
+  subjects: [], references: [],
 }
 
 type Copy = Record<string, string>
@@ -117,7 +118,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
 
   const dirty = content !== row?.content || subjects !== row?.content.subjects.join('\n')
   const draft = !row || row.stage === 'draft'
-  const canPreview = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
+  const canPublish = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
     row.content.statement.trim() && row.content.leanStatement.trim()
   const canRecover = row?.number && row.publishedRevision !== null &&
     (row.stage === 'queued' || row.stage === 'provisioning' || row.stage === 'failed')
@@ -172,6 +173,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
           </div>}
           <div className="publishing-actions">
             {repository?.url && <a href={repository.url}>{copy.repository}</a>}
+            {repository?.publicationUrl && <a href={repository.publicationUrl}>{copy.publicationInput}</a>}
             {repository?.url && repository.initialCommitSha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repository.initialCommitSha) &&
               <a href={repository.url + '/commit/' + repository.initialCommitSha}>{copy.initialCommit}</a>}
             {row?.stage === 'ready' && row.number &&
@@ -180,18 +182,10 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
           {preview && row ? <div className="publishing-preview">
             <h3>{copy.preview}</h3>
             <dl>{fields.map(field => <div key={field}>
-              <dt>{copy[field]}</dt>
+              <dt>{field === 'leanStatement' ? copy[row.content.leanInputKind] : copy[field]}</dt>
               <dd><pre>{row.content[field] || copy.blank}</pre></dd>
             </div>)}</dl>
-            <p>{copy.publishHelp}</p>
-            <div className="publishing-actions">
-              <button type="button" className="primary-button" disabled={busy}
-                onClick={() => void run(async signal => {
-                  const next = await api.publish(signal, row)
-                  if (!signal.aborted) update(next, 'published')
-                })}>{copy.publish}</button>
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => setPreview(false)}>{copy.back}</button>
-            </div>
+            <button type="button" className="secondary-button" disabled={busy} onClick={() => setPreview(false)}>{copy.back}</button>
           </div> : <form onSubmit={event => {
             event.preventDefault()
             void run(async signal => {
@@ -200,13 +194,44 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             })
           }}>
             <fieldset disabled={busy}>
-              {fields.map(field => <label key={field}>{copy[field]}
-                {field === 'title'
-                  ? <input value={content.title} onChange={event => setContent({ ...content, title: event.target.value })} />
-                  : <textarea value={content[field]} readOnly={!draft} rows={field === 'leanStatement' ? 7 : 3}
-                    className={field === 'leanStatement' ? 'publishing-lean' : undefined}
-                    onChange={event => setContent({ ...content, [field]: event.target.value })} />}
+              <label>{copy.title}
+                <input value={content.title} onChange={event => setContent({ ...content, title: event.target.value })} />
+              </label>
+              {(['statement', 'source', 'assumptions'] as const).map(field => <label key={field}>{copy[field]}
+                <textarea value={content[field]} readOnly={!draft} rows={3}
+                  onChange={event => setContent({ ...content, [field]: event.target.value })} />
               </label>)}
+              {draft && <label>{copy.leanInputKind}
+                <select value={content.leanInputKind} onChange={event => {
+                  const leanInputKind = event.target.value === 'file' ? 'file' : 'proposition'
+                  setContent({ ...content, leanInputKind })
+                }}>
+                  <option value="proposition">{copy.proposition}</option>
+                  <option value="file">{copy.file}</option>
+                </select>
+              </label>}
+              {draft && content.leanInputKind === 'file' && <label>{copy.chooseLeanFile}
+                <input type="file" accept=".lean" onChange={event => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ''
+                  if (!file) return
+                  void run(async signal => {
+                    try {
+                      if (file.size > 64 * 1024) throw new Error('Lean file too large')
+                      const leanStatement = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+                        .decode(await file.arrayBuffer())
+                      if (!signal.aborted) setContent({ ...content, leanStatement })
+                    } catch {
+                      if (!signal.aborted) setError('leanFileFailed')
+                    }
+                  })
+                }} />
+              </label>}
+              <label>{draft ? copy.leanStatement : copy[content.leanInputKind]}
+                <textarea value={content.leanStatement} readOnly={!draft} rows={7} className="publishing-lean"
+                  onChange={event => setContent({ ...content, leanStatement: event.target.value })} />
+                {draft && <span>{copy[content.leanInputKind + 'Help']}</span>}
+              </label>
               <label>{copy.subjects}<textarea rows={3} value={subjects} onChange={event => setSubjects(event.target.value)} />
                 <span>{copy.subjectHelp}</span>
               </label>
@@ -229,15 +254,23 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
               </fieldset>
               <div className="publishing-actions">
                 <button type="submit" className="primary-button" disabled={!dirty}>{draft ? copy.saveDraft : copy.saveMetadata}</button>
-                {draft && <button type="button" className="secondary-button" disabled={!canPreview} onClick={() => {
+                {draft && <button type="button" className="secondary-button" disabled={!canPublish} onClick={() => {
                   setError('')
                   setFeedback('')
                   setPreview(true)
                 }}>{copy.preview}</button>}
               </div>
-              {draft && !canPreview && <p>{copy.previewHelp}</p>}
+              {draft && !canPublish && <p>{copy.previewHelp}</p>}
             </fieldset>
           </form>}
+          {canPublish && row && <>
+            <p>{copy.publishHelp}</p>
+            <button type="button" className="primary-button" disabled={busy}
+              onClick={() => void run(async signal => {
+                const next = await api.publish(signal, row)
+                if (!signal.aborted) update(next, 'published')
+              })}>{copy.publish}</button>
+          </>}
         </section>}
       </div>}
   </>

@@ -2,7 +2,8 @@ use super::*;
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 
-const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const BACKFILLED: &str = "4444444444444444444444444444444444444444";
 const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 const SOURCE_SHA: &str = "2222222222222222222222222222222222222222";
 const ADMISSION_PR_HEAD: &str = "1111111111111111111111111111111111111111";
@@ -15,16 +16,21 @@ const ANSWERS: [&str; 2] = [
 ];
 const TARGET: &str = "lean/targets/example/Target.lean";
 const PROPOSAL: &str = "lean/preparation/example/proposal.json";
+const INPUT_DIR: &str = "lean/preparation/portal-publication";
+const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
+const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const AUDIT: &str = "lean/preparation/example/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
-pub(super) const LEAN: &str = "def wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n\n";
+pub(super) const LEAN: &str =
+    "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
     pub(super) tokens: usize,
-    mutations: usize,
-    lose_response: bool,
+    pub(crate) mutations: usize,
+    pub(crate) lose_response: bool,
+    backfilled: bool,
     conflict: bool,
     nonempty_initial: bool,
     overwrite_branch: bool,
@@ -39,11 +45,20 @@ impl TargetMock {
     pub(super) fn head(&self) -> &'static str {
         if !self.admitted.is_empty() || self.overwrite_branch {
             ADMITTED
+        } else if self.backfilled {
+            BACKFILLED
         } else if !self.rebound.is_empty() {
             BOUND
         } else {
             INITIAL_COMMIT
         }
+    }
+
+    pub(crate) fn publication(&self) -> (&str, &[u8]) {
+        (
+            std::str::from_utf8(&self.rebound[INPUT_README]).unwrap(),
+            &self.rebound[INPUT_LEAN],
+        )
     }
 
     pub(crate) fn admit(&mut self, lean: &str) {
@@ -130,40 +145,54 @@ impl TargetMock {
                 input["branch"],
                 json!({"repositoryNameWithOwner":repo,"branchName":"main"})
             );
-            assert_eq!(input["expectedHeadOid"], INITIAL_COMMIT);
-            let [registry, root, engineering] = input["fileChanges"]["additions"]
-                .as_array()
-                .unwrap()
-                .as_slice()
-            else {
-                panic!("expected exactly three identity files");
+            assert_eq!(input["expectedHeadOid"], self.head());
+            let additions = input["fileChanges"]["additions"].as_array().unwrap();
+            let expected_paths = if self.head() == INITIAL_COMMIT {
+                vec![REGISTRY, ANSWERS[0], ANSWERS[1], INPUT_README, INPUT_LEAN]
+            } else {
+                vec![INPUT_README, INPUT_LEAN]
             };
-            let expected_registry =
-                serde_json::to_string_pretty(&self::registry(&repo)).unwrap() + "\n";
-            let expected_root = format!("repository: \"{repo}\"\ndev_branch: \"main\"\n");
-            let expected_engineering = format!("dev_branch: main\nrepository: {repo}\n");
-            for (entry, name, bytes) in [
-                (registry, REGISTRY, expected_registry),
-                (root, ANSWERS[0], expected_root),
-                (engineering, ANSWERS[1], expected_engineering),
-            ] {
-                assert_eq!(
-                    entry,
-                    &json!({"path":name,"contents":STANDARD.encode(&bytes)})
-                );
+            assert_eq!(
+                additions
+                    .iter()
+                    .map(|entry| entry["path"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected_paths
+            );
+            if self.head() == INITIAL_COMMIT {
+                let expected_registry =
+                    serde_json::to_string_pretty(&self::registry(&repo)).unwrap() + "\n";
+                let expected_root = format!("repository: \"{repo}\"\ndev_branch: \"main\"\n");
+                let expected_engineering = format!("dev_branch: main\nrepository: {repo}\n");
+                for (entry, name, bytes) in [
+                    (&additions[0], REGISTRY, expected_registry),
+                    (&additions[1], ANSWERS[0], expected_root),
+                    (&additions[2], ANSWERS[1], expected_engineering),
+                ] {
+                    assert_eq!(
+                        entry,
+                        &json!({"path":name,"contents":STANDARD.encode(&bytes)})
+                    );
+                }
             }
             self.mutations += 1;
-            if self.conflict || self.head() != INITIAL_COMMIT {
+            if self.conflict {
                 self.overwrite_branch = true;
                 return Json(json!({"errors":[{"message":"head changed"}]})).into_response();
             }
-            for entry in [registry, root, engineering] {
-                self.rebound.insert(
-                    entry["path"].as_str().unwrap().into(),
-                    STANDARD
-                        .decode(entry["contents"].as_str().unwrap())
-                        .unwrap(),
-                );
+            if self.head() != INITIAL_COMMIT {
+                self.backfilled = true;
+            }
+            for entry in additions {
+                assert!(self
+                    .rebound
+                    .insert(
+                        entry["path"].as_str().unwrap().into(),
+                        STANDARD
+                            .decode(entry["contents"].as_str().unwrap())
+                            .unwrap(),
+                    )
+                    .is_none());
             }
             if self.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -171,7 +200,7 @@ impl TargetMock {
                 });
                 return (StatusCode::OK, Body::from_stream(lost)).into_response();
             }
-            return Json(json!({"data":{"createCommitOnBranch":{"commit":{"oid":BOUND}}}}))
+            return Json(json!({"data":{"createCommitOnBranch":{"commit":{"oid":self.head()}}}}))
                 .into_response();
         }
         assert_eq!(method, "GET");
@@ -179,6 +208,19 @@ impl TargetMock {
         if let Some(file) = path.strip_prefix("contents/") {
             assert_eq!(auth, "Bearer mock-installation-token");
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if (file == INPUT_DIR || file == "lean/preparation") && revision != INITIAL_COMMIT {
+                let prefix = format!("{file}/");
+                return if self
+                    .rebound
+                    .keys()
+                    .chain(self.admitted.keys())
+                    .any(|path| path.starts_with(&prefix))
+                {
+                    Json(json!([])).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            }
             let content = match (file, revision) {
                 (REGISTRY, INITIAL_COMMIT) => {
                     let mut initial = registry(TEMPLATE);
@@ -214,7 +256,7 @@ impl TargetMock {
                     .get(file)
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
-                (_, BOUND) => self.rebound.get(file).cloned(),
+                (_, BOUND | BACKFILLED) => self.rebound.get(file).cloned(),
                 _ => panic!("unexpected Git file {file} at {revision}"),
             };
             return match content {
@@ -225,7 +267,10 @@ impl TargetMock {
         if let Some(range) = path.strip_prefix("compare/") {
             assert_eq!(auth, "Bearer mock-installation-token");
             let (from, to) = range.split_once("...").unwrap();
-            assert!(matches!(from, INITIAL_COMMIT | SOURCE_SHA));
+            assert!(matches!(
+                from,
+                INITIAL_COMMIT | SOURCE_SHA | BOUND | BACKFILLED
+            ));
             assert_eq!(to, self.head());
             return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
         }
@@ -304,7 +349,7 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn lost_atomic_commit_response_recovers_empty_workspace_with_no_second_token() {
+async fn lost_atomic_commit_response_recovers_frozen_publication_with_no_second_token() {
     let fixture = Fixture::new(Mock {
         target: TargetMock {
             lose_response: true,
@@ -324,7 +369,76 @@ async fn lost_atomic_commit_response_recovers_empty_workspace_with_no_second_tok
     let mock = fixture.mock.lock().await;
     assert_eq!(mock.target.tokens, 1);
     assert_eq!(mock.target.mutations, 1);
+    assert_eq!(mock.target.publication().1, LEAN.as_bytes());
     assert_eq!(mock.hook_create_calls, 1);
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
+    let fixture = Fixture::new(Mock::default()).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    // Simulate the identity-only commit and database row produced by the old initializer.
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.rebound.remove(INPUT_README);
+        mock.target.rebound.remove(INPUT_LEAN);
+        mock.target
+            .rebound
+            .insert(PROPOSAL.into(), b"maintainer work".to_vec());
+        mock.target
+            .rebound
+            .insert(INPUT_LEAN.into(), b"other Lean bytes".to_vec());
+    }
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id": fixture.id},
+            doc! {
+                "$unset": {"repository.publicationCommitSha": ""},
+                "$set": {"title": "Display title changed"},
+            },
+        )
+        .await
+        .unwrap();
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetReadUnavailable);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.mutations, 1);
+        assert_eq!(
+            mock.target.rebound.remove(INPUT_LEAN).unwrap(),
+            b"other Lean bytes"
+        );
+        mock.target.lose_response = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.service().resume(fixture.id).await.unwrap();
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "provisioning");
+    assert_eq!(
+        saved
+            .get_document("repository")
+            .unwrap()
+            .get_str("publicationCommitSha")
+            .unwrap(),
+        BACKFILLED
+    );
+    let mock = fixture.mock.lock().await;
+    let (readme, lean) = mock.target.publication();
+    assert!(readme.contains("    Add zero\n"));
+    assert!(!readme.contains("Display title changed"));
+    assert_eq!(lean, LEAN.as_bytes());
+    assert_eq!(mock.target.rebound[PROPOSAL], b"maintainer work");
+    assert_eq!(mock.target.tokens, 2);
+    assert_eq!(mock.target.mutations, 2);
     drop(mock);
     fixture.finish(1).await;
 }

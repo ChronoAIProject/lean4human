@@ -351,7 +351,10 @@ impl Fixture {
         let db = client.database(&format!("chrono_provisioning_{id}"));
         let collection = db.collection("proofProblems");
         collection
-            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued", "frozen": {"leanStatement": target_tests::LEAN}})
+            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued", "frozen": {
+                "title": "Add zero", "statement": "Adding zero preserves n.", "source": "Original formulation.",
+                "assumptions": "n is a natural number.", "leanStatement": target_tests::LEAN,
+            }})
             .await
             .unwrap();
         let mock = Arc::new(Mutex::new(mock));
@@ -406,7 +409,8 @@ impl Fixture {
             &doc! {
                 "id": REPOSITORY.to_string(), "installationId": "20",
                 "url": format!("https://github.com/lean4human/{NAME}"),
-                "defaultBranch": "main", "initialCommitSha": INITIAL_COMMIT, "initialTreeSha": PINNED_TREE
+                "defaultBranch": "main", "initialCommitSha": INITIAL_COMMIT, "initialTreeSha": PINNED_TREE,
+                "publicationCommitSha": target_tests::BOUND,
             }
         );
         assert!(!saved.contains_key("target"));
@@ -718,4 +722,4 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
 }
 
 #[path = "target.rs"]
-mod target_tests;
+pub(crate) mod target_tests;

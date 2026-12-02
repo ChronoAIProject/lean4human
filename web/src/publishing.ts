@@ -6,6 +6,7 @@ export type ProblemContent = {
   source: string
   assumptions: string
   leanStatement: string
+  leanInputKind: 'file' | 'proposition'
   subjects: string[]
   references: Reference[]
 }
@@ -34,6 +35,7 @@ export type Problem = ProblemSummary & {
     url: string | null
     defaultBranch: string | null
     initialCommitSha: string | null
+    publicationUrl: string | null
   } | null
 }
 export type ProblemPage = { problems: ProblemSummary[]; nextCursor: string | null }
