@@ -848,6 +848,84 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn first_durable_citation_wins_after_interrupted_decision() {
+    let settings = mongo_settings();
+    let portal = app(&settings).await;
+    let ready = ready_problem(CANONICAL_ID);
+    let binding = Registration::read(&ready).unwrap().proof_filter();
+    let problems = portal.store.problems_with_decisions();
+    problems.insert_one(ready).await.unwrap();
+    let first = doc! {
+        "problemId": CANONICAL_ID,
+        "proofSha": PROOF, "verdict": "proved", "runId": RUN_ID, "runAttempt": 1_i64,
+        "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
+        "receiptEvidence": verified_receipt_fixture(),
+    };
+    let records = portal
+        .store
+        .proof_records()
+        .await
+        .unwrap()
+        .clone_with_type::<Document>();
+    let mut saved = binding.clone();
+    saved.extend(first.clone());
+    let mut wrong_problem = saved.clone();
+    wrong_problem.insert("problemId", CANONICAL_ID.replace("7A3C", "7A3D"));
+    wrong_problem.insert("proofSha", "4444444444444444444444444444444444444444");
+    let mut unverified = saved.clone();
+    unverified.remove("receiptEvidence");
+    unverified.insert("proofSha", "5555555555555555555555555555555555555555");
+    // Simulate interruption after the durable citation write. ObjectId order
+    // can differ from write order across primaries, so give it a later ID.
+    let first_id = ObjectId::from_bytes([u8::MAX; 12]);
+    saved.insert("_id", first_id);
+    records
+        .insert_many([wrong_problem, unverified, saved])
+        .await
+        .unwrap();
+
+    let reopened = app(&settings).await;
+    let path = format!("/api/v1/problems/{CANONICAL_ID}/proofs");
+    assert_eq!(
+        read(&reopened, &path).await,
+        (
+            StatusCode::OK,
+            json!({"status":"unproved","proofs":[],"nextCursor":null})
+        )
+    );
+    let mut second = first.clone();
+    second.insert("proofSha", DISPROOF);
+    second.insert("verdict", "disproved");
+    second.insert("runId", "9007199254740998");
+    reopened
+        .store
+        .insert_verified_proof(binding.clone(), second.clone())
+        .await
+        .unwrap();
+    let (status, history) = read(&reopened, &path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["status"], "proved");
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 2);
+
+    for evidence in [first, second] {
+        reopened
+            .store
+            .insert_verified_proof(binding.clone(), evidence)
+            .await
+            .unwrap();
+    }
+    assert_eq!(read(&reopened, &path).await, (StatusCode::OK, history));
+    let problem = problems
+        .find_one(doc! {"problemId": CANONICAL_ID})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.get_object_id("proofDecision").unwrap(), first_id);
+    portal.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn attribution_can_arrive_later_without_changing_proof_identity() {
     let app = app(&mongo_settings()).await;
     let registration = Registration::read(&ready_problem(CANONICAL_ID)).unwrap();

@@ -764,10 +764,17 @@ async fn process(
             }
             return Ok(outcome);
         }
-        if saved.get_bool("receiptPublished").ok() == Some(true)
-            || saved.get_str("receiptStatus").ok() == Some("proved")
-        {
-            // Older accepted attempts have a durable citation but no archive.
+        if saved.get_bool("receiptPublished").ok() == Some(true) {
+            // The first public citation for a commit can belong to another run.
+            let verdict = saved
+                .get_str("receiptStatus")
+                .ok()
+                .and_then(ProofVerdict::parse)
+                .ok_or(CHANGED)?;
+            return Ok(ReceiptStatus::verified(verdict));
+        }
+        if saved.get_str("receiptStatus").ok() == Some("proved") {
+            // A proved status from before the publication marker needs its own citation.
             let mut legacy = attempt.registration.proof_filter();
             legacy.extend(doc! {
                 "problemId": {"$exists": false},

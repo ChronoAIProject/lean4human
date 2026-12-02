@@ -244,8 +244,26 @@ impl Store {
             "targetDigest": binding.get_str("targetDigest").map_err(|_| CHANGED)?,
             "proofSha": evidence.get_str("proofSha").map_err(|_| CHANGED)?,
         };
+        let decided = problem.contains_key("proofDecision");
+        let eligible =
+            proofs::verified_proofs(proofs::registered_proofs(binding.clone(), &problem_id));
+        let first_citation = || {
+            records
+                .find_one(eligible.clone())
+                .projection(doc! {"_id": 1})
+                // Legacy citations (missing problemId) already determine the public verdict.
+                .sort(doc! {"problemId": 1, "_id": 1})
+                .collation(collation.clone())
+        };
+        // Recover a durable citation before inserting a competitor whose ObjectId
+        // might sort earlier after a primary change.
+        let pending = if decided {
+            None
+        } else {
+            first_citation().await?
+        };
         let mut record = evidence;
-        record.extend(binding.clone());
+        record.extend(binding);
         // Retain the first citation for each commit. The original archive of
         // every verified attempt is stored separately in the attempt inbox.
         records
@@ -253,28 +271,22 @@ impl Store {
             .upsert(true)
             .collation(collation.clone())
             .await?;
-        let mut candidate = binding.clone();
+        let mut candidate = eligible.clone();
         candidate.extend(key);
-        let candidate = proofs::verified_proofs(proofs::registered_proofs(candidate, &problem_id));
-        let saved = records
+        records
             .find_one(candidate)
             .projection(doc! {"_id": 1})
             .collation(collation.clone())
             .await?
             .ok_or(CHANGED)?;
-        if problem.contains_key("proofDecision") {
+        if decided {
             return Ok(());
         }
 
-        let mut legacy = binding;
-        legacy.insert("problemId", doc! {"$exists": false});
-        let winner = records
-            .find_one(proofs::verified_proofs(legacy))
-            .projection(doc! {"_id": 1})
-            .sort(doc! {"_id": 1})
-            .collation(collation.clone())
-            .await?
-            .unwrap_or(saved);
+        let winner = match pending {
+            Some(citation) => citation,
+            None => first_citation().await?.ok_or(CHANGED)?,
+        };
         registration.insert("_id", problem.get("_id").ok_or(CHANGED)?);
         // The first majority-acknowledged decision wins, even across replicas
         // and retries. This write is scoped to the original ready registration.

@@ -787,7 +787,36 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         json!({"status":verdict,"proofs":[],"nextCursor":null})
     );
 
-    app.store.db.drop().await.unwrap();
+    // Recreate a pre-archive publication for the same commit from a later run.
+    let mut duplicate = attempt(&binding);
+    duplicate.run = LATER_RUN + 1;
+    let mut duplicate_citation = citation.clone();
+    duplicate_citation.insert("runId", duplicate.run.to_string());
+    let duplicate_key = doc! {"_id": duplicate.key()};
+    store_attempt(&app, &duplicate, WORKFLOW, false)
+        .await
+        .unwrap();
+    let outcome = publish_receipt(&app, &duplicate, duplicate_citation)
+        .await
+        .unwrap();
+    save_receipt_status(inbox, duplicate_key.clone(), outcome)
+        .await
+        .unwrap();
+    assert_eq!(history().await, settled);
+
     stop.send(()).unwrap();
     server.await.unwrap();
+    let replayed = process(&app, &duplicate, None).await.unwrap();
+    assert_eq!(replayed.status, opposite_verdict);
+    assert_eq!(replayed.reason, None);
+
+    inbox
+        .update_one(duplicate_key, doc! {"$unset": {"receiptPublished": ""}})
+        .await
+        .unwrap();
+    let unverified = process(&app, &duplicate, None).await.unwrap();
+    assert_eq!(unverified.status, "unverified");
+    assert_eq!(unverified.reason, Some("installation_read_unavailable"));
+
+    app.store.db.drop().await.unwrap();
 }
