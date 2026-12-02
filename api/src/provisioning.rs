@@ -5,7 +5,6 @@ use crate::{problem_ids, publishing::Frozen};
 use futures_util::TryStreamExt;
 use github::{
     Failure, FailureCode, GitHub, ReadSession, Repository, Session, TemplatePin, WorkflowHook,
-    ORGANIZATION,
 };
 use mongodb::{
     bson::{doc, oid::ObjectId, serialize_to_document, Document},
@@ -19,7 +18,7 @@ use tokio::sync::{Notify, OnceCell};
 use url::Url;
 
 pub use github::ConfigError;
-pub(crate) use github::ProofAccess;
+pub(crate) use github::{ProofAccess, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 
 pub struct ProblemProvisioner {
@@ -41,26 +40,19 @@ pub enum ResumeError {
 struct Publication {
     #[serde(rename = "_id")]
     id: ObjectId,
-    number: Option<i64>,
-    problem_id: Option<String>,
+    problem_id: String,
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
 }
 
 impl Publication {
-    fn repository_name(&self, filter: &mut mongodb::bson::Document) -> Option<String> {
-        match (&self.problem_id, self.number) {
-            (Some(id), _) if problem_ids::valid(id) => {
-                filter.insert("problemId", id);
-                Some(id.clone())
-            }
-            (None, Some(number)) if number > 0 => {
-                filter.insert("number", doc! {"$type": "long", "$eq": number});
-                Some(format!("problem-{number:06}"))
-            }
-            _ => None,
+    fn repository_name(&self, filter: &mut Document) -> Option<String> {
+        if !problem_ids::valid(&self.problem_id) {
+            return None;
         }
+        filter.insert("problemId", &self.problem_id);
+        Some(self.problem_id.clone())
     }
 }
 
@@ -171,9 +163,7 @@ impl ProblemProvisioner {
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(
-                doc! {"number": 1, "problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1},
-            )
+            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
@@ -351,9 +341,7 @@ impl ProblemProvisioner {
             .problems
             .find(filter.clone())
             .limit(2)
-            .projection(
-                doc! {"number": 1, "problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1},
-            )
+            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
             .await
             .map_err(|_| ResumeError::Database)?;
         let Some(publication) = matches

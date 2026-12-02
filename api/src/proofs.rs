@@ -136,13 +136,8 @@ fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
     Ok(event)
 }
 
-enum ProblemIdentity {
-    LegacyNumber(i64),
-    CanonicalId(String),
-}
-
 struct Registration {
-    identity: ProblemIdentity,
+    problem_id: String,
     installation_id: String,
     repository_id: String,
     target_id: String,
@@ -160,14 +155,13 @@ impl Registration {
         if !sha(baseline_sha) {
             return Err(BAD_REGISTRY);
         }
-        // Keep the identity of inbox snapshots already recorded for numbered pilots.
-        let identity = match problem.get_i64("number") {
-            Ok(number) if number > 0 => ProblemIdentity::LegacyNumber(number),
-            _ => ProblemIdentity::CanonicalId(registered_str(problem, "problemId")?.to_owned()),
-        };
+        let problem_id = registered_str(problem, "problemId")?;
+        if !crate::problem_ids::valid(problem_id) {
+            return Err(BAD_REGISTRY);
+        }
 
         Ok(Self {
-            identity,
+            problem_id: problem_id.to_owned(),
             installation_id: stored_id(repository, "installationId")?,
             repository_id: stored_id(repository, "id")?,
             target_id: registered_str(target, "id")?.to_owned(),
@@ -468,10 +462,9 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
     let problems = app.store.db.collection::<Document>("proofProblems");
-    let mut rows = problems
-        .find(doc! {"stage": "ready", "repository.id": repository.to_string()})
-        .limit(2)
-        .await?;
+    let mut query = problems::ready();
+    query.insert("repository.id", repository.to_string());
+    let mut rows = problems.find(query).limit(2).await?;
     let first = rows.try_next().await?;
     if first.is_some() && rows.try_next().await?.is_some() {
         return Err(BAD_REGISTRY);
@@ -985,8 +978,8 @@ impl ProofRecord {
 }
 
 fn ready_problem_filter(identifier: &str) -> Option<Document> {
-    let mut filter = problems::problem_identifier_filter(identifier)?;
-    filter.insert("stage", "ready");
+    let mut filter = problems::ready();
+    filter.extend(problems::problem_identifier_filter(identifier)?);
     Some(filter)
 }
 
@@ -1115,9 +1108,9 @@ pub(crate) fn routes() -> Router<App> {
             "/api/github/webhook",
             post(webhook).layer(DefaultBodyLimit::max(MAX_WORKFLOW_BODY)),
         )
-        .route("/api/v1/problems/{identifier}/proofs", get(history))
+        .route("/api/v1/problems/{problemId}/proofs", get(history))
         .route(
-            "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay",
+            "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay",
             post(replay_attempt),
         )
 }

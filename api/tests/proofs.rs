@@ -205,14 +205,14 @@ async fn read(app: &App, path: &str) -> (StatusCode, Value) {
     (parts.status, serde_json::from_slice(&bytes).unwrap())
 }
 
-fn ready_problem(number: i64) -> Document {
+fn ready_problem(problem_id: &str) -> Document {
     doc! {
-        "number": number,
+        "problemId": problem_id,
         "stage": "ready",
         "repository": {
             "id": REPOSITORY,
             "installationId": INSTALLATION,
-            "url": "https://github.com/example/problem-000001"
+            "url": format!("https://github.com/example/{problem_id}")
         },
         "target": { "id": "P", "digest": "sha256:fixture", "baselineSha": BASELINE }
     }
@@ -511,11 +511,25 @@ async fn signed_proof_completion_is_acknowledged_before_verification_and_drained
 async fn durable_intake_binds_installation_repository_target_and_exact_run_attempt() {
     let settings = mongo_settings();
     let portal = app(&settings).await;
+    let mut retired = ready_problem(CANONICAL_ID);
+    retired.remove("problemId");
+    retired.insert("number", 1_i64);
     portal
         .store
         .db
         .collection::<Document>("proofProblems")
-        .insert_one(ready_problem(1))
+        .insert_one(retired)
+        .await
+        .unwrap();
+    assert_eq!(
+        status(&portal, webhook_request(WORKFLOW, WORKFLOW)).await,
+        StatusCode::NO_CONTENT
+    );
+    portal
+        .store
+        .db
+        .collection::<Document>("proofProblems")
+        .insert_one(ready_problem(CANONICAL_ID))
         .await
         .unwrap();
 
@@ -608,7 +622,8 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
         .unwrap();
     assert_eq!(saved.get_str("installationId").unwrap(), INSTALLATION);
     assert_eq!(saved.get_str("repositoryId").unwrap(), REPOSITORY);
-    assert_eq!(saved.get_i64("problemNumber").unwrap(), 1);
+    assert_eq!(saved.get_str("problemId").unwrap(), CANONICAL_ID);
+    assert!(!saved.contains_key("problemNumber"));
     assert_eq!(saved.get_str("targetId").unwrap(), "P");
     assert_eq!(saved.get_str("targetDigest").unwrap(), "sha256:fixture");
     assert_eq!(saved.get_str("baselineSha").unwrap(), BASELINE);
@@ -616,7 +631,11 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
     assert!(!saved.contains_key("sender"));
     assert!(!saved.contains_key("proofSha"));
     assert_eq!(
-        read(&reopened, "/api/v1/problems/1/proofs").await,
+        read(
+            &reopened,
+            &format!("/api/v1/problems/{CANONICAL_ID}/proofs")
+        )
+        .await,
         (
             StatusCode::OK,
             json!({"status":"unproved","proofs":[],"nextCursor":null})
@@ -630,8 +649,9 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_target() {
     let app = app(&mongo_settings()).await;
-    let ready = ready_problem(1);
-    let mut draft = ready_problem(2);
+    let ready = ready_problem(CANONICAL_ID);
+    let draft_id = CANONICAL_ID.replace("7A3C", "7A3D");
+    let mut draft = ready_problem(&draft_id);
     draft.insert("stage", "draft");
     app.store
         .db
@@ -669,7 +689,8 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
         StatusCode::NO_CONTENT
     );
 
-    let (status, history) = read(&app, "/api/v1/problems/1/proofs").await;
+    let path = format!("/api/v1/problems/{CANONICAL_ID}/proofs");
+    let (status, history) = read(&app, &path).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(history["status"], "proved");
     assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
@@ -678,26 +699,32 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
     assert_eq!(proof["proofSha"], PROOF);
     assert_eq!(
         proof["runUrl"],
-        format!("https://github.com/example/problem-000001/actions/runs/{RUN_ID}/attempts/1")
+        format!("https://github.com/example/{CANONICAL_ID}/actions/runs/{RUN_ID}/attempts/1")
     );
     assert_eq!(
         proof["pullRequestUrl"],
-        "https://github.com/example/problem-000001/pull/25"
+        format!("https://github.com/example/{CANONICAL_ID}/pull/25")
     );
     assert_eq!(proof["author"]["githubId"], AUTHOR);
     assert_eq!(proof["author"]["login"], "fork-author");
-    assert_eq!(
-        read(&app, "/api/v1/problems/L4H-000001/proofs").await,
-        (StatusCode::OK, history)
-    );
+    for retired in ["1", "L4H-000001"] {
+        assert_eq!(
+            read(&app, &format!("/api/v1/problems/{retired}/proofs"))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
 
-    let (_, final_page) = read(&app, &format!("/api/v1/problems/1/proofs?after={PROOF}")).await;
+    let (_, final_page) = read(&app, &format!("{path}?after={PROOF}")).await;
     assert_eq!(
         final_page,
         json!({"status":"proved","proofs":[],"nextCursor":null})
     );
     assert_eq!(
-        read(&app, "/api/v1/problems/2/proofs").await.0,
+        read(&app, &format!("/api/v1/problems/{draft_id}/proofs"))
+            .await
+            .0,
         StatusCode::NOT_FOUND
     );
     app.store.db.drop().await.unwrap();
@@ -708,9 +735,7 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
 async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_target() {
     let settings = mongo_settings();
     let portal = app(&settings).await;
-    let mut ready = ready_problem(1);
-    ready.remove("number");
-    ready.insert("problemId", CANONICAL_ID);
+    let ready = ready_problem(CANONICAL_ID);
     let mut draft = ready.clone();
     let draft_id = CANONICAL_ID.replace("7A3C", "7A3D");
     draft.insert("problemId", &draft_id);
@@ -811,7 +836,7 @@ async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_tar
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn attribution_can_arrive_later_without_changing_proof_identity() {
     let app = app(&mongo_settings()).await;
-    let registration = Registration::read(&ready_problem(1)).unwrap();
+    let registration = Registration::read(&ready_problem(CANONICAL_ID)).unwrap();
     let records = app.store.proof_records().await.unwrap();
     let mut verified = registration.proof_filter();
     verified.extend(doc! {

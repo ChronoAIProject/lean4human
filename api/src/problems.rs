@@ -40,10 +40,10 @@ impl PublicProblems {
                 collection
                     .create_index(
                         IndexModel::builder()
-                            .keys(doc! { "stage": 1, "problemId": -1, "number": -1 })
+                            .keys(doc! { "stage": 1, "problemId": -1 })
                             .options(
                                 IndexOptions::builder()
-                                    .name("public_problem_id_order".to_owned())
+                                    .name("public_ready_problem_id_order".to_owned())
                                     .collation(catalog_collation())
                                     .build(),
                             )
@@ -81,60 +81,13 @@ struct Browse {
     status: Option<ProofStatus>,
     query: String,
     subjects: Vec<String>,
-    before: Option<Identifier>,
-    after: Option<Identifier>,
+    before: Option<String>,
+    after: Option<String>,
     limit: usize,
 }
 
-fn number(value: &str) -> Option<i64> {
-    if value.is_empty() || value.len() > 120 || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    value.trim_start_matches('0').parse().ok()
-}
-
-enum Identifier {
-    Canonical(String),
-    Legacy(i64),
-}
-
-impl Identifier {
-    fn parse(value: &str) -> Option<Self> {
-        if crate::problem_ids::valid(value) {
-            return Some(Self::Canonical(value.to_owned()));
-        }
-        let digits = match value.get(..4) {
-            Some(prefix) if prefix.eq_ignore_ascii_case("L4H-") => &value[4..],
-            _ => value,
-        };
-        number(digits).map(Self::Legacy)
-    }
-
-    fn filter(self) -> Document {
-        match self {
-            Self::Canonical(id) => doc! {"problemId": id},
-            Self::Legacy(number) => doc! {"number": {"$type": "long", "$eq": number}},
-        }
-    }
-
-    fn page_filter(&self, after: bool) -> Document {
-        // Canonical IDs sort by date, time and then the exact identifier. MongoDB
-        // only compares ranges within a BSON type, so include the other group explicitly.
-        match (self, after) {
-            (Self::Canonical(id), true) => doc! {"problemId": {"$gt": id}},
-            (Self::Canonical(id), false) => doc! {"$or": [
-                {"problemId": {"$lt": id}}, {"problemId": null}
-            ]},
-            (Self::Legacy(number), true) => doc! {"$or": [
-                {"problemId": {"$gt": ""}}, {"problemId": null, "number": {"$gt": number}}
-            ]},
-            (Self::Legacy(number), false) => doc! {"problemId": null, "number": {"$lt": number}},
-        }
-    }
-}
-
 pub(crate) fn problem_identifier_filter(value: &str) -> Option<Document> {
-    Identifier::parse(value).map(Identifier::filter)
+    crate::problem_ids::valid(value).then(|| doc! {"problemId": value})
 }
 
 pub(crate) fn catalog_collation() -> Collation {
@@ -196,12 +149,20 @@ impl Browse {
                     }
                     browse.subjects.push(subject.to_owned());
                 }
-                "before" => browse.before = Some(Identifier::parse(&value).ok_or(INVALID_QUERY)?),
-                "after" => browse.after = Some(Identifier::parse(&value).ok_or(INVALID_QUERY)?),
-                "limit" => {
-                    browse.limit = number(&value)
-                        .filter(|n| value.len() <= 19 && *n <= 50)
-                        .ok_or(INVALID_QUERY)? as usize;
+                "before" | "after" if crate::problem_ids::valid(&value) => {
+                    let cursor = if key == "before" {
+                        &mut browse.before
+                    } else {
+                        &mut browse.after
+                    };
+                    *cursor = Some(value.into_owned());
+                }
+                "limit" if value.len() <= 19 && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                    browse.limit = value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=50).contains(n))
+                        .ok_or(INVALID_QUERY)?;
                 }
                 _ => return Err(INVALID_QUERY),
             }
@@ -219,7 +180,7 @@ impl Browse {
         }
         if !self.query.is_empty() {
             let title = doc! { "title": { "$regex": literal_regex(&self.query), "$options": "i" } };
-            if let Some(id) = problem_identifier_filter(self.query.trim_start_matches('#')) {
+            if let Some(id) = problem_identifier_filter(&self.query) {
                 filter.insert("$or", vec![title, id]);
             } else {
                 filter.extend(title);
@@ -241,14 +202,12 @@ fn literal_regex(value: &str) -> String {
 }
 
 pub(crate) fn ready() -> Document {
-    doc! {"stage": "ready", "$jsonSchema": {"anyOf": [
-        {"required": ["problemId"], "properties": {
+    doc! {"stage": "ready", "$jsonSchema": {
+        "required": ["problemId"],
+        "properties": {
             "problemId": {"bsonType": "string", "pattern": PROBLEM_ID_PATTERN, "maxLength": 100}
-        }},
-        {"required": ["number"], "properties": {
-            "problemId": {"bsonType": "null"}, "number": {"bsonType": "long", "minimum": 1_i64}
-        }}
-    ]}}
+        }
+    }}
 }
 
 fn with_evidence(filter: Document, output: &str) -> Document {
@@ -272,8 +231,7 @@ fn with_evidence(filter: Document, output: &str) -> Document {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
-    problem_id: Option<String>,
-    number: Option<i64>,
+    problem_id: String,
     title: String,
     #[serde(default)]
     subjects: Vec<String>,
@@ -285,9 +243,7 @@ struct SummaryRow {
 #[serde(rename_all = "camelCase")]
 struct ProblemSummary {
     /// Permanent, exact-case proposition identifier.
-    problem_id: Option<String>,
-    /// Positive problem number encoded as a decimal string.
-    number: Option<String>,
+    problem_id: String,
     title: String,
     subjects: Vec<String>,
     status: ProofStatus,
@@ -297,10 +253,9 @@ impl TryFrom<SummaryRow> for ProblemSummary {
     type Error = ApiError;
 
     fn try_from(row: SummaryRow) -> Result<Self> {
-        let (problem_id, number) = public_identity(row.problem_id, row.number)?;
+        let problem_id = public_problem_id(row.problem_id)?;
         Ok(Self {
             problem_id,
-            number,
             title: row.title,
             subjects: row.subjects,
             status: ProofStatus::from_evidence(row.proved, row.disproved),
@@ -308,22 +263,10 @@ impl TryFrom<SummaryRow> for ProblemSummary {
     }
 }
 
-pub(crate) fn public_identity(
-    problem_id: Option<String>,
-    number: Option<i64>,
-) -> Result<(Option<String>, Option<String>)> {
-    let number = number.filter(|n| *n > 0).map(|n| n.to_string());
-    match problem_id.as_deref().map(crate::problem_ids::valid) {
-        Some(true) => Ok((problem_id, number)),
-        None if number.is_some() => Ok((None, number)),
-        _ => Err(INVALID_RECORD),
-    }
-}
-
-impl ProblemSummary {
-    fn cursor(&self) -> Option<String> {
-        self.problem_id.clone().or_else(|| self.number.clone())
-    }
+pub(crate) fn public_problem_id(problem_id: String) -> Result<String> {
+    crate::problem_ids::valid(&problem_id)
+        .then_some(problem_id)
+        .ok_or(INVALID_RECORD)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -337,11 +280,11 @@ struct ProblemPage {
 /// Browse published problems. The default view shows unproved problems.
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
-        ("q" = Option<String>, Query, description = "Literal title substring, decimal number, or L4H identifier, up to 120 characters"),
+        ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, conflicting, or all"),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
-        ("before" = Option<String>, Query, description = "Next page cursor. Use with the same filters"),
-        ("after" = Option<String>, Query, description = "Previous page cursor. Exclusive with before"),
+        ("before" = Option<String>, Query, description = "Canonical problemId for the next page. Use with the same filters"),
+        ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
     ),
     responses((status = 200, body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
@@ -351,15 +294,13 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     let collection = app.public_problems.collection(&app.store.db).await?;
     let sort = if browse.after.is_some() { 1 } else { -1 };
     let mut pipeline = vec![doc! { "$match": browse.filter() }];
-    if let Some((cursor, after)) = browse
-        .before
-        .as_ref()
-        .map(|cursor| (cursor, false))
-        .or_else(|| browse.after.as_ref().map(|cursor| (cursor, true)))
-    {
-        pipeline.push(doc! {"$match": cursor.page_filter(after)});
+    if let Some(cursor) = &browse.before {
+        pipeline.push(doc! {"$match": {"problemId": {"$lt": cursor}}});
     }
-    pipeline.push(doc! {"$sort": {"problemId": sort, "number": sort}});
+    if let Some(cursor) = &browse.after {
+        pipeline.push(doc! {"$match": {"problemId": {"$gt": cursor}}});
+    }
+    pipeline.push(doc! {"$sort": {"problemId": sort}});
     let limit = doc! {"$limit": browse.limit as i64 + 1};
     if browse.status.is_none() {
         pipeline.push(limit.clone());
@@ -378,7 +319,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         ]);
     }
     pipeline.push(doc! {"$project": {
-        "_id": 0, "problemId": 1, "number": 1, "title": 1, "subjects": 1,
+        "_id": 0, "problemId": 1, "title": 1, "subjects": 1,
         "proved": {"$gt": [{"$size": "$positive"}, 0]},
         "disproved": {"$gt": [{"$size": "$negative"}, 0]}
     }});
@@ -402,7 +343,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     let next_before = problems
         .last()
         .filter(|_| browse.after.is_some() || more)
-        .and_then(ProblemSummary::cursor);
+        .map(|problem| problem.problem_id.clone());
     let previous_after = problems
         .first()
         .filter(|_| {
@@ -412,7 +353,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
                 browse.before.is_some()
             }
         })
-        .and_then(ProblemSummary::cursor);
+        .map(|problem| problem.problem_id.clone());
     Ok(Json(ProblemPage {
         problems,
         next_before,
@@ -501,8 +442,7 @@ struct Target {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DetailRow {
-    problem_id: Option<String>,
-    number: Option<i64>,
+    problem_id: String,
     title: String,
     statement: String,
     source: String,
@@ -528,8 +468,7 @@ struct PublicProof {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProblemDetail {
-    problem_id: Option<String>,
-    number: Option<String>,
+    problem_id: String,
     title: String,
     status: ProofStatus,
     statement: String,
@@ -697,9 +636,9 @@ async fn evidence_page(
 }
 
 /// Read a published problem, its pinned target and verified proof and disproof history.
-#[utoipa::path(get, path = "/api/v1/problems/{number}", operation_id = "getProofProblem",
+#[utoipa::path(get, path = "/api/v1/problems/{problemId}", operation_id = "getProofProblem",
     params(
-        ("number" = String, Path, description = "Exact-case proposition identifier or legacy decimal number or L4H alias"),
+        ("problemId" = String, Path, description = "Exact-case canonical proposition identifier"),
         ("proofBefore" = Option<String>, Query, description = "Cursor for the next page of verified proof commits"),
         ("disproofBefore" = Option<String>, Query, description = "Cursor for the next page of verified disproof commits")
     ),
@@ -718,7 +657,7 @@ async fn detail(
         .clone_with_type::<DetailRow>()
         .find_one(filter)
         .projection(doc! {
-            "_id": 0, "problemId": 1, "number": 1, "title": 1,
+            "_id": 0, "problemId": 1, "title": 1,
             "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
             "source": {"$ifNull": ["$frozen.source", "$source"]},
             "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
@@ -787,10 +726,9 @@ async fn detail(
             reference
         })
         .collect();
-    let (problem_id, number) = public_identity(row.problem_id, row.number)?;
+    let problem_id = public_problem_id(row.problem_id)?;
     Ok(Json(ProblemDetail {
         problem_id,
-        number,
         title: row.title,
         status: ProofStatus::from_evidence(proofs.exists, disproofs.exists),
         statement: row.statement,
@@ -829,5 +767,5 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
         .route("/api/v1/problems/subjects", get(subjects))
-        .route("/api/v1/problems/{number}", get(detail))
+        .route("/api/v1/problems/{problemId}", get(detail))
 }

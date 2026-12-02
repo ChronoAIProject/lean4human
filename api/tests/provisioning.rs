@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use mongodb::bson::{Bson, Document};
+use mongodb::bson::Document;
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -19,8 +19,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub(crate) const NUMBER: i64 = 999_999;
-pub(crate) const NAME: &str = "problem-999999";
+pub(crate) const NAME: &str = "L4H-20261201-235959-CDEF-AddZero";
 pub(crate) const REPOSITORY: u64 = 9_007_199_254_740_993;
 const TEMPLATE_ID: u64 = 405;
 const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -415,11 +414,11 @@ impl Fixture {
         let uri = std::env::var("TEST_MONGODB_URI")
             .expect("set TEST_MONGODB_URI for provisioning acceptance");
         let client = mongodb::Client::with_uri_str(uri).await.unwrap();
-        let id = ObjectId::new();
-        let db = client.database(&format!("chrono_provisioning_{id}"));
+        let id = ObjectId::parse_str("6b0f5f7f0123456789abcdef").unwrap();
+        let db = client.database(&format!("chrono_provisioning_{}", ObjectId::new()));
         let collection = db.collection("proofProblems");
         collection
-            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued", "frozen": {
+            .insert_one(doc! {"_id": id, "problemId": NAME, "stage": "queued", "frozen": {
                 "title": "Add zero", "statement": "Adding zero preserves n.", "source": "Original formulation.",
                 "assumptions": "n is a natural number.", "leanStatement": target_tests::LEAN,
             }})
@@ -466,7 +465,7 @@ impl Fixture {
 
     async fn assert_waiting_target(&self) {
         let saved = self.saved().await;
-        assert_eq!(saved.get("number"), Some(&Bson::Int64(NUMBER)));
+        assert_eq!(saved.get_str("problemId").unwrap(), NAME);
         assert_eq!(saved.get_str("stage").unwrap(), "provisioning");
         let provisioning = saved.get_document("provisioning").unwrap();
         assert_eq!(provisioning.get_str("step").unwrap(), "awaiting_target");

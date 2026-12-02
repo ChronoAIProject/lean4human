@@ -54,20 +54,6 @@ impl Store {
         self.problems
             .get_or_try_init(|| async {
                 let problems = self.durable_collection(PROBLEMS);
-                problems
-                    .create_index(
-                        IndexModel::builder()
-                            .keys(doc! {"number": 1})
-                            .options(
-                                IndexOptions::builder()
-                                    .name("proof_problem_number".to_owned())
-                                    .unique(true)
-                                    .partial_filter_expression(doc! {"number": {"$exists": true}})
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    .await?;
                 // A case-folded name match always shares the same immutable prefix.
                 // Keep the full ID indexed for exact public lookup.
                 let indexes = [
