@@ -44,6 +44,7 @@ pub(super) struct Run {
     check_suite_node_id: String,
     repository: RunRepo,
     head_repository: GithubId,
+    head_branch: Option<String>,
     head_sha: String,
     path: String,
     event: String,
@@ -72,6 +73,13 @@ struct PullRef {
     sha: String,
     #[serde(rename = "ref")]
     branch: String,
+}
+
+#[derive(Deserialize)]
+struct CanonicalPull {
+    #[serde(flatten)]
+    pull: RunPull,
+    user: GithubId,
 }
 
 pub(super) struct Attempt<'a> {
@@ -143,30 +151,30 @@ impl Attempt<'_> {
                     .query(&[("ref", self.registration.baseline_sha.as_str())])
             )
         )?;
-        let name = format!("mathesis-proof-decision-{}-{}", pull.number, self.attempt);
-        let mut matches = artifacts
-            .artifacts
-            .into_iter()
-            .filter(|artifact| artifact.name == name);
-        let artifact = matches.next().ok_or("artifact_unavailable")?;
-        if matches.next().is_some() || !artifact.matches(self, run, &upload) {
-            return Err("artifact_binding_mismatch");
-        }
-        let bytes = download(access, http, self.slug, &artifact).await?;
+        let artifact = artifacts.original(self, run, &upload)?;
+        let bytes = download(access, http, self.slug, artifact).await?;
         let evidence = check_archive(self, run, pull, registry, &bytes)?;
-        Ok(evidence.map(|evidence| doc! {
+        let number = evidence.identity.pull_request;
+        artifacts.check_name(artifact, number, self.attempt)?;
+        if pull.is_none() {
+            let canonical =
+                json(access.request(Method::GET, &format!("repos/{}/pulls/{number}", self.slug)))
+                    .await?;
+            self.check_canonical_pull(run, &evidence.identity, &canonical)?;
+        }
+        Ok((evidence.receipt.verdict == "proved").then(|| doc! {
             "verdict": "proved",
             "proofSha": &run.head_sha,
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
-            "pullRequestNumber": pull.number.to_string(),
+            "pullRequestNumber": number.to_string(),
             "author": {"githubId": evidence.identity.contributor_id.to_string(), "login": evidence.identity.contributor},
             "receiptEvidence": {
                 "workflowRevision": REVISION,
                 "checkerRevision": CHECKER,
                 "checkSuiteNodeId": &run.check_suite_node_id,
                 "artifactId": artifact.id.to_string(),
-                "artifactDigest": artifact.digest,
+                "artifactDigest": artifact.digest.as_deref(),
                 "inputDigest": evidence.input_digest,
                 "kernelLogSha256": evidence.comparison.report_digest,
             }
@@ -198,23 +206,53 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    fn check_pull<'a>(&self, run: &'a Run) -> Verification<&'a RunPull> {
-        let [pull] = run.pull_requests.as_slice() else {
-            return Err("original_pull_request_unavailable");
+    fn check_pull<'a>(&self, run: &'a Run) -> Verification<Option<&'a RunPull>> {
+        if run.head_repository.id == 0 || !sha(&run.head_sha) {
+            return Err("original_pull_request_mismatch");
+        }
+        let pull = match run.pull_requests.as_slice() {
+            [] => return Ok(None),
+            [pull] => pull,
+            _ => return Err("original_pull_request_unavailable"),
         };
         if pull.id == 0
             || pull.number == 0
             || pull.base.repo.id != self.repository
             || pull.head.repo.id != run.head_repository.id
-            || pull.head.repo.id == 0
             || pull.base.branch != "main"
             || pull.base.sha != self.registration.baseline_sha
             || pull.head.sha != run.head_sha
-            || !sha(&run.head_sha)
+            || run
+                .head_branch
+                .as_ref()
+                .is_some_and(|branch| *branch != pull.head.branch)
         {
             return Err("original_pull_request_mismatch");
         }
-        Ok(pull)
+        Ok(Some(pull))
+    }
+
+    fn check_canonical_pull(
+        &self,
+        run: &Run,
+        original: &Identity,
+        canonical: &CanonicalPull,
+    ) -> Verification<()> {
+        let pull = &canonical.pull;
+        // The pinned workflow binds the original commits. This lookup still
+        // works after the PR closes, either branch advances, or the author changes login.
+        if pull.id == 0
+            || pull.number != original.pull_request
+            || pull.base.repo.id != self.repository
+            || pull.base.branch != "main"
+            || pull.head.repo.id != run.head_repository.id
+            || pull.head.branch.is_empty()
+            || run.head_branch.as_deref() != Some(pull.head.branch.as_str())
+            || canonical.user.id != original.contributor_id
+        {
+            return Err("canonical_pull_request_mismatch");
+        }
+        Ok(())
     }
 
     async fn upload_step(&self, access: &ProofAccess<'_>, run: &Run) -> Verification<UploadWindow> {
@@ -371,6 +409,43 @@ struct ArtifactRun {
     repository_id: u64,
     head_repository_id: u64,
     head_sha: String,
+}
+
+impl Artifacts {
+    fn original(
+        &self,
+        attempt: &Attempt<'_>,
+        run: &Run,
+        upload: &UploadWindow,
+    ) -> Verification<&Artifact> {
+        if self.artifacts.is_empty() {
+            return Err("artifact_unavailable");
+        }
+        let mut matches = self
+            .artifacts
+            .iter()
+            .filter(|item| item.matches(attempt, run, upload));
+        let artifact = matches.next().ok_or("artifact_binding_mismatch")?;
+        if matches.next().is_some() {
+            return Err("artifact_binding_mismatch");
+        }
+        Ok(artifact)
+    }
+
+    fn check_name(&self, artifact: &Artifact, number: u64, attempt: i64) -> Verification<()> {
+        let expected = format!("mathesis-proof-decision-{number}-{attempt}");
+        if artifact.name != expected
+            || self
+                .artifacts
+                .iter()
+                .filter(|item| item.name == expected)
+                .count()
+                != 1
+        {
+            return Err("artifact_binding_mismatch");
+        }
+        Ok(())
+    }
 }
 
 impl Artifact {
@@ -573,10 +648,10 @@ fn sha256(value: &str) -> bool {
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
-    pull: &RunPull,
+    pull: Option<&RunPull>,
     registry: Registry,
     bytes: &[u8],
-) -> Verification<Option<Receipt>> {
+) -> Verification<Receipt> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if zip.len() != 3 || zip.has_overlapping_files().map_err(|_| invalid)? {
@@ -617,7 +692,8 @@ fn check_archive(
     }
     let identity = &plan.identity;
     if identity.repository != attempt.slug
-        || identity.pull_request != pull.number
+        || identity.pull_request == 0
+        || pull.is_some_and(|pull| identity.pull_request != pull.number)
         || identity.base != registered.baseline_sha
         || identity.head != run.head_sha
         || identity.harness_revision != CHECKER
@@ -650,8 +726,7 @@ fn check_archive(
         return Err("receipt_evidence_mismatch");
     }
     match verdict.verdict.as_str() {
-        "proved" => Ok(Some(receipt)),
-        "disproved" => Ok(None),
+        "proved" | "disproved" => Ok(receipt),
         _ => Err("unknown_receipt_verdict"),
     }
 }

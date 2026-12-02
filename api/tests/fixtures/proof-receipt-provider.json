@@ -7,6 +7,7 @@
     "workflow_id": 437662047,
     "repository": {"id": 1479996813, "full_name": "the-omega-institute/lean4human-prover-example-a008365"},
     "head_repository": {"id": 1479996813},
+    "head_branch": "feat/disprove-detlefs",
     "head_sha": "e8dfe6f879e5d286109d14677ed9c1c301467740",
     "path": ".github/workflows/paper-proof-decision.yml",
     "event": "pull_request",
@@ -19,6 +20,21 @@
       "head": {"repo": {"id": 1479996813}, "ref": "feat/disprove-detlefs", "sha": "e8dfe6f879e5d286109d14677ed9c1c301467740"}
     }],
     "referenced_workflows": []
+  },
+  "fork": {
+    "attempt": {
+      "head_repository": {"id": 1480000234},
+      "head_branch": "fork-proof",
+      "pull_requests": []
+    },
+    "pull": {
+      "id": 5596777803,
+      "number": 4,
+      "state": "closed",
+      "base": {"repo": {"id": 1479996813}, "ref": "main", "sha": "7b8fcf2e96fb1a49c2824ec0202ed046806c2994"},
+      "head": {"repo": {"id": 1480000234}, "ref": "fork-proof", "sha": "bf0d8f8e5c27235e68877a78d4a7d2500accb6fd"},
+      "user": {"id": 234, "login": "renamed-author"}
+    }
   },
   "source": {
     "data": {

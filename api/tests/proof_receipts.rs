@@ -44,11 +44,30 @@ fn attempt(registration: &Registration) -> Attempt<'_> {
     }
 }
 
-fn archive(fixture: &Value, verdict: &str, log: &[u8]) -> Vec<u8> {
-    let identity = json!({
+fn fork_fixture() -> Value {
+    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let overrides = fixture["fork"]["attempt"].as_object().unwrap().clone();
+    fixture["attempt"]
+        .as_object_mut()
+        .unwrap()
+        .extend(overrides);
+    fixture["artifact"]["workflow_run"]["head_repository_id"] =
+        fixture["attempt"]["head_repository"]["id"].clone();
+    fixture
+}
+
+fn original_identity() -> Value {
+    json!({
         "repository": SLUG, "pull_request": 4, "contributor": "fixture-author",
         "contributor_id": 234, "base": BASE, "head": HEAD, "harness_revision": CHECKER
-    });
+    })
+}
+
+fn archive(fixture: &Value, verdict: &str, log: &[u8]) -> Vec<u8> {
+    archive_with_identity(fixture, verdict, log, original_identity())
+}
+
+fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: Value) -> Vec<u8> {
     let target = &fixture["registry"]["targets"][TARGET];
     let plan = json!({
         "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": false,
@@ -112,13 +131,14 @@ fn exact_source_and_pinned_receipt_are_required() {
     }
     let pull = attempt.check_pull(&run).unwrap();
     let registry = || serde_json::from_value(fixture["registry"].clone()).unwrap();
-    for (verdict, expected) in [("proved", true), ("disproved", false)] {
+    for verdict in ["proved", "disproved"] {
         let archive = archive(&fixture, verdict, b"original kernel result");
         assert_eq!(
             check_archive(&attempt, &run, pull, registry(), &archive)
                 .unwrap()
-                .is_some(),
-            expected
+                .receipt
+                .verdict,
+            verdict
         );
     }
     let wrong_log = archive(&fixture, "proved", b"wrong kernel result");
@@ -132,6 +152,131 @@ fn exact_source_and_pinned_receipt_are_required() {
     assert_eq!(
         check_archive(&attempt, &run, pull, registry(), &wrong_environment).err(),
         Some("target_binding_mismatch")
+    );
+}
+
+#[test]
+fn rejects_conflicting_pull_associations_and_wrong_original_commits() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let associated = fixture["attempt"]["pull_requests"][0].clone();
+    let mut run = fixture["attempt"].clone();
+    run["pull_requests"] = json!([associated, associated]);
+    let parsed = serde_json::from_value(run.clone()).unwrap();
+    assert_eq!(
+        attempt.check_pull(&parsed).err(),
+        Some("original_pull_request_unavailable")
+    );
+    run["pull_requests"] = json!([associated]);
+    run["pull_requests"][0]["head"]["sha"] = json!(BASE);
+    let parsed = serde_json::from_value(run).unwrap();
+    assert_eq!(
+        attempt.check_pull(&parsed).err(),
+        Some("original_pull_request_mismatch")
+    );
+
+    for fixture in [fixture, fork_fixture()] {
+        let run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+        let pull = attempt.check_pull(&run).unwrap();
+        for (field, invalid) in [
+            ("base", json!(HEAD)),
+            ("head", json!(BASE)),
+            ("pull_request", json!(0)),
+        ] {
+            let mut identity = original_identity();
+            identity[field] = invalid;
+            let registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+            let bytes =
+                archive_with_identity(&fixture, "proved", b"original kernel result", identity);
+            assert_eq!(
+                check_archive(&attempt, &run, pull, registry, &bytes).err(),
+                Some("receipt_identity_mismatch"),
+                "{field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fork_attempt_accepts_an_empty_pull_request_association() {
+    let fixture = fork_fixture();
+    let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    assert_ne!(run.head_repository.id, REPOSITORY);
+    assert!(attempt.check_pull(&run).unwrap().is_none());
+    let original = serde_json::from_value(original_identity()).unwrap();
+    let pull = &fixture["fork"]["pull"];
+    let canonical: CanonicalPull = serde_json::from_value(pull.clone()).unwrap();
+    assert_ne!(canonical.pull.base.sha, BASE);
+    assert_ne!(canonical.pull.head.sha, HEAD);
+    assert!(attempt
+        .check_canonical_pull(&run, &original, &canonical)
+        .is_ok());
+
+    for (field, invalid) in [
+        ("/id", json!(0)),
+        ("/number", json!(5)),
+        ("/base/repo/id", json!(1480000234)),
+        ("/base/ref", json!("other")),
+        ("/head/repo/id", json!(REPOSITORY)),
+        ("/head/ref", json!("other")),
+        ("/user/id", json!(235)),
+    ] {
+        let mut changed = pull.clone();
+        *changed.pointer_mut(field).unwrap() = invalid;
+        let canonical = serde_json::from_value(changed).unwrap();
+        assert_eq!(
+            attempt.check_canonical_pull(&run, &original, &canonical),
+            Err("canonical_pull_request_mismatch"),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn selects_the_attempt_artifact_before_checking_its_name() {
+    let fixture = fork_fixture();
+    let run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let registration = registration();
+    let fallback = attempt(&registration);
+    let mut candidate = fixture["artifact"].clone();
+    candidate["size_in_bytes"] = json!(1000);
+    candidate["digest"] = json!(format!("sha256:{DIGEST}"));
+    let mut decoy = candidate.clone();
+    decoy["id"] = json!(123457);
+    let upload = UploadWindow {
+        started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
+        completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
+    };
+    let artifacts = |items: Vec<Value>| -> Artifacts {
+        serde_json::from_value(json!({"total_count": items.len(), "artifacts": items})).unwrap()
+    };
+
+    decoy["name"] = json!("other");
+    let ambiguous = artifacts(vec![candidate.clone(), decoy.clone()]);
+    assert_eq!(
+        ambiguous.original(&fallback, &run, &upload).err(),
+        Some("artifact_binding_mismatch")
+    );
+
+    decoy["name"] = candidate["name"].clone();
+    decoy["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
+    let duplicate_name = artifacts(vec![candidate.clone(), decoy]);
+    let original = duplicate_name.original(&fallback, &run, &upload).unwrap();
+    assert_eq!(original.id, 123456);
+    assert_eq!(
+        duplicate_name.check_name(original, 4, 1),
+        Err("artifact_binding_mismatch")
+    );
+
+    candidate["name"] = json!("mathesis-proof-decision-5-1");
+    let wrong_name = artifacts(vec![candidate]);
+    let original = wrong_name.original(&fallback, &run, &upload).unwrap();
+    assert_eq!(
+        wrong_name.check_name(original, 4, 1),
+        Err("artifact_binding_mismatch")
     );
 }
 
@@ -151,7 +296,7 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     )
     .await
     .unwrap();
-    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let fixture = fork_fixture();
     let archive = archive(&fixture, "proved", b"original kernel result");
     let mut metadata = fixture["artifact"].clone();
     metadata["size_in_bytes"] = json!(archive.len());
@@ -166,11 +311,12 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     let (stop, shutdown) = tokio::sync::oneshot::channel();
     let blob = format!("{origin}blob");
     let available = Arc::new(AtomicBool::new(false));
+    let canonical_author_available = Arc::new(AtomicBool::new(false));
     let routes = Router::new()
         .route("/app/installations/20/access_tokens", post(|Json(body): Json<Value>| async move {
             assert_eq!(body, json!({
                 "repository_ids": [REPOSITORY],
-                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                "permissions": {"actions": "read", "checks": "read", "contents": "read", "pull_requests": "read"}
             }));
             (StatusCode::CREATED, Json(json!({"token": "mock-read-token"})))
         }))
@@ -193,7 +339,11 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/1/jobs"), get({
             let response = fixture["jobs"].clone();
-            move || async move { Json(response) }
+            let available = available.clone();
+            move || async move {
+                assert!(available.load(Ordering::Acquire));
+                Json(response)
+            }
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"), get(move || async move {
             Json(json!({"total_count": 1, "artifacts": [metadata]}))
@@ -208,6 +358,18 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         }))
         .route(&format!("/repos/{SLUG}/actions/artifacts/123456/zip"), get(move || async move {
             (StatusCode::FOUND, [("location", blob)])
+        }))
+        .route(&format!("/repos/{SLUG}/pulls/4"), get({
+            let response = fixture["fork"]["pull"].clone();
+            let canonical_author_available = canonical_author_available.clone();
+            move |headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer mock-read-token");
+                let mut response = response;
+                if !canonical_author_available.load(Ordering::Acquire) {
+                    response["user"]["id"] = json!(235);
+                }
+                Json(response)
+            }
         }))
         .route("/blob", get(move |headers: HeaderMap| async move {
             assert!(!headers.contains_key("authorization"));
@@ -283,6 +445,23 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     );
 
     available.store(true, Ordering::Release);
+    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(history().await["status"], "unproved");
+    let saved = app
+        .store
+        .proof_attempts()
+        .await
+        .unwrap()
+        .find_one(doc! {"_id": attempt(&binding).key()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.get_str("receiptReason").unwrap(),
+        "canonical_pull_request_mismatch"
+    );
+
+    canonical_author_available.store(true, Ordering::Release);
     assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
     assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
     let public = history().await;
