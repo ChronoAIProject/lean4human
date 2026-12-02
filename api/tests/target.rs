@@ -20,7 +20,8 @@ const TARGET: &str = "lean/targets/example/Target.lean";
 const PROPOSAL: &str = "lean/preparation/example/proposal.json";
 const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
 const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
-const MANUSCRIPT: &str = "sources/portal-publication.md";
+const MANUSCRIPT: &str = "README.md";
+const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/example/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
@@ -244,7 +245,7 @@ impl TargetMock {
                     .decode(entry["contents"].as_str().unwrap())
                     .unwrap();
                 let previous = self.rebound.insert(path.into(), data);
-                assert!(previous.is_none() || path == FILEMAP);
+                assert!(previous.is_none() || path == FILEMAP || path == MANUSCRIPT);
             }
             if self.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -263,6 +264,7 @@ impl TargetMock {
             assert!(tree == PINNED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
             let mut files = BTreeMap::from([
+                (MANUSCRIPT, ("100644", "blob")),
                 ("lean", ("040000", "tree")),
                 (".chrono-harness", ("040000", "tree")),
             ]);
@@ -275,7 +277,7 @@ impl TargetMock {
                 files.insert(FILEMAP, ("100644", "blob"));
             }
             if self.obstructed_source {
-                files.insert("sources", ("120000", "blob"));
+                files.insert(MANUSCRIPT, ("120000", "blob"));
             }
             if !initial {
                 for path in self.rebound.keys().chain(self.admitted.keys()) {
@@ -302,6 +304,10 @@ impl TargetMock {
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
             let content = match (file, revision) {
+                (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
+                (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
+                    Some(TEMPLATE_GUIDE.to_vec())
+                }
                 (REGISTRY, INITIAL_COMMIT) => {
                     let mut initial = registry(TEMPLATE);
                     if self.nonempty_initial {
@@ -545,6 +551,11 @@ async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
     assert_eq!(mock.target.tokens, 2);
     assert_eq!(mock.target.mutations, 2);
     assert!(mock.target.manuscript().starts_with("# Add zero\n"));
+    assert!(mock
+        .target
+        .manuscript()
+        .as_bytes()
+        .ends_with(TEMPLATE_GUIDE));
     drop(mock);
     fixture.finish(1).await;
 }
@@ -633,6 +644,11 @@ async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() 
     assert_eq!(mock.target.mutations, 1);
     assert!(!mock.target.rebound.contains_key(FILEMAP));
     assert!(mock.target.manuscript().starts_with("# Add zero\n"));
+    assert!(mock
+        .target
+        .manuscript()
+        .as_bytes()
+        .ends_with(TEMPLATE_GUIDE));
     drop(mock);
     fixture.finish(1).await;
 }
