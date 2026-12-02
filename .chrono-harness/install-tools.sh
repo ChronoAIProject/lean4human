@@ -72,7 +72,7 @@ publish_selection() {
 }
 
 if [ "${CHRONO_TOOL_CHANNEL+x}" = x ]; then validate_override "$CHRONO_TOOL_CHANNEL"; fi
-select_platform "$(uname -s)-$(uname -m)" e955b761c6d1819c3710faef74746ecac84d9ee5e9a051c09a67aafe82cde595 01b08b48bf432e21c8f53be131f9320b008a125344bc8b56a4b30a3fd9c3ae0b
+select_platform "$(uname -s)-$(uname -m)" 13cc8a4f0992f04c5f02da11933b433ad2772895cd161efc90b90be583bb32ac 705cf0996404485bd53c6d9622f0903a010c3e555c58852b1949c48d5a43b21a
 verify() {
     if command -v sha256sum >/dev/null 2>&1; then digest=$(sha256sum < "$1")
     else digest=$(shasum -a 256 < "$1"); fi
@@ -154,7 +154,7 @@ resolve_dynamic() {
         downloads=$(mktemp -d "$temp_parent/chrono-install.XXXXXXXX")
         seed=$downloads/chrono-host-release
         curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.4/chrono-host-release-$asset$release_query" -o "$seed"
+            "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.15/chrono-host-release-$asset$release_query" -o "$seed"
         verify "$seed" "$seed_sha"
         chmod 700 "$seed"
     fi
