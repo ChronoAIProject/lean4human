@@ -4,8 +4,6 @@
   "files": [
     {"path": ".chrono-harness/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
-    {"path": ".chrono-harness/FILEMAP.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
-    {"path": ".chrono-harness/FILEMAP.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/USAGE.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/USAGE.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/check-template-host.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "program", "roots": [{"path": ".chrono-harness/verification/template_setup.rs", "operation": "verify.setup-source"}]}},

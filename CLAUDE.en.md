@@ -2,7 +2,7 @@
 
 **English** · [简体中文](CLAUDE.md)
 
-Use `mise trust` and `mise run harness-setup` in a fresh checkout to install the selected tools and bind the current GitHub repository and default branch. Use `mise current` to inspect installed versions. Run `mise run app-dev` for the local application. [Maintainer guide](.chrono-harness/USAGE.md) · [Application file registry](.chrono-harness/FILEMAP.md)
+Use `mise trust` and `mise run harness-setup` in a fresh checkout to install the selected tools and bind the current GitHub repository and default branch. Use `mise current` to inspect installed versions. Run `mise run app-dev` for the local application. [Maintainer guide](.chrono-harness/USAGE.md) · [File registry](.chrono-harness/FILEMAP.json)
 
 The English rules below come from the upstream bilingual catalog. Each rule ID and its Chinese text match the active guide at the time of publication. The host selects rules in `.chrono-harness/rules.json` and the generated root instructions are available through `AGENTS.md` and `CLAUDE.md`. Refresh the translation when the selected text changes. [Source catalog](https://github.com/chrono-harness/chrono-harness-instructions/blob/63ee915cbdd71caa19053ad84036fb8d96371913/assets/instructions/catalog.json) · [Attribution](.chrono-harness/licenses/methodology-attribution.md) · [Apache 2.0](.chrono-harness/licenses/trureturing-Apache-2.0.txt)
 

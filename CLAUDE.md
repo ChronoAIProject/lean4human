@@ -190,4 +190,4 @@ Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。�
 
 ## 本仓追加指令
 
-模板的前后端、chrono-cd 发布入口和验证命令见[应用登记](.chrono-harness/FILEMAP.md)。本地开发运行 `mise run app-dev`。
+本地开发运行 `mise run app-dev`。
