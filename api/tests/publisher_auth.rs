@@ -1,6 +1,7 @@
 use super::*;
 
-const PROOF_REPLAY: &str = "/api/v1/admin/problems/1/proof-attempts/2/1/replay";
+const PROOF_REPLAY: &str =
+    "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/replay";
 const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
     (PROBLEMS, "get", "listAdminProblems"),
     (PROBLEMS, "post", "createProblemDraft"),
@@ -57,10 +58,20 @@ async fn publishing_discovery_requires_authorization() {
         200,
     )
     .await;
-    assert_eq!(
-        full["paths"]["/api/v1/problems/{number}"]["get"]["operationId"],
-        "getProofProblem"
-    );
+    assert!(full["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .any(|path| path["get"]["operationId"] == "getProofProblem"));
+    for schema in ["AdminProblemSummary", "AdminProblem"] {
+        let schema = &full["components"]["schemas"][schema];
+        assert_eq!(schema["properties"]["problemId"]["readOnly"], true);
+        assert!(schema["properties"].get("number").is_none());
+        assert!(!schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("number")));
+    }
     assert!(full["components"]["responses"]["AdminProblemUnavailable"].is_object());
     let discovery = expect(
         &app,

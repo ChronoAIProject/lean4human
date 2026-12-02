@@ -486,7 +486,7 @@ async fn lost_atomic_commit_response_recovers_frozen_publication_with_no_second_
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn legacy_awaiting_target_backfills_only_the_preparation_files() {
+async fn awaiting_target_recovers_missing_preparation_files() {
     let fixture = Fixture::new(Mock::default()).await;
     fixture.service().resume(fixture.id).await.unwrap();
     // Simulate the identity-only commit and database row produced by the old initializer.
