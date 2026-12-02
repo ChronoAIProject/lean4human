@@ -395,6 +395,7 @@ async fn signed_proof_completion_is_acknowledged_before_verification_and_drained
     };
     let accepted = saved().await;
     assert_eq!(accepted.get_str("problemId").unwrap(), problem_id);
+    assert!(!accepted.contains_key("receiptStatus"));
     let path = format!("/api/v1/problems/{problem_id}/proofs");
     let unproved = json!({"status":"unproved","proofs":[],"nextCursor":null});
     assert_eq!(
@@ -465,24 +466,39 @@ async fn signed_proof_completion_is_acknowledged_before_verification_and_drained
         2,
         "a separate signed attempt has its own inbox entry"
     );
-    let ordinary_build = json!({
+    let mut ordinary_build = json!({
         "action": "completed", "installation": {"id": 20},
         "repository": {"id": repository_id}, "workflow_run": build
-    })
-    .to_string();
-    assert!(matches!(
+    });
+    // The provider identifies this ordinary build when the hook omits its path.
+    ordinary_build["workflow_run"]
+        .as_object_mut()
+        .unwrap()
+        .remove("path");
+    let ordinary_build = ordinary_build.to_string();
+    assert_eq!(
         status(&reopened, webhook_request(&ordinary_build, &ordinary_build)).await,
-        StatusCode::ACCEPTED | StatusCode::NO_CONTENT
-    ));
+        StatusCode::ACCEPTED
+    );
     tokio::time::timeout(
         Duration::from_secs(15),
         crate::proofs::process_pending(&reopened),
     )
     .await
-    .expect("drain checks the second attempt")
+    .expect("drain checks the rerun and ordinary build")
     .unwrap();
     assert!(failed_attempt_requested.load(Ordering::Relaxed));
     assert!(!failed_source_requested.load(Ordering::Relaxed));
+    let build_result = inbox
+        .find_one(doc! {"runId": (run_id + 1).to_string(), "runAttempt": 1_i64})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(build_result.get_str("receiptStatus").unwrap(), "unverified");
+    assert_eq!(
+        build_result.get_str("receiptReason").unwrap(),
+        "independent_workflow_unavailable"
+    );
     let rechecked = saved().await;
     for field in ["_id", "receivedAt", "receiptStatus", "receiptReason"] {
         assert_eq!(redelivered.get(field), checked.get(field), "{field}");

@@ -528,7 +528,19 @@ async fn store_attempt(
         .await?;
     if queued.modified_count == 1 {
         app.proof_wakeup.notify_one();
-    } else if inbox
+        return Ok(());
+    }
+    // A concurrent intake or worker may already have queued or checked it.
+    // Read the durable state before acknowledging a write that changed nothing.
+    registered.insert(
+        "$or",
+        [
+            doc! {"receiptDueAt": {"$exists": true}},
+            doc! {"receiptStatus": {"$in": ["proved", "unverified"]}},
+            doc! {"receiptPublished": true},
+        ],
+    );
+    if inbox
         .find_one(registered)
         .projection(doc! {"_id": 1})
         .await?
