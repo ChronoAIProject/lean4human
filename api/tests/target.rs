@@ -718,11 +718,28 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     let status = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
     assert!(!fixture.saved().await.contains_key("target"));
-    fixture.mock.lock().await.target.permission_denied = false;
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.permission_denied = false;
+        mock.proof_ruleset = Some(json!({
+            "id":24,"name":"Lean4Human proof-only main","enforcement":"evaluate"
+        }));
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::ProofRulesetConflict);
+    assert!(!fixture.saved().await.contains_key("target"));
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.proof_rule_writes, 0);
+        mock.proof_ruleset = None;
+        mock.lose_rule_response = true;
+    }
     fixture.service().resume(fixture.id).await.unwrap();
     let saved = fixture.saved().await;
     assert_eq!(saved.get_str("stage").unwrap(), "ready");
     let target = saved.get_document("target").unwrap();
+    assert_eq!(target.get_str("proofRulesetId").unwrap(), "24");
+    assert_eq!(fixture.mock.lock().await.proof_rule_writes, 1);
     assert_eq!(target.get_str("baselineSha").unwrap(), ADMITTED);
     assert_eq!(target.get_str("digest").unwrap(), hash(LEAN));
     assert_eq!(target.get_str("id").unwrap(), ID);

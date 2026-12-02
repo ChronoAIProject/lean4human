@@ -89,6 +89,10 @@ pub(crate) struct Mock {
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
+    pub(crate) proof_ruleset: Option<Value>,
+    pub(crate) proof_rule_writes: usize,
+    pub(crate) lose_rule_response: bool,
+    template_default_branch: Option<&'static str>,
     selected_repositories: bool,
     invalid_installation_permissions: bool,
     lose_response: bool,
@@ -206,6 +210,13 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
+            if input == json!({"repository_ids":[id],"permissions":{"administration":"write","contents":"read"}}) {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-rules-token"})),
+                )
+                    .into_response();
+            }
             if input.get("repository_ids").is_some() {
                 assert_eq!(
                     input,
@@ -242,7 +253,8 @@ pub(crate) async fn mock_github(
             assert!(auth.is_empty());
             Json(json!({
                 "id": TEMPLATE_ID, "owner": {"login": "the-omega-institute", "id": 400},
-                "full_name": &SOURCE[7..], "private": false, "default_branch": "main",
+                "full_name": &SOURCE[7..], "private": false,
+                "default_branch": mock.template_default_branch.unwrap_or("main"),
                 "is_template": !mock.template_disabled
             }))
             .into_response()
@@ -254,7 +266,9 @@ pub(crate) async fn mock_github(
         ("GET", p) if p == format!("/repos/lean4human/{name}") => {
             assert!(matches!(
                 auth.as_str(),
-                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+                "Bearer mock-installation-token"
+                    | "Bearer mock-target-read-token"
+                    | "Bearer mock-rules-token"
             ));
             match &mock.repository {
                 Some(repo) => Json(repo.clone()).into_response(),
@@ -319,6 +333,60 @@ pub(crate) async fn mock_github(
                 vec![]
             };
             Json(commit(mock.target.head(), tree, parents)).into_response()
+        }
+        ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets") => {
+            assert_eq!(auth, "Bearer mock-rules-token");
+            assert_eq!(
+                request_query.as_deref(),
+                Some("includes_parents=false&per_page=100")
+            );
+            let mut listed = vec![json!({"id": 23, "name": "Legacy workflows"})];
+            listed.extend(mock.proof_ruleset.clone());
+            Json(listed).into_response()
+        }
+        ("GET", p) if p == format!("/repos/lean4human/{name}/rules/branches/main") => {
+            assert_eq!(auth, "Bearer mock-rules-token");
+            assert_eq!(request_query.as_deref(), Some("per_page=100"));
+            let mut rules = mock.proof_ruleset.as_ref().unwrap()["rules"]
+                .as_array()
+                .unwrap()
+                .clone();
+            for rule in &mut rules {
+                rule["ruleset_id"] = json!(24);
+            }
+            Json(rules).into_response()
+        }
+        ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets/24") => {
+            assert_eq!(auth, "Bearer mock-rules-token");
+            Json(mock.proof_ruleset.clone().unwrap()).into_response()
+        }
+        ("POST", p) if p == format!("/repos/lean4human/{name}/rulesets") => {
+            assert_eq!(auth, "Bearer mock-rules-token");
+            assert!(mock.proof_ruleset.is_none());
+            let mut rule: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rule["target"], "branch");
+            assert_eq!(rule["enforcement"], "active");
+            assert_eq!(rule["bypass_actors"], json!([]));
+            assert_eq!(
+                rule["conditions"]["ref_name"],
+                json!({"include":["refs/heads/main"],"exclude":[]})
+            );
+            let rules = rule["rules"].as_array().unwrap();
+            assert!(rules.iter().any(|rule| rule["type"] == "pull_request"
+                && rule["parameters"]["allowed_merge_methods"] == json!(["merge"])));
+            assert!(rules
+                .iter()
+                .any(|rule| rule["type"] == "required_status_checks"
+                    && rule["parameters"]["strict_required_status_checks_policy"] == true
+                    && rule["parameters"]["required_status_checks"]
+                        == json!([{"context":PROOF_GATE_CONTEXT,"integration_id":10}])));
+            rule["id"] = json!(24);
+            mock.proof_rule_writes += 1;
+            mock.proof_ruleset = Some(rule.clone());
+            if mock.lose_rule_response {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            (StatusCode::CREATED, Json(rule)).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/hooks") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
@@ -671,6 +739,15 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
     {
         let mut mock = fixture.mock.lock().await;
         mock.template_disabled = false;
+        mock.template_default_branch = Some("dev");
+    }
+    assert_eq!(
+        failure(&service.resume(fixture.id).await.unwrap()),
+        FailureCode::TemplateUnavailable
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.template_default_branch = None;
         mock.repository = Some(repository(NAME, 123, "existing repository", true));
     }
     assert_eq!(

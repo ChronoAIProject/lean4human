@@ -18,6 +18,8 @@ use tokio::sync::{Notify, OnceCell};
 use url::Url;
 
 pub use github::ConfigError;
+#[cfg(test)]
+pub(crate) use github::PROOF_GATE_CONTEXT;
 pub(crate) use github::{ProofAccess, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 
@@ -116,7 +118,9 @@ struct VerifiedRepository {
     publication_commit_sha: Option<String>,
 }
 
-pub(crate) use target::{publication_url, PublisherRun, PUBLISH_WORKFLOW};
+pub(crate) use target::{
+    publication_url, PublisherRun, CHECKER, PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST, PUBLISH_WORKFLOW,
+};
 
 impl ProblemProvisioner {
     pub(crate) async fn proof_access(
@@ -481,11 +485,30 @@ impl PublisherAttempt<'_> {
                 .read_repository(&reader, &self.intent, &self.verified)
                 .await?;
             let lean = target::lean_file(&self.frozen);
-            target::read_after_publisher(&reader, &repository, &self.verified, &run, &lean).await
+            let target =
+                target::read_after_publisher(&reader, &repository, &self.verified, &run, &lean)
+                    .await?;
+            Ok::<_, Failure>((repository, target))
         };
-        let Ok(Some(target)) = read.await else {
+        let Ok((repository, Some(mut target))) = read.await else {
             return Ok(());
         };
+        let ruleset = github
+            .ensure_proof_ruleset(
+                &self.verified.installation_id,
+                &repository,
+                &target.baseline_sha,
+            )
+            .await;
+        match ruleset {
+            Ok(id) => target.proof_ruleset_id = Some(id.to_string()),
+            Err(error) => {
+                return match self.attempt.record_failure(error).await {
+                    Ok(_) | Err(ResumeError::Changed) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+        }
         match self
             .attempt
             .mark_ready(self.intent, self.hook_id, target)
@@ -804,7 +827,7 @@ impl Attempt<'_> {
                 .insert("provisioning.revision", self.status.revision);
         }
 
-        let Some(target) =
+        let Some(mut target) =
             target::read_ready(&session.reader, repository, verified, workspace, &lean).await?
         else {
             if self.status.error.is_none() {
@@ -822,6 +845,17 @@ impl Attempt<'_> {
                 .await
                 .map_err(Into::into);
         };
+        let github = self
+            .service
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        target.proof_ruleset_id = Some(
+            github
+                .ensure_proof_ruleset(&verified.installation_id, repository, &target.baseline_sha)
+                .await?
+                .to_string(),
+        );
         self.mark_ready(intent, workflow_hook_id, target)
             .await
             .map_err(Into::into)
