@@ -332,7 +332,7 @@ impl Attempt<'_> {
             .as_ref()
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let session = github.installation().await?;
-        let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
+        let (intent, repository, expected_id, just_created) = match self.status.checkpoint.clone() {
             Checkpoint::Preparing => {
                 if session.reader.repository(&self.name).await?.is_some() {
                     return Err(FailureCode::RepositoryConflict.into());
@@ -373,7 +373,7 @@ impl Attempt<'_> {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                (intent, repository, None)
+                (intent, repository, None, true)
             }
             Checkpoint::CreatingRepository { intent } => {
                 if session.owner_id != intent.owner_id {
@@ -384,7 +384,7 @@ impl Attempt<'_> {
                     .repository(&self.name)
                     .await?
                     .ok_or(FailureCode::CreationUnconfirmed)?;
-                (intent, repository, None)
+                (intent, repository, None, false)
             }
             Checkpoint::VerifyingInitialTree {
                 intent,
@@ -398,7 +398,7 @@ impl Attempt<'_> {
                     .repository(&self.name)
                     .await?
                     .ok_or(FailureCode::RepositoryUnavailable)?;
-                (intent, repository, Some(repository_id))
+                (intent, repository, Some(repository_id), false)
             }
             Checkpoint::ConfiguringWorkflowHook {
                 intent,
@@ -445,7 +445,14 @@ impl Attempt<'_> {
             })
             .await?;
         }
-        let commit = session.reader.initial_commit(&repository).await?;
+        let commit = if just_created {
+            session
+                .reader
+                .initial_commit_after_creation(&repository)
+                .await?
+        } else {
+            session.reader.initial_commit(&repository).await?
+        };
         if !commit.parents.is_empty() || commit.commit.tree.sha != intent.template.tree_sha {
             return Err(FailureCode::InitialTreeMismatch.into());
         }

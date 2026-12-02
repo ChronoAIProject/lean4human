@@ -599,6 +599,33 @@ impl ReadSession<'_> {
             )
             .await
     }
+
+    pub(super) async fn initial_commit_after_creation(
+        &self,
+        repository: &Repository,
+    ) -> Result<Commit, Failure> {
+        let mut result = self.initial_commit(repository).await;
+        // GitHub can briefly return 409 while the new repository's branch becomes readable.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        for delay_ms in [100, 250] {
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.http_status == Some(StatusCode::CONFLICT.as_u16()))
+            {
+                break;
+            }
+            let retry = async {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                self.initial_commit(repository).await
+            };
+            match tokio::time::timeout_at(deadline, retry).await {
+                Ok(next) => result = next,
+                // Keep the last completed provider response if the retry window closes.
+                Err(_) => break,
+            }
+        }
+        result
+    }
 }
 
 impl Session<'_> {
