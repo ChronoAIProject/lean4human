@@ -83,6 +83,7 @@
     {"path": "api/src/publishing-openapi.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/publishing.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/replay.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/research_ids.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/store.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/behavior.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/mathesis/paper-proof.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},

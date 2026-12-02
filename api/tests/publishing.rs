@@ -278,6 +278,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             doc! {"_id": "proofProblems"},
             doc! {"$set": {"last": 999_998_i64}},
         )
+        .upsert(true)
         .await
         .unwrap();
 
@@ -288,6 +289,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         publish_revision(&replica, &headers, &second_publish, 1, 200),
     );
     assert_eq!(published["number"], duplicate["number"]);
+    assert_eq!(published["researchId"], duplicate["researchId"]);
+    assert_eq!(published["formalVersionId"], duplicate["formalVersionId"]);
     assert_ne!(published["number"], different["number"]);
     let published = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(published["stage"], "failed");
@@ -572,6 +575,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "revision": 0, "title": "Legacy", "subjects": ["Mathematics"], "references": [{"citation": "A book", "locator": "page 3"}]
     }), 200).await;
     assert_eq!(corrected["number"], "L4H-000001");
+    assert_eq!(corrected["researchId"], "l4h:1:1.1:claim:1");
+    assert_eq!(corrected["formalVersionId"], "l4h:1:1.1:formal:1@1");
     assert_eq!(corrected["content"]["source"], "A book, page 3");
     let second_id = ObjectId::parse_str(second["id"].as_str().unwrap()).unwrap();
     restarted.store.problems().await.unwrap().update_one(doc! {"_id": second_id}, doc! {"$set": {
@@ -767,6 +772,7 @@ async fn admin_publication(interrupt_creation: bool) {
             doc! {"_id": "proofProblems"},
             doc! {"$set": {"last": (github::NUMBER - 1)}},
         )
+        .upsert(true)
         .await
         .unwrap();
     let published = if interrupt_creation {
@@ -1258,6 +1264,11 @@ async fn source_delivery_preserves_identity_and_frozen_evidence() {
     };
     let app = connect().await;
     let other = connect().await;
+    let counters = app.store.durable_collection("proofCounters");
+    counters
+        .insert_one(doc! {"_id": "proofProblems", "last": i64::MAX})
+        .await
+        .unwrap();
     let hash = |bytes: &[u8]| {
         ring::digest::digest(&ring::digest::SHA256, bytes)
             .as_ref()
@@ -1307,6 +1318,15 @@ async fn source_delivery_preserves_identity_and_frozen_evidence() {
     assert_eq!(a.2["requestDigest"], hash(packet.to_string().as_bytes()));
     assert_eq!(a.2["problem"]["stage"], "queued");
     assert_eq!(
+        a.2["problem"]["researchId"],
+        "l4h:1:1:claim:9223372036854775808"
+    );
+    assert_eq!(
+        a.2["problem"]["formalVersionId"],
+        "l4h:1:1:formal:9223372036854775808@1"
+    );
+    assert!(a.2["problem"]["number"].is_null());
+    assert_eq!(
         a.2["problem"]["content"]["leanStatement"],
         packet["content"]["leanStatement"]
     );
@@ -1337,6 +1357,17 @@ async fn source_delivery_preserves_identity_and_frozen_evidence() {
         .unwrap()
         .get_document("sourceEvidence")
         .unwrap();
+    assert!(!row.contains_key("number"));
+    assert_eq!(
+        counters
+            .find_one(doc! {"_id": "proofProblems"})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i64("last")
+            .unwrap(),
+        i64::MAX,
+    );
     assert_eq!(frozen.get_str("targetKind").unwrap(), "written-result");
     assert_eq!(frozen.get_str("targetDigest").unwrap(), digest);
     assert_eq!(

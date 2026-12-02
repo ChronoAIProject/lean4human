@@ -25,6 +25,41 @@
         "responses": {"200": {"description": "Current durable receipt.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SourceDeliveryReceipt"}}}}, "401": {"description": "Invalid signed assertion."}, "403": {"description": "Producer not authorized."}, "404": {"description": "Delivery absent."}, "503": {"description": "Identity, storage or provisioning unavailable."}}
       }
     },
+    "/api/v1/admin/research-namespaces/{parent}/children": {
+      "parameters": [{"in": "path", "name": "parent", "required": true, "schema": {"$ref": "#/components/schemas/IssuanceNamespace"}}],
+      "post": {
+        "summary": "Allocate a child namespace and grant its issuance authority",
+        "description": "Root operations require a current publishing administrator. Below root, the authenticated subject must hold the parent grant and all ancestors must be active. Replay the same requestId with the same subject to retrieve the original child.",
+        "operationId": "allocateResearchNamespace",
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDProxy": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ResearchNamespaceGrant"}}}},
+        "responses": {
+          "200": {"description": "Allocated or replayed namespace.", "content": {"application/json": {"schema": {"type": "object", "properties": {"namespace": {"$ref": "#/components/schemas/IssuanceNamespace"}}, "required": ["namespace"]}}}},
+          "400": {"description": "Invalid parent, subject, or request ID."},
+          "401": {"description": "Authentication is required."},
+          "403": {"description": "The subject lacks authority for this parent."},
+          "409": {"description": "The request ID was previously used with a different subject."},
+          "503": {"description": "Identity or storage is unavailable, or the allocation byte budget is exhausted."}
+        }
+      }
+    },
+    "/api/v1/admin/research-namespaces/{namespace}/revoke": {
+      "parameters": [{"in": "path", "name": "namespace", "required": true, "schema": {"$ref": "#/components/schemas/IssuanceNamespace"}}],
+      "post": {
+        "summary": "Revoke issuance in a child namespace and its descendants",
+        "description": "The authenticated subject must hold authority for the parent. Previously issued IDs and the original grant are retained.",
+        "operationId": "revokeResearchNamespace",
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDProxy": []}],
+        "responses": {
+          "204": {"description": "The grant is revoked."},
+          "400": {"description": "Invalid namespace."},
+          "401": {"description": "Authentication is required."},
+          "403": {"description": "The subject lacks authority for the parent."},
+          "404": {"description": "The child grant is absent."},
+          "503": {"description": "Identity or storage is unavailable."}
+        }
+      }
+    },
     "/api/v1/admin/problems": {
       "get": {
         "summary": "List problems for publishing administrators",
@@ -97,7 +132,7 @@
         "operationId": "publishProblem",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
-          "200": {"description": "The numbered publication and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "200": {"description": "The identified publication and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -113,11 +148,11 @@
     "/api/v1/admin/problems/{id}/recover": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "post": {
-        "summary": "Resume provisioning for the original numbered publication by its internal ID",
+        "summary": "Resume provisioning for the original publication by its internal ID",
         "operationId": "recoverProblemPublication",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
-          "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and permanent number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and research identity.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -129,7 +164,7 @@
     "/api/v1/admin/problems/{id}/metadata": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "patch": {
-        "summary": "Correct the title, subjects, and references of a numbered problem",
+        "summary": "Correct the title, subjects, and references of a published problem",
         "operationId": "editProblemMetadata",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
@@ -185,7 +220,7 @@
       },
       "SourceDelivery": {
         "type": "object", "additionalProperties": false, "required": ["schema", "identity", "content", "sourceEvidence"],
-        "properties": {"schema": {"type": "string", "const": "mathesis.source-delivery.v1"}, "identity": {"$ref": "#/components/schemas/SourceIdentity"}, "content": {"$ref": "#/components/schemas/ProblemDraftContent"}, "sourceEvidence": {"$ref": "#/components/schemas/SourceEvidence"}}
+        "properties": {"schema": {"type": "string", "const": "mathesis.source-delivery.v1"}, "identity": {"$ref": "#/components/schemas/SourceIdentity"}, "content": {"$ref": "#/components/schemas/ProblemDraftContent"}, "sourceEvidence": {"$ref": "#/components/schemas/SourceEvidence"}, "namespace": {"$ref": "#/components/schemas/IssuanceNamespace", "description": "Defaults to 1. A non-root issuance requires an active grant for the configured producer subject."}}
       },
       "SourceDeliveryReceipt": {
         "type": "object", "required": ["externalKey", "requestDigest", "identity", "problem", "results"],
@@ -222,7 +257,9 @@
         "required": ["revision", "content"],
         "additionalProperties": false
       },
-      "ProblemPublishRevision": {"type": "object", "properties": {"revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990}}, "required": ["revision"], "additionalProperties": false},
+      "IssuanceNamespace": {"type": "string", "maxLength": 1007, "pattern": "^1(\\.[1-9][0-9]*)*$", "description": "ASCII decimal namespace. The 1.1 subtree is reserved for legacy identities. Every issued identifier including its first version must fit the service budget of 1024 ASCII bytes."},
+      "ResearchNamespaceGrant": {"type": "object", "properties": {"requestId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}, "subject": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Stable NyxID subject."}}, "required": ["requestId", "subject"], "additionalProperties": false},
+      "ProblemPublishRevision": {"type": "object", "properties": {"revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990}, "namespace": {"$ref": "#/components/schemas/IssuanceNamespace", "description": "Defaults to 1. A non-root issuance requires an active grant for the publishing subject."}}, "required": ["revision"], "additionalProperties": false},
       "ProblemMetadataEdit": {
         "type": "object",
         "properties": {
@@ -240,10 +277,12 @@
           "id": {"type": "string", "pattern": "^[0-9a-f]{24}$"},
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "number": {"type": ["string", "null"], "pattern": "^L4H-[0-9]{6,19}$", "readOnly": true},
+          "researchId": {"type": ["string", "null"], "pattern": "^l4h:1:1(\\.[1-9][0-9]*)*:claim:[1-9][0-9]*$", "maxLength": 1024, "readOnly": true},
+          "formalVersionId": {"type": ["string", "null"], "pattern": "^l4h:1:1(\\.[1-9][0-9]*)*:formal:[1-9][0-9]*@[1-9][0-9]*$", "maxLength": 1024, "readOnly": true},
           "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320}
         },
-        "required": ["id", "revision", "number", "stage", "title"],
+        "required": ["id", "revision", "number", "researchId", "formalVersionId", "stage", "title"],
         "additionalProperties": false
       },
       "AdminProblem": {
@@ -252,6 +291,8 @@
           "id": {"type": "string", "pattern": "^[0-9a-f]{24}$"},
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "number": {"type": ["string", "null"], "pattern": "^L4H-[0-9]{6,19}$", "readOnly": true},
+          "researchId": {"type": ["string", "null"], "pattern": "^l4h:1:1(\\.[1-9][0-9]*)*:claim:[1-9][0-9]*$", "maxLength": 1024, "readOnly": true},
+          "formalVersionId": {"type": ["string", "null"], "pattern": "^l4h:1:1(\\.[1-9][0-9]*)*:formal:[1-9][0-9]*@[1-9][0-9]*$", "maxLength": 1024, "readOnly": true},
           "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
@@ -260,7 +301,7 @@
           "repository": {"$ref": "#/components/schemas/AdminProblemRepository"},
           "error": {"type": "string", "const": "provisioning_unavailable"}
         },
-        "required": ["id", "revision", "number", "stage", "title", "content", "publishedRevision", "provisioning", "repository"],
+        "required": ["id", "revision", "number", "researchId", "formalVersionId", "stage", "title", "content", "publishedRevision", "provisioning", "repository"],
         "additionalProperties": false
       },
       "AdminProblemPartial": {

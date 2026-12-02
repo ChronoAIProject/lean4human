@@ -2,11 +2,11 @@ use super::*;
 use mongodb::{
     bson::{doc, Document},
     options::{
-        Acknowledgment, ClientOptions, CollectionOptions, IndexOptions, ReadConcern,
-        ReturnDocument, WriteConcern,
+        Acknowledgment, ClientOptions, CollectionOptions, IndexOptions, ReadConcern, WriteConcern,
     },
     Client, Collection, Database, IndexModel,
 };
+use std::future::IntoFuture;
 use tokio::sync::OnceCell;
 
 const PROBLEM_SEQUENCE: &str = "proofProblems";
@@ -81,46 +81,47 @@ impl Store {
                             .build(),
                     )
                     .await?;
-                let highest = problems
-                    .find_one(doc! {"number": {"$exists": true}})
-                    .sort(doc! {"number": -1})
-                    .projection(doc! {"number": 1})
-                    .await?;
-                let floor = highest.as_ref().map_or(Ok(0_i64), |row| {
-                    row.get_i64("number").map_err(|_| {
-                        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data")
-                    })
-                })?;
-                self.durable_collection("proofCounters")
-                    .update_one(
-                        doc! {"_id": PROBLEM_SEQUENCE},
-                        doc! {"$max": {"last": floor}},
-                    )
-                    .upsert(true)
-                    .await?;
+                for field in ["researchId", "formalVersionId"] {
+                    problems
+                        .create_index(
+                            IndexModel::builder()
+                                .keys(doc! {field: 1})
+                                .options(
+                                    IndexOptions::builder()
+                                        .unique(true)
+                                        .partial_filter_expression(doc! {field: {"$exists": true}})
+                                        .build(),
+                                )
+                                .build(),
+                        )
+                        .await?;
+                }
                 Ok(problems)
             })
             .await
     }
 
-    pub async fn next_problem_number(&self) -> Result<i64> {
-        let row = self
-            .durable_collection("proofCounters")
-            .find_one_and_update(
-                doc! {"_id": PROBLEM_SEQUENCE, "last": {"$lt": i64::MAX}},
-                doc! {"$inc": {"last": 1_i64}},
-            )
-            .return_document(ReturnDocument::After)
-            .await?;
-        row.as_ref()
-            .and_then(|r| r.get_i64("last").ok())
-            .ok_or(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "problem_number_unavailable",
-            ))
+    pub(crate) async fn legacy_problem_floor(&self) -> Result<i64> {
+        let problems = self.problems().await?;
+        let counters = self.durable_collection("proofCounters");
+        let (highest, counter) = tokio::try_join!(
+            problems
+                .find_one(doc! {"number": {"$exists": true, "$gt": 0_i64}, "researchId": {"$exists": false}})
+                .sort(doc! {"number": -1})
+                .projection(doc! {"number": 1})
+                .into_future(),
+            counters.find_one(doc! {"_id": PROBLEM_SEQUENCE}).into_future()
+        )?;
+        let read = |row: Option<Document>, field| match row {
+            Some(row) => row
+                .get_i64(field)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data")),
+            None => Ok(0),
+        };
+        Ok(read(highest, "number")?.max(read(counter, "last")?).max(0))
     }
 
-    fn durable_collection(&self, name: &str) -> Collection<Document> {
+    pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {
         let concern = WriteConcern::builder()
             .w(Acknowledgment::Majority)
             .journal(true)

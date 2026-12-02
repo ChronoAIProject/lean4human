@@ -1,4 +1,5 @@
 use super::*;
+use crate::research_ids::{self, ResearchId, ROOT};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
     http::Method,
@@ -33,6 +34,14 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/admin/problems/{id}/metadata",
             axum::routing::patch(edit_metadata),
+        )
+        .route(
+            "/api/v1/admin/research-namespaces/{parent}/children",
+            post(create_namespace),
+        )
+        .route(
+            "/api/v1/admin/research-namespaces/{namespace}/revoke",
+            post(revoke_namespace),
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
 }
@@ -113,6 +122,50 @@ struct MetadataEdit {
 #[serde(deny_unknown_fields)]
 struct Publish {
     revision: i64,
+    namespace: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NamespaceGrant {
+    request_id: String,
+    subject: String,
+}
+
+async fn namespace_actor(a: &App, h: &HeaderMap, namespace: &str) -> Result<String> {
+    if namespace == ROOT {
+        return Ok(auth::publisher(a, h, Method::POST).await?.subject);
+    }
+    Ok(auth::actor(a, h, &Method::POST)
+        .await?
+        .ok_or(LOGIN)?
+        .user
+        .subject)
+}
+
+async fn create_namespace(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(parent): Path<String>,
+    body: Body<NamespaceGrant>,
+) -> Result<Json<Value>> {
+    let actor = namespace_actor(&a, &h, &parent).await?;
+    let grant = input(body)?;
+    let namespace =
+        research_ids::grant_child(&a.store, &parent, &actor, &grant.request_id, &grant.subject)
+            .await?;
+    Ok(Json(json!({"namespace": namespace})))
+}
+
+async fn revoke_namespace(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(namespace): Path<String>,
+) -> Result<StatusCode> {
+    let (parent, _) = namespace.rsplit_once('.').ok_or(MISSING)?;
+    let actor = namespace_actor(&a, &h, parent).await?;
+    research_ids::revoke_child(&a.store, &namespace, &actor).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn validate_text(text: &str, max: usize) -> Result<()> {
@@ -237,11 +290,27 @@ fn number(row: &Document) -> Option<i64> {
     row.get_i64("number").ok().filter(|n| *n > 0)
 }
 
+fn publication_ids(row: &Document) -> Result<(Option<String>, Option<String>)> {
+    if row.contains_key("researchId") || row.contains_key("formalVersionId") {
+        return Ok((
+            Some(row.get_str("researchId").map_err(|_| BAD_DATA)?.into()),
+            Some(row.get_str("formalVersionId").map_err(|_| BAD_DATA)?.into()),
+        ));
+    }
+    Ok(number(row).map_or((None, None), |number| {
+        let (claim, formal) = research_ids::legacy_ids(number);
+        (Some(claim), Some(formal))
+    }))
+}
+
 fn summary(row: &Document) -> Result<Value> {
+    let (research_id, formal_version_id) = publication_ids(row)?;
     Ok(json!({
         "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
         "revision": row.get_i64("revision").unwrap_or(0),
         "number": number(row).map(|n| format!("L4H-{n:06}")),
+        "researchId": research_id,
+        "formalVersionId": formal_version_id,
         "stage": row.get_str("stage").map_err(|_| BAD_DATA)?,
         "title": row.get_str("title").unwrap_or_default(),
     }))
@@ -321,7 +390,8 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
         .problems()
         .await?
         .find(filter)
-        .projection(doc! {"revision": 1, "number": 1, "stage": 1, "title": 1})
+        .projection(doc! {"revision": 1, "number": 1, "stage": 1, "title": 1,
+        "researchId": 1, "formalVersionId": 1})
         .sort(doc! {"_id": -1})
         .limit((PAGE_SIZE + 1) as i64)
         .await?
@@ -383,7 +453,9 @@ async fn save(
     let input = input(body)?;
     let id = parse_id(&id)?;
     let mut filter = revision_filter(id, input.revision)?;
-    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
+    filter.extend(
+        doc! {"stage": "draft", "number": {"$exists": false}, "researchId": {"$exists": false}},
+    );
     edit(&a, filter, document(&input.content.normalized()?)?, id).await
 }
 
@@ -397,10 +469,17 @@ async fn edit_metadata(
     let mut input = input(body)?;
     let id = parse_id(&id)?;
     let mut filter = revision_filter(id, input.revision)?;
-    filter.extend(doc! {
-        "stage": {"$in": ["queued", "provisioning", "ready", "failed"]},
-        "number": {"$type": "long", "$gt": 0_i64},
-    });
+    filter.insert(
+        "stage",
+        doc! {"$in": ["queued", "provisioning", "ready", "failed"]},
+    );
+    filter.insert(
+        "$and",
+        [doc! {"$or": [
+            doc! {"number": {"$type": "long", "$gt": 0_i64}},
+            doc! {"researchId": {"$type": "string"}},
+        ]}],
+    );
     normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
@@ -409,7 +488,28 @@ async fn edit_metadata(
 }
 
 fn published(row: &Document, revision: i64) -> bool {
-    row.get_i64("publishedRevision").ok() == Some(revision) && number(row).is_some()
+    row.get_i64("publishedRevision").ok() == Some(revision)
+        && (row.get_str("researchId").is_ok() || number(row).is_some())
+}
+
+async fn publication_fields(
+    store: &store::Store,
+    namespace: &str,
+    subject: &str,
+    request: &str,
+) -> Result<Document> {
+    research_ids::authorize_namespace(store, namespace, subject).await?;
+    research_ids::bind_publication(store, namespace, request).await?;
+    let research_id = research_ids::allocate(store, namespace, "claim", request).await?;
+    let formal = research_ids::allocate(store, namespace, "formal", request).await?;
+    let mut fields = doc! {"researchId": &research_id, "formalVersionId": format!("{formal}@1")};
+    let claim = ResearchId::parse(&research_id).ok_or(BAD_DATA)?;
+    if claim.namespace == ROOT && claim.kind == "claim" {
+        if let Ok(number) = claim.serial.parse::<i64>() {
+            fields.insert("number", number);
+        }
+    }
+    Ok(fields)
 }
 
 async fn publish(
@@ -420,7 +520,8 @@ async fn publish(
 ) -> Result<Response> {
     let publisher = auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
-    let revision = input(body)?.revision;
+    let request = input(body)?;
+    let revision = request.revision;
     let mut filter = revision_filter(id, revision)?;
     let row = load(&a, id).await?;
     if published(&row, revision) {
@@ -428,20 +529,36 @@ async fn publish(
     }
     if row.get_str("stage").ok() != Some("draft")
         || row.contains_key("number")
+        || row.contains_key("researchId")
         || row.get_i64("revision").unwrap_or(0) != revision
     {
         return Err(REVISION_CONFLICT);
     }
     let frozen = content(&row)?.frozen()?;
-    let number = a.store.next_problem_number().await?;
-
-    // The counter may skip unused reservations. The publication and its replay key
-    // are committed together on the problem row.
-    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
-    let publication = doc! {
-        "number": number, "stage": "queued", "publishedRevision": revision,
-        "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": publisher.subject,
+    let allocation = publication_fields(
+        &a.store,
+        request.namespace.as_deref().unwrap_or(ROOT),
+        &publisher.subject,
+        &format!("draft:{id}"),
+    )
+    .await;
+    let mut publication = match allocation {
+        Ok(fields) => fields,
+        Err(error) => {
+            let row = load(&a, id).await?;
+            if published(&row, revision) {
+                return Ok(view(row)?.into_response());
+            }
+            return Err(error);
+        }
     };
+    filter.extend(
+        doc! {"stage": "draft", "number": {"$exists": false}, "researchId": {"$exists": false}},
+    );
+    publication.extend(doc! {
+        "stage": "queued", "publishedRevision": revision,
+        "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": publisher.subject,
+    });
     let updated = a
         .store
         .problems()
@@ -464,7 +581,9 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
-    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
+    if row.get_i64("publishedRevision").is_err()
+        || (row.get_str("researchId").is_err() && number(&row).is_none())
+    {
         return Err(NOT_PUBLISHED);
     }
     match row.get_str("stage").map_err(|_| BAD_DATA)? {
@@ -538,6 +657,7 @@ struct SourceDelivery {
     identity: SourceIdentity,
     content: Content,
     source_evidence: SourceEvidence,
+    namespace: Option<String>,
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -783,9 +903,24 @@ async fn accept_source(
     let mut row = document(&content)?;
     let mut frozen = content.frozen()?;
     frozen.insert("sourceEvidence", document(&request.source_evidence)?);
-    let number = a.store.next_problem_number().await?;
+    let allocation = publication_fields(
+        &a.store,
+        request.namespace.as_deref().unwrap_or(ROOT),
+        &subject,
+        &format!("source:{key}"),
+    )
+    .await;
+    match allocation {
+        Ok(fields) => row.extend(fields),
+        Err(error) => {
+            return match source_row(&a, &key).await {
+                Ok(existing) => replay_source(&a, existing, &request_digest).await,
+                Err(_) => Err(error),
+            };
+        }
+    }
     row.extend(doc! {
-        "_id": ObjectId::new(), "revision": 1_i64, "number": number, "stage": "queued",
+        "_id": ObjectId::new(), "revision": 1_i64, "stage": "queued",
         "publishedRevision": 1_i64, "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": subject,
         "sourceDelivery": {"externalKey": &key, "requestDigest": &request_digest,
             "identity": document(&request.identity)?, "requestBody": std::str::from_utf8(&body).map_err(|_| invalid("invalid_source_delivery"))?},
