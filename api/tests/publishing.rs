@@ -1147,3 +1147,184 @@ async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
         .0
         .as_u16()
 }
+
+#[tokio::test]
+async fn source_delivery_disabled_by_default() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    expect(
+        &app,
+        M::PUT,
+        "/api/v1/source-deliveries/0000",
+        &HeaderMap::new(),
+        json!({}),
+        403,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_delivery_preserves_identity_and_frozen_evidence() {
+    let keys = MockServer::start(Router::new().route("/keys", get(jwks))).await;
+    let mut env = settings();
+    env.extend(
+        [
+            ("NYXID_SERVICE_ID", "service"),
+            ("NYXID_JWT_ISSUER", "https://id.example"),
+            ("NYXID_JWKS_URL", "https://id.example/keys"),
+            ("NYXID_JWT_AUDIENCE", "portal"),
+            ("L4H_SOURCE_PUBLISHERS", r#"{"mathesis":"mathesis-agent"}"#),
+            ("L4H_PUBLISHER_ORG_ID", "publisher"),
+        ]
+        .map(|(k, v)| (k.into(), v.into())),
+    );
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("source_delivery_{}", ObjectId::new()),
+    );
+    let connect = || async {
+        let mut app = Application::new(defaults(), &env).await.unwrap();
+        Arc::get_mut(&mut app)
+            .unwrap()
+            .identity
+            .test_key_url(keys.url.join("keys").unwrap());
+        app
+    };
+    let app = connect().await;
+    let other = connect().await;
+    let hash = |bytes: &[u8]| {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let make = |sub: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-nyxid-identity-token", signed(&json!({"iss":"https://id.example","aud":"portal","sub":sub,"nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()})).parse().unwrap());
+        headers
+    };
+    let key = hash(
+        json!([
+            "mathesis.source-delivery.v1",
+            "mathesis",
+            "paper",
+            "version",
+            null,
+            "claim",
+            1
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let path = format!("/api/v1/source-deliveries/{key}");
+    let content = fixture("Source-bound result");
+    let digest = hash(content["leanStatement"].as_str().unwrap().as_bytes());
+    let sha = "a".repeat(64);
+    let packet = json!({"schema":"mathesis.source-delivery.v1", "identity":{"producer":"mathesis","workId":"paper","sourceVersion":"version","claimsRevision":null,"claimId":"claim","deliveryRevision":1},
+        "content":content,"sourceEvidence":{"sourceUrl":"https://example.org/paper","archiveSha256":sha,"memberPath":"main.tex","memberSha256":sha,"sourceRevision":"version","locator":"Theorem 2","licence":"CC BY 4.0","authors":["Author"],"proposalSha256":sha,"auditSha256":sha,"targetId":"thm2","targetKind":"written-result","targetDigest":digest,"checkerRevision":"b".repeat(40),"environment":{"lean_toolchain":"leanprover/lean4:v4.35.0","mathlib_revision":"56a005855ea17e0b0958f73ec801ae140b0a1679"},"environmentFiles":{"lean-toolchain":sha,"lakefile.toml":sha,"lake-manifest.json":sha},"provenance":{"original":"immutable"}}});
+    expect(&app, M::PUT, &path, &HeaderMap::new(), packet.clone(), 401).await;
+    expect(&app, M::PUT, &path, &make("other"), packet.clone(), 403).await;
+    let (a, b) = tokio::join!(
+        call(&app, M::PUT, &path, make("mathesis-agent"), packet.clone()),
+        call(
+            &other,
+            M::PUT,
+            &path,
+            make("mathesis-agent"),
+            packet.clone()
+        )
+    );
+    assert!([a.0, b.0].contains(&StatusCode::ACCEPTED));
+    assert!([a.0, b.0].contains(&StatusCode::OK));
+    assert_eq!(a.2, b.2);
+    assert_eq!(a.2["requestDigest"], hash(packet.to_string().as_bytes()));
+    assert_eq!(a.2["problem"]["stage"], "queued");
+    assert_eq!(
+        a.2["problem"]["content"]["leanStatement"],
+        packet["content"]["leanStatement"]
+    );
+    let read = expect(
+        &other,
+        M::GET,
+        &path,
+        &make("mathesis-agent"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(read, a.2);
+    let mut changed = packet.clone();
+    changed["content"]["title"] = json!("Different");
+    expect(&app, M::PUT, &path, &make("mathesis-agent"), changed, 409).await;
+    let row = app
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .find_one(doc! {"sourceDelivery.externalKey": key})
+        .await
+        .unwrap()
+        .unwrap();
+    let frozen = row
+        .get_document("frozen")
+        .unwrap()
+        .get_document("sourceEvidence")
+        .unwrap();
+    assert_eq!(frozen.get_str("targetKind").unwrap(), "written-result");
+    assert_eq!(frozen.get_str("targetDigest").unwrap(), digest);
+    assert_eq!(
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_negative_receipt_does_not_reserve_positive_proof_identity() {
+    let app = mongo_app().await;
+    let binding = doc! {"repositoryId":"22","targetDigest":"a".repeat(64),"targetId":"one","installationId":"33","baselineSha":"b".repeat(40)};
+    let negative = doc! {"proofSha":"c".repeat(40),"verdict":"source_conflict"};
+    let positive = doc! {"proofSha":"c".repeat(40),"verdict":"proved"};
+    for _ in 0..2 {
+        app.store
+            .insert_source_negative_proof(binding.clone(), negative.clone())
+            .await
+            .unwrap();
+        app.store
+            .insert_verified_proof(binding.clone(), positive.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        app.store
+            .db
+            .collection::<mongodb::bson::Document>("proofRecords")
+            .count_documents(doc! {"verdict":"proved"})
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        app.store
+            .source_negative_records()
+            .await
+            .unwrap()
+            .count_documents(doc! {"verdict":"source_conflict"})
+            .await
+            .unwrap(),
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}

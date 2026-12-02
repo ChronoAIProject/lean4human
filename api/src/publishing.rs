@@ -18,6 +18,14 @@ pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/source-deliveries/{key}",
+            get(read_source).put(accept_source),
+        )
+        .route(
+            "/api/v1/source-deliveries/{key}/recover",
+            post(recover_source),
+        )
         .route("/api/v1/admin/problems", get(list).post(create))
         .route("/api/v1/admin/problems/{id}", get(read).put(save))
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
@@ -80,6 +88,8 @@ pub(crate) struct Frozen {
     pub lean_statement: String,
     #[serde(default)]
     pub lean_input_kind: LeanInputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_evidence: Option<SourceEvidence>,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +200,7 @@ impl Content {
             assumptions: self.assumptions,
             lean_statement: self.lean_statement,
             lean_input_kind: self.lean_input_kind,
+            source_evidence: None,
         })
     }
 }
@@ -482,4 +493,345 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
             Ok((StatusCode::SERVICE_UNAVAILABLE, Json(problem)).into_response())
         }
     }
+}
+
+pub(crate) const DELIVERY_SCHEMA: &str = "mathesis.source-delivery.v1";
+const DELIVERY_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "source_delivery_conflict");
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceIdentity {
+    producer: String,
+    work_id: String,
+    source_version: String,
+    claims_revision: Option<String>,
+    claim_id: String,
+    delivery_revision: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceEvidence {
+    source_url: String,
+    archive_sha256: String,
+    member_path: String,
+    pub member_sha256: String,
+    source_revision: String,
+    pub locator: String,
+    licence: String,
+    pub authors: Vec<String>,
+    proposal_sha256: String,
+    audit_sha256: String,
+    target_id: String,
+    pub target_kind: String,
+    target_digest: String,
+    checker_revision: String,
+    pub environment: Value,
+    pub environment_files: std::collections::BTreeMap<String, String>,
+    provenance: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceDelivery {
+    schema: String,
+    identity: SourceIdentity,
+    content: Content,
+    source_evidence: SourceEvidence,
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hex_digest(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl SourceIdentity {
+    fn key(&self) -> Result<String> {
+        if ![
+            &self.producer,
+            &self.work_id,
+            &self.source_version,
+            &self.claim_id,
+        ]
+        .into_iter()
+        .all(|s| identity::ident(s))
+            || self
+                .claims_revision
+                .as_ref()
+                .is_some_and(|s| !identity::ident(s))
+            || self.delivery_revision == 0
+        {
+            return Err(invalid("invalid_source_identity"));
+        }
+        let identity = json!([
+            DELIVERY_SCHEMA,
+            self.producer,
+            self.work_id,
+            self.source_version,
+            self.claims_revision,
+            self.claim_id,
+            self.delivery_revision
+        ]);
+        Ok(sha256(identity.to_string().as_bytes()))
+    }
+}
+
+impl SourceEvidence {
+    fn validate(&self, content: &Content) -> Result<()> {
+        let url =
+            url::Url::parse(&self.source_url).map_err(|_| invalid("invalid_source_evidence"))?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || self.member_path.is_empty()
+            || self.locator.is_empty()
+            || self.licence.is_empty()
+            || self.authors.is_empty()
+            || self.authors.iter().any(|s| s.trim().is_empty())
+            || !identity::ident(&self.source_revision)
+            || !identity::ident(&self.target_id)
+            || !matches!(
+                self.target_kind.as_str(),
+                "written-result" | "open-question"
+            )
+            || !hex_digest(&self.checker_revision, 40)
+            || ![
+                &self.archive_sha256,
+                &self.member_sha256,
+                &self.proposal_sha256,
+                &self.audit_sha256,
+                &self.target_digest,
+            ]
+            .into_iter()
+            .all(|s| hex_digest(s, 64))
+            || self.target_digest != sha256(content.lean_statement.as_bytes())
+            || !matches!(content.lean_input_kind, LeanInputKind::File)
+            || !self.environment.is_object()
+            || !self.provenance.is_object()
+            || self.environment_files.len() != 3
+            || !["lean-toolchain", "lakefile.toml", "lake-manifest.json"]
+                .into_iter()
+                .all(|file| {
+                    self.environment_files
+                        .get(file)
+                        .is_some_and(|digest| hex_digest(digest, 64))
+                })
+        {
+            return Err(invalid("invalid_source_evidence"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn source_publishers(
+    env: &Settings,
+) -> std::result::Result<HashMap<String, String>, Box<dyn Error>> {
+    let Some(raw) = env.get("L4H_SOURCE_PUBLISHERS") else {
+        return Ok(HashMap::new());
+    };
+    let publishers: HashMap<String, String> = serde_json::from_str(raw)?;
+    if publishers
+        .iter()
+        .any(|(producer, subject)| !identity::ident(producer) || !identity::ident(subject))
+    {
+        return Err("invalid L4H_SOURCE_PUBLISHERS".into());
+    }
+    Ok(publishers)
+}
+
+async fn source_publisher(a: &App, h: &HeaderMap) -> Result<String> {
+    if a.source_publishers.is_empty() {
+        return Err(DENIED);
+    }
+    let claims = a.identity.verify(&a.http, h).await?;
+    let subject = claims["sub"].as_str().ok_or(identity::BAD)?;
+    if !a.source_publishers.values().any(|v| v == subject) {
+        return Err(DENIED);
+    }
+    Ok(subject.to_owned())
+}
+
+fn authorize_producer(a: &App, producer: &str, subject: &str) -> Result<()> {
+    if a.source_publishers
+        .get(producer)
+        .is_some_and(|v| v == subject)
+    {
+        Ok(())
+    } else {
+        Err(DENIED)
+    }
+}
+
+async fn source_row(a: &App, key: &str) -> Result<Document> {
+    if !hex_digest(key, 64) {
+        return Err(MISSING);
+    }
+    a.store
+        .problems()
+        .await?
+        .find_one(doc! {"sourceDelivery.externalKey": key})
+        .await?
+        .ok_or(MISSING)
+}
+
+async fn source_view(a: &App, row: Document) -> Result<Json<Value>> {
+    let delivery = row.get_document("sourceDelivery").map_err(|_| BAD_DATA)?;
+    let mut receipt = json!({
+        "externalKey": delivery.get_str("externalKey").map_err(|_| BAD_DATA)?,
+        "requestDigest": delivery.get_str("requestDigest").map_err(|_| BAD_DATA)?,
+        "identity": delivery.get_document("identity").map_err(|_| BAD_DATA)?,
+    });
+    let target = row.get_document("target").ok();
+    let mut results = Vec::new();
+    if let (Some(target), Ok(repository)) = (target, row.get_document("repository")) {
+        let field = |doc: &Document, field: &str| {
+            doc.get_str(field).map(str::to_owned).map_err(|_| BAD_DATA)
+        };
+        let binding = proofs::proof_binding(
+            &field(repository, "installationId")?,
+            &field(repository, "id")?,
+            &field(target, "id")?,
+            &field(target, "digest")?,
+            &field(target, "baselineSha")?,
+        );
+        for verdict in ["proved", "disproved", "source_conflict"] {
+            let mut filter = binding.clone();
+            filter.insert("verdict", verdict);
+            let collection = if verdict == "proved" {
+                a.store.db.collection::<Document>("proofRecords")
+            } else {
+                a.store.source_negative_records().await?.clone()
+            };
+            if let Some(record) = collection
+                .find_one(filter)
+                .sort(doc! {"_id": 1})
+                .projection(doc! {"_id": 0, "authorRetryAt": 0})
+                .await?
+            {
+                results.push(record);
+            }
+        }
+    }
+    receipt["results"] = json!(results);
+    let target = target.map_or(Value::Null, |target| json!(target));
+    receipt["problem"] = view(row)?.0;
+    receipt["problem"]["target"] = target;
+    Ok(Json(receipt))
+}
+
+fn check_source_row(a: &App, row: &Document, subject: &str) -> Result<()> {
+    let producer = row
+        .get_document("sourceDelivery")
+        .and_then(|d| d.get_document("identity"))
+        .and_then(|d| d.get_str("producer"))
+        .map_err(|_| BAD_DATA)?;
+    authorize_producer(a, producer, subject)
+}
+
+async fn replay_source(a: &App, row: Document, request_digest: &str) -> Result<Response> {
+    if row
+        .get_document("sourceDelivery")
+        .and_then(|d| d.get_str("requestDigest"))
+        .ok()
+        != Some(request_digest)
+    {
+        return Err(DELIVERY_CONFLICT);
+    }
+    Ok(source_view(a, row).await?.into_response())
+}
+
+async fn accept_source(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(key): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Response> {
+    let subject = source_publisher(&a, &h).await?;
+    if h.get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|v| v.split(';').next().map(str::trim) != Some("application/json"))
+    {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "expected_json",
+        ));
+    }
+    let request = input(Json::<SourceDelivery>::from_bytes(&body))?;
+    authorize_producer(&a, &request.identity.producer, &subject)?;
+    if request.schema != DELIVERY_SCHEMA || request.identity.key()? != key {
+        return Err(invalid("invalid_source_key"));
+    }
+    let request_digest = sha256(&body);
+    match source_row(&a, &key).await {
+        Ok(row) => return replay_source(&a, row, &request_digest).await,
+        Err(error) if error.0 == StatusCode::NOT_FOUND => {}
+        Err(error) => return Err(error),
+    }
+    let content = request.content.normalized()?;
+    request.source_evidence.validate(&content)?;
+    let mut row = document(&content)?;
+    let mut frozen = content.frozen()?;
+    frozen.insert("sourceEvidence", document(&request.source_evidence)?);
+    let number = a.store.next_problem_number().await?;
+    row.extend(doc! {
+        "_id": ObjectId::new(), "revision": 1_i64, "number": number, "stage": "queued",
+        "publishedRevision": 1_i64, "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": subject,
+        "sourceDelivery": {"externalKey": &key, "requestDigest": &request_digest,
+            "identity": document(&request.identity)?, "requestBody": std::str::from_utf8(&body).map_err(|_| invalid("invalid_source_delivery"))?},
+    });
+    // The unique external identity and frozen publication are committed atomically.
+    match a.store.problems().await?.insert_one(&row).await {
+        Ok(_) => Ok((StatusCode::ACCEPTED, source_view(&a, row).await?).into_response()),
+        Err(error) => match source_row(&a, &key).await {
+            Ok(existing) => replay_source(&a, existing, &request_digest).await,
+            Err(_) => Err(error.into()),
+        },
+    }
+}
+
+async fn read_source(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    let subject = source_publisher(&a, &h).await?;
+    let row = source_row(&a, &key).await?;
+    check_source_row(&a, &row, &subject)?;
+    source_view(&a, row).await
+}
+
+async fn recover_source(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Response> {
+    let subject = source_publisher(&a, &h).await?;
+    let row = source_row(&a, &key).await?;
+    check_source_row(&a, &row, &subject)?;
+    let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
+    if row.get_str("stage").ok() != Some("ready") {
+        let result = a.problem_provisioner.resume(id).await;
+        if !matches!(
+            result,
+            Ok(_)
+                | Err(provisioning::ResumeError::Changed | provisioning::ResumeError::NotPublished)
+        ) {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provisioning_unavailable",
+            ));
+        }
+    }
+    Ok(source_view(&a, load(&a, id).await?).await?.into_response())
 }

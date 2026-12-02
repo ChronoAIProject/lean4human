@@ -123,3 +123,11 @@ API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `
 后台提供两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。上传文件可以原样保留行尾及末尾换行。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。后台新草稿默认采用封闭命题模式，可以直接发布已保存的版本，也可以先预览。
 
 准备目录提供候选 Lean 文件和管理员提供的原文。维护者需补齐原始稿件文件、有效提案、独立来源审核、受保护分支的维护者 PR 和 Mathesis 默认分支演绎证据，才可结束准备状态。由于原生准备中的目标条目也需要完整来源信息，新工作区的严格登记表保持为空。证据齐全后，点击「继续发布」会核对登记的开放命题是否与候选 Lean 文件字节一致，并核验来源、准入合入提交以及 `paper-elaboration-<commit>` 资产和原运行尝试。空仓、准备中的目标或缺演绎证据时仍为 `awaiting_target`。冲突会显示保存的失败步骤。核验成功时，目标与 `ready` 同时写入数据库，公开题库链接到固定 Target.lean 和 GitHub 贡献编辑器。常规证明 PR 按受信工作流核验。公开证明状态以核验后的 `proved` 回执为准。
+
+### 外部来源交付
+
+`L4H_SOURCE_PUBLISHERS` 为来源标签到 NyxID 签名代理主体的 JSON 映射。空映射或未配置时关闭接收。每次请求使用新签名断言，沿用已配置的 audience、service ID 与防重放机制。
+
+`PUT /api/v1/source-deliveries/{key}` 接收精确冻结的公开来源包 `mathesis.source-delivery.v1`。按 UTF-8 紧凑 JSON 数组 `["mathesis.source-delivery.v1", producer, workId, sourceVersion, claimsRevision, claimId, deliveryRevision]` 计算小写 SHA-256 得到 `key`。`claimsRevision` 为字符串或 `null`，`deliveryRevision` 为正整数。请求包含 `schema`、`identity`、完整文件模式的 `content` 和 `sourceEvidence`。后者保留原始来源、定位和作者署名、许可、目标及 proposal/audit 摘要、checker 版本、登记环境和三个环境文件摘要。`provenance` 仅传递已获授权公开的原始证据引用，并写入题目仓的准备 README。
+
+首次接收返回 202、永久题号及 `queued` 状态。精确字节重试返回 200 和同一接收记录；同一 key 不同内容返回 409。`requestDigest` 为原请求体 SHA-256。送方须先保存原请求体，可通过同路径 `GET` 恢复丢失响应，以 `POST .../recover` 继续原有建仓及目标准备步骤。目标就绪要求目标仓的 owner admission、实际演绎、目标文件、登记环境及对应环境文件均通过现行核验。环境不兼容会记录工作区或准入冲突。`results` 返回该固定目标各类结果的首条持久验证记录。开放题反证为 `disproved`，已写结果反证为 `source_conflict`，均可由获授权来源读回，公开证明状态仍采用正向证明。库集成及跨站署名由原始证据支持。[API 定义](src/publishing-openapi.json) · [接入事项](https://github.com/the-omega-institute/lean4human/issues/37)
