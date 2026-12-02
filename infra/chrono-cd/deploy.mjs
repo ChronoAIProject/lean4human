@@ -16,7 +16,7 @@ function expectedImages(target, manifest) {
     digests[kind] = image?.split('@')[1];
   }
   const release = imageSpecs(target, digests);
-  if (!isDeepStrictEqual(manifest, release.create)) throw new Error('构建规格与本仓库、应用或组织不匹配');
+  if (!isDeepStrictEqual(manifest, release.create)) throw new Error('The build manifest does not match the target repository, app or organization');
   return release.update.services;
 }
 
@@ -25,7 +25,7 @@ function checkIdentity(view, options) {
       view.owner_type !== (options.org ? 'org' : 'person') || !view.owner ||
       (options.org && view.owner !== options.org) ||
       !Number.isSafeInteger(view.generation) || view.generation < 1) {
-    throw new Error('chrono-cd 返回的应用身份或 generation 不符合目标');
+    throw new Error('chrono-cd returned an unexpected app identity or generation');
   }
 }
 
@@ -34,7 +34,7 @@ export function updateSpec(current, images) {
   for (const [name, { image }] of Object.entries(images)) {
     const live = spec?.services?.[name];
     if (live?.image?.split(/[:@]/)[0] !== image.split(/[:@]/)[0]) {
-      throw new Error(name + ' 的镜像不属于本仓库，无法确定部署目标');
+      throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
   }
@@ -45,8 +45,8 @@ export function updateSpec(current, images) {
 
 function verifyStatus(status, images) {
   if (status?.phase !== 'ready' || status.route?.serving !== true) {
-    throw new Error('部署尚未验证，集群状态 ' + (status?.phase ?? 'unknown') +
-      '，route.serving=' + String(status?.route?.serving));
+    throw new Error('Deployment verification failed with cluster phase ' + (status?.phase ?? 'unknown') +
+      ', route.serving=' + String(status?.route?.serving));
   }
   for (const [name, { image }] of Object.entries(images)) {
     const service = status.services?.[name];
@@ -59,7 +59,7 @@ function verifyStatus(status, images) {
           const running = pod.app_container?.image_id;
           return running === digest || running?.endsWith('@' + digest) || running?.endsWith('://' + digest);
         })) {
-      throw new Error(name + ' 缺少本次镜像的就绪副本');
+      throw new Error(name + ' has too few ready replicas running the requested image');
     }
   }
 }
@@ -69,7 +69,7 @@ export async function deploy(options, manifest, {
 } = {}) {
   const target = deploymentTarget(options);
   const images = expectedImages(target, manifest);
-  if (!options.key) throw new Error('缺少 CHRONO_CD_API_KEY');
+  if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
 
   async function call(path, { method = 'GET', body, generation, allowMissing = false } = {}) {
     const headers = { 'X-API-Key': options.key, 'Accept': 'application/json' };
@@ -103,26 +103,26 @@ export async function deploy(options, manifest, {
     const generation = current?.generation ?? 0;
     applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
     checkIdentity(applied, options);
-    if (applied.generation !== generation + 1) throw new Error('PUT 响应的 generation 不符合本次更新');
-    report('chrono-cd 已接收 generation ' + applied.generation + '。60 秒后验收部署。');
+    if (applied.generation !== generation + 1) throw new Error('The PUT response returned an unexpected generation for this update');
+    report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
     await pause(rolloutDelay);
   }
-  report('读取集群状态 ' + target.paths.status + '，generation ' + applied.generation);
+  report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
   const status = await call(target.paths.status);
   verifyStatus(status, images);
   const actual = await call(target.paths.app);
   checkIdentity(actual, options);
   if (actual.generation !== applied.generation || actual.owner !== applied.owner) {
-    throw new Error('部署验收期间目标应用已更改');
+    throw new Error('The target app changed during deployment verification');
   }
   for (const [name, { image }] of Object.entries(images)) {
     const live = actual.spec?.services?.[name];
     if (live?.image !== image || live.image_digest !== image.split('@')[1]) {
-      throw new Error(name + ' 的线上镜像引用或摘要与本次构建不符');
+      throw new Error(name + ' has a live image reference or digest that differs from this build');
     }
   }
   const url = new URL(actual.url);
-  if (url.protocol !== 'https:') throw new Error('chrono-cd 返回的应用地址无效');
+  if (url.protocol !== 'https:') throw new Error('chrono-cd returned an invalid app URL');
   return { project: actual.project, app: actual.name, generation: actual.generation,
     revision: actual.revision, url: url.origin, status: status.phase };
 }
@@ -137,7 +137,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'url=' + result.url + '\n');
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
-      '\n## 部署完成\n\n[' + result.app + '](' + result.url + ') · generation ' +
+      '\n## Deployment complete\n\n[' + result.app + '](' + result.url + ') · generation ' +
         result.generation + ' · revision ' + result.revision + '\n');
   } catch (error) {
     console.error(error.message);

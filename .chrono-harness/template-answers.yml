@@ -60,7 +60,7 @@ github_templates: true
 local_check_retention: false
 manage_roadmap: true
 native_check_keep_seconds: 0
-project_guide: 本地开发运行 `mise run app-dev`。
+project_guide: Run `mise run app-dev` for local development.
 publisher_workflow: Release
 release_plan: {}
 repository: "the-omega-institute/lean4human"

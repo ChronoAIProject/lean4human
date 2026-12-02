@@ -1,3 +1,6 @@
+[env]
+CHRONO_INSTRUCTIONS_LOCALE = "en"
+
 [tasks.app-dev]
 description = "Install dependencies and run the database, API and web development servers"
 depends = ["app-dev-redis", "app-dev-mongo", "app-dev-api", "app-dev-web"]
