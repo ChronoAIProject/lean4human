@@ -411,7 +411,12 @@ pub(super) async fn read_ready(
     require(entry["kind"] == kind, ADMISSION)?;
     if let Some(source) = evidence {
         require(registry["environment"] == source.environment, WORKSPACE)?;
-        require(entry["source"]["sha256"] == source.member_sha256, ADMISSION)?;
+        require(
+            entry["source"]["sha256"] == source.member_sha256
+                && entry["source"]["locator"] == source.locator
+                && entry["source"]["authors"] == json!(source.authors),
+            ADMISSION,
+        )?;
         for (name, hash) in &source.environment_files {
             let path = format!("lean/environment/{name}");
             require(

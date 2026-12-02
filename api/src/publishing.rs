@@ -517,9 +517,9 @@ pub(crate) struct SourceEvidence {
     member_path: String,
     pub member_sha256: String,
     source_revision: String,
-    locator: String,
+    pub locator: String,
     licence: String,
-    authors: Vec<String>,
+    pub authors: Vec<String>,
     proposal_sha256: String,
     audit_sha256: String,
     target_id: String,
@@ -765,8 +765,7 @@ async fn accept_source(
             "expected_json",
         ));
     }
-    let request: SourceDelivery =
-        serde_json::from_slice(&body).map_err(|_| invalid("invalid_source_delivery"))?;
+    let request = input(Json::<SourceDelivery>::from_bytes(&body))?;
     authorize_producer(&a, &request.identity.producer, &subject)?;
     if request.schema != DELIVERY_SCHEMA || request.identity.key()? != key {
         return Err(invalid("invalid_source_key"));
