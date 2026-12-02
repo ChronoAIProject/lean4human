@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems) · [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/#problems)
+Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems)
 
 题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**查看仓库**或**打开证明文件**。按该仓库的说明 fork、编辑证明，并在 GitHub 提交 PR。
 
@@ -10,7 +10,7 @@ Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访
 
 ## 门户开发
 
-Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/quickstart) · [API、身份与助手](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/identity) · [架构与数据](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/architecture) · [部署与验证](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/deployment)
+Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/developers/quickstart) · [API、身份与助手](https://lean4human-chronoai.apps.nyxid.ai/zh/developers/identity) · [架构与数据](https://lean4human-chronoai.apps.nyxid.ai/zh/developers/architecture) · [部署与验证](https://lean4human-chronoai.apps.nyxid.ai/zh/developers/deployment)
 
 ## 运行时架构
 
@@ -29,7 +29,7 @@ mise run app-dev
 
 ## 使用讨论区
 
-打开**讨论区**可直接浏览公开话题。登录**账号**后可以发起个人话题、调整可见范围，或回复公开话题，包括其他组织发布的公开话题。组织成员可以发起内部讨论，发布为公开由组织管理员决定。受限话题已有的评论受到保护，删除这些评论前无法将话题改为公开。API 会在写入时核对权限。[在线讨论区](https://lean4human-chronoai.apps.nyxid.ai/zh/#discussions) · [权限与存储](api/README.zh.md#讨论空间)
+打开**讨论区**可直接浏览公开话题。登录**账号**后可以发起个人话题、调整可见范围，或回复公开话题，包括其他组织发布的公开话题。组织成员可以发起内部讨论，发布为公开由组织管理员决定。受限话题已有的评论受到保护，删除这些评论前无法将话题改为公开。API 会在写入时核对权限。[在线讨论区](https://lean4human-chronoai.apps.nyxid.ai/zh/discussions) · [权限与存储](api/README.zh.md#讨论空间)
 
 ## 选布局和配色
 
@@ -40,9 +40,19 @@ mise run app-dev
 | 专注阅读（Focus） | 在窄幅单栏中阅读并完成一项任务 |
 | ChronoAI 编辑式布局（`corporate`） | 企业或团队的分栏刊头与资源索引 |
 
-在 **界面工作室** 任意搭配布局与 **NyxID**（紫色、黑曜石底）、**Metaverse CMA**（青柠色、石墨灰底）或 **ChronoAI**（品牌蓝、黑与白），可切换桌面与手机预览。浏览器会记住草稿。点击**导出配置**，用下载的文件替换仓库根目录的 `app.config.json`，把 `name` 改为应用名并提交。首页按该文件显示给所有访客。线上默认值随下一次 API 镜像发布生效。[预览布局与配色](https://lean4human-chronoai.apps.nyxid.ai/zh/#studio)
+在 **界面工作室** 任意搭配布局与 **NyxID**（紫色、黑曜石底）、**Metaverse CMA**（青柠色、石墨灰底）或 **ChronoAI**（品牌蓝、黑与白），可切换桌面与手机预览。浏览器会记住草稿。点击**导出配置**，用下载的文件替换仓库根目录的 `app.config.json`，把 `name` 改为应用名并提交。首页按该文件显示给所有访客。线上默认值随下一次 API 镜像发布生效。[预览布局与配色](https://lean4human-chronoai.apps.nyxid.ai/zh/studio)
 
 ![界面工作室的响应式布局预览](docs/studio.webp)
+
+新增页面会继承当前配色、文字颜色和字体。自己的组件也可以写 `background: var(--panel)` 和 `color: var(--fg)` 来使用这些颜色。要为整站换品牌色，在主题文件的预设层之后添加下面的规则。[主题文件](web/src/theme.css)
+
+```css
+:root {
+  --accent: #087e78;
+  --on-accent: white;
+  --text-accent: #68d9d0;
+}
+```
 
 ## 部署到 chrono-cd
 
@@ -58,7 +68,7 @@ Lean4Human 生产环境从 `dev` 发布到 `chronoai/apps/lean4human`。以下�
 
 按调用者选择浏览器登录、助手授权或代理服务接入。[中文身份指南](docs/identity.zh.md) · [English identity guide](docs/identity.md)
 
-- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human-chronoai.apps.nyxid.ai/zh/#account) · [OAuth 接入](api/oauth.zh.md)
+- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human-chronoai.apps.nyxid.ai/zh/account) · [OAuth 接入](api/oauth.zh.md)
 - 将站点的 `/api/nyxid/openapi.json` 注册为 NyxID 自定义服务，授权的 Agent 即可调用 `getAppConfig` 和 `getMyIdentity`。[注册自己的服务](api/README.zh.md)
 
 ## 使用 Nyx Assistant
@@ -81,7 +91,7 @@ API 默认启用助手。设置 `NYX_ASSISTANT_ENABLED=false` 可以关闭挂件
 
 ## 添加语言
 
-在 [locales.json](locales.json) 的语言列表加入语言代码和本地名称。英文（`en`）是默认语言。例如添加法语 `fr` 时，把 `web/src/messages/en/` 下每个功能的 JSON 复制到 `web/src/messages/fr/`，保留键和占位符并翻译值。语言选择器读取同一登记，缺少的消息键使用默认语言。法语版身份页路径是 `/fr/#identity`。[消息目录](web/src/messages)
+在 [locales.json](locales.json) 的语言列表加入语言代码和本地名称。英文（`en`）是默认语言。例如添加法语 `fr` 时，把 `web/src/messages/en/` 下每个功能的 JSON 复制到 `web/src/messages/fr/`，保留键和占位符并翻译值。语言选择器读取同一登记，缺少的消息键使用默认语言。法语版身份页路径是 `/fr/developers/identity`。[消息目录](web/src/messages)
 
 助手会读取页面语言。随应用打包的 SDK 自带英文和中文挂件文案。选择其他语言时，SDK 会尝试浏览器偏好中的受支持语言，然后使用自身默认语言。要让挂件也显示新增语言，需采用含相应词条的 SDK 版本。
 

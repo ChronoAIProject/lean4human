@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import type { AppConfig } from './config'
 import { resourceLinks, messages } from './messages'
-import { pageHash } from './locale'
+import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { Orbit } from './Orbit'
 
@@ -14,12 +14,12 @@ export function AppPage({ config, locale, preview = false }: { config: AppConfig
   const Heading = preview ? 'h2' : 'h1'
   const links = resourceLinks(locale)
   const resources = [
-    { key: 'studio', icon: LayoutTemplate, href: preview ? '#settings' : '#studio', tone: 'violet' },
-    { key: 'developers', icon: BookOpen, href: pageHash('developers'), tone: 'blue' },
-    { key: 'api', icon: Braces, href: links.openapi, tone: 'blue' },
+    { key: 'studio', icon: LayoutTemplate, href: preview ? '#settings' : pageHref(locale, 'studio'), tone: 'violet' },
+    { key: 'developers', icon: BookOpen, href: pageHref(locale, 'developers'), tone: 'blue' },
+    { key: 'api', icon: Braces, href: links.openapi, tone: 'blue', newTab: true },
     { key: 'deploy', icon: Rocket, href: links.deployment, tone: 'amber' },
   ]
-  return <div className={'app-page layout-' + layout} data-theme={theme}>
+  return <div className={'app-page layout-' + layout}>
     <section className="app-hero">
       <div className="hero-art" aria-hidden="true"><Orbit theme={theme} /></div>
       <div className="hero-content">
@@ -33,12 +33,12 @@ export function AppPage({ config, locale, preview = false }: { config: AppConfig
       <section className="resources">
         <header className="section-heading"><h2>{t.resources}</h2></header>
         <div className="resource-list">
-          {resources.map(({ key, icon: Icon, href, tone }) =>
+          {resources.map(({ key, icon: Icon, href, tone, newTab }) =>
             <a className="resource-link" key={key} href={href}
-              target={href.startsWith('#') ? undefined : '_blank'} rel={href.startsWith('#') ? undefined : 'noreferrer'}>
+              target={newTab ? '_blank' : undefined} rel={newTab ? 'noreferrer' : undefined}>
               <span className={'resource-icon tone-' + tone}><Icon size={20} strokeWidth={1.65} /></span>
               <span className="resource-copy"><strong>{t[key]}</strong><small>{t[key + 'Detail']}</small></span>
-              {href.startsWith('#') ? <ChevronRight className="resource-arrow" size={16} /> : <ArrowUpRight className="resource-arrow" size={16} />}
+              {newTab ? <ArrowUpRight className="resource-arrow" size={16} /> : <ChevronRight className="resource-arrow" size={16} />}
             </a>)}
         </div>
       </section>

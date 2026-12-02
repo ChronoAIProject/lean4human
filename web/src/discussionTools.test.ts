@@ -11,7 +11,7 @@ function harness() {
   const calls: { path: string; method: string; subject: string | null; credentials?: RequestCredentials; body?: unknown }[] = []
   const previews: { subject: string; action: string; visibility: string; locale: string }[] = []
   const navigations: string[] = []
-  const settings = { owner: 'user:one' as string | null, browser: 'user:one', hash: '#discussions', allow: true, updates: 0, afterRead: () => {}, afterPreview: () => {} }
+  const settings = { owner: 'user:one' as string | null, browser: 'user:one', path: '/zh/discussions', allow: true, updates: 0, afterRead: () => {}, afterPreview: () => {} }
   const host = new AssistantHost({ async turn() { throw Error('unexpected network turn') } })
   const remove = registerDiscussionTools(host, z, () => 'zh', () => settings.owner, {
     async request(path, init) {
@@ -27,8 +27,8 @@ function harness() {
     },
     async confirm(change, locale) { previews.push({ subject: change.subject, action: change.action, visibility: change.visibility, locale }); settings.afterPreview(); return settings.allow },
     changed() { settings.updates++ },
-    navigate(hash) { navigations.push(hash) },
-    currentHash() { return settings.hash },
+    navigate(href) { navigations.push(href) },
+    currentPath() { return settings.path },
   })
   const snapshot = host.captureTools()
   const invoke = (name: string, args: unknown) => snapshot.invoke(name, args, new AbortController().signal)
@@ -68,13 +68,13 @@ test('navigation opens only a permitted, typed discussion destination in the vis
   assert.equal((await invoke('show_discussion', { threadId, access: 'account' })).ok, false)
   assert.equal((await invoke('show_discussion', { space: 'personal' })).ok, false)
   assert.equal((await invoke('show_discussion', { space: 'public', threadId })).ok, false)
-  assert.deepEqual(navigations, ['#discussions/organization/org1', '#discussions/thread/' + threadId])
+  assert.deepEqual(navigations, ['/zh/discussions/organization/org1', '/zh/discussions/thread/' + threadId])
 })
 
 test('an explicit request can read the currently open thread with its access guard', async () => {
   const { invoke, settings, calls, snapshot } = harness()
   assert.equal((await invoke('read_thread', {})).ok, false)
-  settings.hash = '#discussions/thread/' + threadId
+  settings.path = '/zh/discussions/thread/' + threadId
   assert.equal(snapshot.context(), null)
   assert.equal((await invoke('read_thread', { access: 'account' })).ok, true)
   assert.equal(calls.at(-2)?.path, thread)

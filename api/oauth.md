@@ -47,7 +47,7 @@ Set `CD_PROJECT`, `CD_APP` and `API_SERVICE` to your deployment values. The API 
 
 Move the secrets you need to keep to your secrets manager, then remove the temporary files. Rotating the cookie key invalidates existing browser sessions. If CI/CD is enabled, refresh the deployment credential's scope against the new spec. [Deployment credential scope](../infra/chrono-cd/credentials.md)
 
-Open `/en/#account` and sign in. The page shows the verified account. For local development, register the exact callback on a test client and set `PUBLIC_BASE_URL=http://localhost:5173`.
+Open `/en/account` and sign in. The page shows the verified account. For local development, register the exact callback on a test client and set `PUBLIC_BASE_URL=http://localhost:5173`.
 
 ## Use organization discussions
 

@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/#problems) · [中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems)
+Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems)
 
 When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **View repository** or **Open proof file**. Follow the problem repository’s instructions to fork it, edit the proof and open a GitHub pull request.
 
@@ -10,7 +10,7 @@ The catalog is live. The first public problem and a verified proof submission ar
 
 ## Portal development
 
-Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/quickstart) · [API, identity and Assistant](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/identity) · [Architecture and data](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/architecture) · [Deploy and verify](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/deployment)
+Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](https://lean4human-chronoai.apps.nyxid.ai/en/developers/identity) · [Architecture and data](https://lean4human-chronoai.apps.nyxid.ai/en/developers/architecture) · [Deploy and verify](https://lean4human-chronoai.apps.nyxid.ai/en/developers/deployment)
 
 ## Runtime architecture
 
@@ -39,7 +39,7 @@ The API enables the widget by default. Set `NYX_ASSISTANT_ENABLED=false` to turn
 
 ## Try the discussion spaces
 
-Open **Discussions** to browse public threads without signing in. Sign in on the **Account** page to start a personal discussion, change its visibility or reply to a public thread, including one published by another organization. In the organization space, members can start internal threads. An administrator controls publication. Comments added to a restricted thread keep their original audience until they are removed. The API enforces that rule on every write. [Live discussions](https://lean4human-chronoai.apps.nyxid.ai/en/#discussions) · [Permissions and storage](api/README.md#discussion-spaces)
+Open **Discussions** to browse public threads without signing in. Sign in on the **Account** page to start a personal discussion, change its visibility or reply to a public thread, including one published by another organization. In the organization space, members can start internal threads. An administrator controls publication. Comments added to a restricted thread keep their original audience until they are removed. The API enforces that rule on every write. [Live discussions](https://lean4human-chronoai.apps.nyxid.ai/en/discussions) · [Permissions and storage](api/README.md#discussion-spaces)
 
 ## Choose a layout and palette
 
@@ -50,7 +50,17 @@ Open **Discussions** to browse public threads without signing in. Sign in on the
 | Focus | A single task or reading column |
 | ChronoAI editorial (`corporate`) | A split masthead and a resource index for a company or team |
 
-Open **Interface studio** and combine a layout with **NyxID** (violet on obsidian), **Metaverse CMA** (lime on graphite) or **ChronoAI** (brand blue, black and white). Preview desktop and mobile sizes. The browser keeps the draft. Use **Export config** to replace the repository's `app.config.json`, set `name` to your app's name and commit. The next API image publishes these defaults for all visitors. [Try the studio](https://lean4human-chronoai.apps.nyxid.ai/en/#studio)
+Open **Interface studio** and combine a layout with **NyxID** (violet on obsidian), **Metaverse CMA** (lime on graphite) or **ChronoAI** (brand blue, black and white). Preview desktop and mobile sizes. The browser keeps the draft. Use **Export config** to replace the repository's `app.config.json`, set `name` to your app's name and commit. The next API image publishes these defaults for all visitors. [Try the studio](https://lean4human-chronoai.apps.nyxid.ai/en/studio)
+
+New pages inherit the active palette, text color and font. Use the same CSS variables in your components, for example `background: var(--panel)` and `color: var(--fg)`. To apply your brand across the app, add a rule after the preset layer in [theme.css](web/src/theme.css).
+
+```css
+:root {
+  --accent: #087e78;
+  --on-accent: white;
+  --text-accent: #68d9d0;
+}
+```
 
 ![Interface studio showing a responsive layout preview](docs/studio.webp)
 
@@ -75,7 +85,7 @@ To deploy on merge, configure your repository's default branch, destination vari
 
 ### Add another language
 
-Add the language code and native label to `locales.json`. English (`en`) is the default. Use the same code for the URL, catalogs and translations, for example `fr`, `/fr/#identity` and `README.fr.md`. Copy each feature catalog from `web/src/messages/en/` into `web/src/messages/fr/` and translate values while preserving keys and placeholders. The language selector reads the registry and the UI falls back to default messages for missing keys.
+Add the language code and native label to `locales.json`. English (`en`) is the default. Use the same code for the URL, catalogs and translations, for example `fr`, `/fr/developers/identity` and `README.fr.md`. Copy each feature catalog from `web/src/messages/en/` into `web/src/messages/fr/` and translate values while preserving keys and placeholders. The language selector reads the registry and the UI falls back to default messages for missing keys.
 
 The assistant reads the document language. The bundled SDK supplies English and Chinese widget labels. For another language, the SDK tries its supported browser preferences and then its own default. To translate the widget itself, use an SDK release that includes that catalog.
 

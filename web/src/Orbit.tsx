@@ -15,13 +15,16 @@ export function Orbit({ theme }: { theme: Theme }) {
       element.width = Math.ceil(width * ratio)
       element.height = Math.ceil(height * ratio)
       ctx.setTransform(ratio, 0, 0, ratio, width * ratio / 2, height * ratio / 2)
+      const palette = getComputedStyle(element)
       if (theme === 'chronoai') {
         // Plot a perspective dot field. The surface rises and falls along its diagonals.
         const step = Math.max(6, width / 72)
+        const accent = palette.getPropertyValue('--accent').trim()
+        const highlight = palette.getPropertyValue('--text-accent').trim()
         for (let row = 0; row < 33; row++) {
           const depth = row / 32
           const perspective = 0.64 + depth * 0.46
-          ctx.fillStyle = depth < 0.38 ? '#1d51f6' : '#7691ff'
+          ctx.fillStyle = depth < 0.38 ? accent : highlight
           for (let x = -width * 0.66; x < width * 0.66; x += step) {
             const phase = x / width * 8 - depth * 5
             const y = height * ((depth - 0.5) * 0.72 + Math.sin(phase) * 0.18)
@@ -34,7 +37,7 @@ export function Orbit({ theme }: { theme: Theme }) {
         return
       }
       const scale = Math.min(width / 2.85, height / 2.16)
-      const hue = theme === 'nyx' ? 263 : 78
+      const hue = palette.getPropertyValue('--art').trim()
       function center(t: number) {
         const radius = 0.73 + 0.27 * Math.cos(3 * t)
         const x = radius * Math.cos(2 * t)

@@ -84,7 +84,7 @@ pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option
         })
         .unwrap_or(registry["defaultLocale"].as_str().unwrap());
     format!(
-        "/{lang}/{}#account",
+        "/{lang}/account{}",
         status
             .map(|s| format!("?{parameter}={s}"))
             .unwrap_or_default()

@@ -1,0 +1,55 @@
+/* Set the deployed preset in app.config.json. Override individual properties
+   in an unlayered :root rule below the presets to brand a downstream app. */
+@layer presets {
+  :root, .swatch-nyx {
+    --bg: #0d0d0d;
+    --panel: #171717;
+    --panel-raised: #202021;
+    --line: #2b2a2d;
+    --fg: #fafafa;
+    --muted: #afacb5;
+    --subtle: #95919c;
+    --accent: #5a2af1;
+    --on-accent: #fff;
+    --text-accent: #b59ff9;
+    --art: 265;
+    --font: 'Mona Sans Variable', system-ui, sans-serif;
+  }
+
+  :root[data-theme='cma'], .swatch-cma {
+    --bg: #0b0b0c;
+    --panel: #141416;
+    --panel-raised: #1c1c1f;
+    --line: #2a2a2e;
+    --fg: #fafafa;
+    --muted: #a1a1aa;
+    --subtle: #93939c;
+    --accent: #c8f542;
+    --on-accent: #0b0b0c;
+    --text-accent: #d7ff5a;
+    --art: 78;
+    --font: 'Geist Variable', system-ui, sans-serif;
+  }
+
+  :root[data-theme='chronoai'], .swatch-chronoai {
+    --bg: #000;
+    --panel: #101113;
+    --panel-raised: #1b1d22;
+    --line: #2e3038;
+    --fg: #fff;
+    --muted: #acaeb8;
+    --subtle: #8a8f9c;
+    --accent: #1d51f6;
+    --on-accent: #fff;
+    --text-accent: #7691ff;
+    --art: 226;
+    --font: 'Inter Variable', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --heading-font: 'Inter Tight Variable', var(--font);
+  }
+
+  :root {
+    color-scheme: dark;
+    --positive: #7dc49e;
+    --danger: #ffb8ad;
+  }
+}
