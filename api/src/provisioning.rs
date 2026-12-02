@@ -1,4 +1,5 @@
 mod github;
+mod target;
 
 use github::{
     Failure, FailureCode, GitHub, Repository, Session, TemplatePin, WorkflowHook, ORGANIZATION,
@@ -32,6 +33,13 @@ struct Publication {
     number: i64,
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
+    frozen: Option<Frozen>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Frozen {
+    lean_statement: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -66,6 +74,10 @@ enum Checkpoint {
     AwaitingTarget {
         intent: Intent,
         workflow_hook_id: Option<String>,
+    },
+    Ready {
+        intent: Intent,
+        workflow_hook_id: String,
     },
 }
 
@@ -115,7 +127,9 @@ impl ProblemProvisioner {
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1})
+            .projection(
+                doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen.leanStatement": 1},
+            )
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
@@ -134,20 +148,12 @@ impl ProblemProvisioner {
                 }
             }
         };
-        if matches!(
-            status.checkpoint,
-            Checkpoint::AwaitingTarget {
-                workflow_hook_id: Some(_),
-                ..
-            }
-        ) {
-            return Ok(status);
-        }
         let mut attempt = Attempt {
             service: self,
             name: format!("problem-{:06}", publication.number),
             filter,
             status,
+            frozen: publication.frozen,
         };
         match attempt.run(publication.repository).await {
             Ok(status) => Ok(status),
@@ -162,6 +168,7 @@ struct Attempt<'a> {
     name: String,
     filter: mongodb::bson::Document,
     status: Status,
+    frozen: Option<Frozen>,
 }
 
 enum AttemptError {
@@ -233,7 +240,11 @@ impl Attempt<'_> {
                     Ok(repository) => repository,
                     Err(error) if error.definitely_rejected() => {
                         return self
-                            .persist(self.transition(Checkpoint::Preparing, Some(error)), None)
+                            .persist(
+                                self.transition(Checkpoint::Preparing, Some(error)),
+                                None,
+                                None,
+                            )
                             .await
                             .map_err(Into::into);
                     }
@@ -279,16 +290,25 @@ impl Attempt<'_> {
                     .finish_workflow_hook(&session, &repository, *verified, intent, &url, hook)
                     .await;
             }
-            Checkpoint::AwaitingTarget { intent, .. } => {
+            Checkpoint::AwaitingTarget {
+                intent,
+                workflow_hook_id,
+            } => {
                 // A publication created before hook provisioning already has initial-tree evidence.
                 let verified = saved_repository.ok_or(FailureCode::RepositoryUnavailable)?;
                 let repository = self
                     .verified_repository(&session, &intent, &verified)
                     .await?;
+                if let Some(hook_id) = workflow_hook_id {
+                    return self
+                        .finish_target(&session, &repository, &verified, intent, hook_id)
+                        .await;
+                }
                 return self
                     .start_workflow_hook(&session, &repository, verified, intent, hook)
                     .await;
             }
+            Checkpoint::Ready { .. } => return Err(ResumeError::NotPublished.into()),
         };
 
         self.check_identity(&repository, &intent, expected_id.as_deref())?;
@@ -365,7 +385,7 @@ impl Attempt<'_> {
     }
 
     async fn finish_workflow_hook(
-        &self,
+        &mut self,
         session: &Session<'_>,
         repository: &Repository,
         verified: VerifiedRepository,
@@ -373,16 +393,70 @@ impl Attempt<'_> {
         url: &Url,
         hook: &WorkflowHook,
     ) -> Result<Status, AttemptError> {
-        let hook_id = session.ensure_workflow_hook(repository, url, hook).await?;
+        let hook_id = session
+            .ensure_workflow_hook(repository, url, hook)
+            .await?
+            .to_string();
+        self.status = self
+            .persist(
+                self.transition(
+                    Checkpoint::AwaitingTarget {
+                        intent: intent.clone(),
+                        workflow_hook_id: Some(hook_id.clone()),
+                    },
+                    None,
+                ),
+                Some(&verified),
+                None,
+            )
+            .await?;
+        self.filter
+            .insert("provisioning.revision", self.status.revision);
+        self.finish_target(session, repository, &verified, intent, hook_id)
+            .await
+    }
+
+    async fn finish_target(
+        &self,
+        session: &Session<'_>,
+        repository: &Repository,
+        verified: &VerifiedRepository,
+        intent: Intent,
+        workflow_hook_id: String,
+    ) -> Result<Status, AttemptError> {
+        let lean = self
+            .frozen
+            .as_ref()
+            .map(|frozen| frozen.lean_statement.as_str())
+            .filter(|lean| !lean.trim().is_empty())
+            .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
+        let Some(target) = target::initialize_or_read(session, repository, verified, lean).await?
+        else {
+            return self
+                .persist(
+                    self.transition(
+                        Checkpoint::AwaitingTarget {
+                            intent,
+                            workflow_hook_id: Some(workflow_hook_id),
+                        },
+                        None,
+                    ),
+                    None,
+                    None,
+                )
+                .await
+                .map_err(Into::into);
+        };
         self.persist(
             self.transition(
-                Checkpoint::AwaitingTarget {
+                Checkpoint::Ready {
                     intent,
-                    workflow_hook_id: Some(hook_id.to_string()),
+                    workflow_hook_id,
                 },
                 None,
             ),
-            Some(verified),
+            None,
+            Some(target),
         )
         .await
         .map_err(Into::into)
@@ -421,7 +495,7 @@ impl Attempt<'_> {
 
     async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {
         self.status = self
-            .persist(self.transition(checkpoint, None), None)
+            .persist(self.transition(checkpoint, None), None, None)
             .await?;
         self.filter.remove("provisioning");
         self.filter
@@ -446,6 +520,7 @@ impl Attempt<'_> {
                 error: Some(error),
             },
             None,
+            None,
         )
         .await
     }
@@ -453,9 +528,12 @@ impl Attempt<'_> {
     async fn persist(
         &self,
         status: Status,
-        repository: Option<VerifiedRepository>,
+        repository: Option<&VerifiedRepository>,
+        target: Option<target::Target>,
     ) -> Result<Status, ResumeError> {
-        let stage = if status.error.is_some() {
+        let stage = if target.is_some() {
+            "ready"
+        } else if status.error.is_some() {
             "failed"
         } else {
             "provisioning"
@@ -467,7 +545,13 @@ impl Attempt<'_> {
         if let Some(repository) = repository {
             fields.insert(
                 "repository",
-                serialize_to_document(&repository).map_err(|_| ResumeError::Database)?,
+                serialize_to_document(repository).map_err(|_| ResumeError::Database)?,
+            );
+        }
+        if let Some(target) = target {
+            fields.insert(
+                "target",
+                serialize_to_document(&target).map_err(|_| ResumeError::Database)?,
             );
         }
         let result = self

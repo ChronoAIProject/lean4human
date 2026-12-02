@@ -374,6 +374,8 @@ struct Repository {
     url: String,
     source_url: String,
     proof_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contribution_url: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -384,6 +386,8 @@ struct Target {
     baseline_sha: String,
     source_path: String,
     proof_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contribution_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -539,6 +543,13 @@ async fn detail(
         url: base.to_string(),
         source_url: pinned(&row.target.source_path)?,
         proof_url: pinned(&row.target.proof_path)?,
+        contribution_url: row.target.contribution_url.as_ref().and_then(|stored| {
+            let mut expected = base.join(&format!("{}/new/main", base.path())).ok()?;
+            expected
+                .query_pairs_mut()
+                .append_pair("filename", &row.target.proof_path);
+            (expected.as_str() == stored).then(|| stored.clone())
+        }),
     };
     let proofs = app.store.proof_records().await?;
     let key = positive_proofs(proof_binding(

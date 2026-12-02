@@ -5,7 +5,7 @@ use std::time::Duration;
 use url::Url;
 
 pub const ORGANIZATION: &str = "lean4human";
-const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
+pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
 const WORKFLOW_EVENT: &str = "workflow_run";
 
 pub struct GitHub {
@@ -49,6 +49,13 @@ pub enum FailureCode {
     WorkflowHookUnavailable,
     WorkflowHookConflict,
     WorkflowHookUnconfirmed,
+    TargetWorkspaceConflict,
+    TargetFrozenInputUnavailable,
+    TargetWriteTokenUnavailable,
+    TargetInitializationUnconfirmed,
+    TargetReadUnavailable,
+    TargetAdmissionConflict,
+    TargetPropositionMismatch,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -433,6 +440,82 @@ impl GitHub {
 }
 
 impl Session<'_> {
+    pub(super) fn target_read(
+        &self,
+        repository: &Repository,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        self.github
+            .request(
+                Method::GET,
+                &format!("repos/{}/{path}", repository.full_name),
+            )
+            .bearer_auth(&self.token)
+    }
+
+    pub(super) fn public_request(&self, url: Url) -> reqwest::RequestBuilder {
+        self.github.request_url(Method::GET, url)
+    }
+
+    pub(super) fn public_repository_read(
+        &self,
+        repository: &Repository,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        self.github.request(
+            Method::GET,
+            &format!("repos/{}/{path}", repository.full_name),
+        )
+    }
+
+    pub(super) async fn commit_target_identity(
+        &self,
+        repository: &Repository,
+        expected_head: &str,
+        additions: Vec<serde_json::Value>,
+    ) -> Result<(), Failure> {
+        let path = format!("app/installations/{}/access_tokens", self.installation_id);
+        let error = FailureCode::TargetWriteTokenUnavailable;
+        let token: Token = read(
+            self.github
+                .request(Method::POST, &path)
+                .bearer_auth(&self.jwt)
+                .json(&serde_json::json!({
+                    "repository_ids": [repository.id],
+                    "permissions": {"contents": "write"}
+                })),
+            StatusCode::CREATED,
+            error,
+        )
+        .await?;
+        if token.token.is_empty() {
+            return Err(error.into());
+        }
+        let error = FailureCode::TargetInitializationUnconfirmed;
+        let response: serde_json::Value = read(
+            self.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
+                "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                "variables": {"input": {
+                    "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": repository.default_branch},
+                    "expectedHeadOid": expected_head,
+                    "message": {"headline": "Bind empty Mathesis workspace to this repository"},
+                    "fileChanges": {"additions": additions}
+                }}
+            })),
+            StatusCode::OK,
+            error,
+        ).await?;
+        if response.get("errors").is_none()
+            && response["data"]["createCommitOnBranch"]["commit"]["oid"]
+                .as_str()
+                .is_some_and(valid_sha)
+        {
+            Ok(())
+        } else {
+            Err(error.into())
+        }
+    }
+
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
         let response = self
@@ -581,7 +664,7 @@ fn valid_id(id: &str) -> bool {
         .is_ok_and(|value| value != 0 && value.to_string() == id)
 }
 
-fn valid_sha(sha: &str) -> bool {
+pub(super) fn valid_sha(sha: &str) -> bool {
     sha.len() == 40
         && sha
             .bytes()
@@ -597,7 +680,7 @@ async fn read<T: DeserializeOwned>(
     decode(response, status, error).await
 }
 
-async fn decode<T: DeserializeOwned>(
+pub(super) async fn decode<T: DeserializeOwned>(
     response: Response,
     status: StatusCode,
     error: FailureCode,

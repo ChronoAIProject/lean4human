@@ -65,6 +65,7 @@ pub(crate) struct Gate {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
+    pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
     selected_repositories: bool,
@@ -117,6 +118,7 @@ pub(crate) async fn mock_github(
 ) -> Response {
     let path = request.uri().path().to_owned();
     let method = request.method().as_str().to_owned();
+    let request_query = request.uri().query().map(str::to_owned);
     let auth = request
         .headers()
         .get("authorization")
@@ -142,6 +144,19 @@ pub(crate) async fn mock_github(
         ("POST", "/app/installations/20/access_tokens") => {
             assert_app_jwt(&auth);
             let input = serde_json::from_slice::<Value>(&body).unwrap();
+            if input["permissions"]["contents"] == "write" {
+                assert_eq!(
+                    input,
+                    json!({"repository_ids":[REPOSITORY],"permissions":{"contents":"write"}})
+                );
+                assert!(mock.hook.is_some());
+                mock.target.tokens += 1;
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-target-contents-token"})),
+                )
+                    .into_response();
+            }
             if input.get("repository_ids").is_some() {
                 assert_eq!(
                     input,
@@ -243,7 +258,7 @@ pub(crate) async fn mock_github(
             } else {
                 vec![]
             };
-            Json(commit(INITIAL_COMMIT, tree, parents)).into_response()
+            Json(commit(mock.target.head(), tree, parents)).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
@@ -295,7 +310,9 @@ pub(crate) async fn mock_github(
             mock.hook_patch_calls += 1;
             Json(mock.hook.as_ref().unwrap()["config"].clone()).into_response()
         }
-        _ => panic!("unexpected GitHub request {method} {path}"),
+        _ => mock
+            .target
+            .respond(&method, &path, request_query.as_deref(), &auth, &body),
     }
 }
 
@@ -334,7 +351,7 @@ impl Fixture {
         let db = client.database(&format!("chrono_provisioning_{id}"));
         let collection = db.collection("proofProblems");
         collection
-            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued"})
+            .insert_one(doc! {"_id": id, "number": NUMBER, "stage": "queued", "frozen": {"leanStatement": target_tests::LEAN}})
             .await
             .unwrap();
         let mock = Arc::new(Mutex::new(mock));
@@ -439,6 +456,7 @@ async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook(
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.hook_patch_calls, 0);
         mock.hook.as_mut().unwrap()["active"] = json!(true);
+        mock.initial_tree_unavailable = false;
     }
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
@@ -698,3 +716,6 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
     assert!(!fixture.saved().await.contains_key("repository"));
     fixture.finish(1).await;
 }
+
+#[path = "target.rs"]
+mod target_tests;
