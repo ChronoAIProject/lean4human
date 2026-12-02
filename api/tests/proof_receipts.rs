@@ -11,6 +11,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use tokio::{sync::Semaphore, time::Instant};
 use tower::ServiceExt;
 
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
@@ -304,13 +305,25 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
-    retry_delivery(false).await;
+    retry_delivery(ReceiptScenario::TemporaryFailures).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_completion_stops_after_five_followups() {
-    retry_delivery(true).await;
+    retry_delivery(ReceiptScenario::DeadlineBudget).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn elapsed_worker_deadline_cannot_schedule_past_inbox_expiry() {
+    retry_delivery(ReceiptScenario::DeadlineExpiry).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn completion_captures_source_and_archived_receipt_resumes_offline() {
+    retry_delivery(ReceiptScenario::ArchivedRecovery).await;
 }
 
 #[test]
@@ -338,11 +351,11 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
     ] {
         assert!(!retry(&saved, reason), "{reason}");
     }
-    saved.insert("receiptRetries", RECEIPT_MAX_RETRIES - 1);
+    saved.insert("receiptClaims", RECEIPT_MAX_RETRIES - 1);
     assert!(retry(&saved, unavailable));
-    saved.insert("receiptRetries", RECEIPT_MAX_RETRIES);
+    saved.insert("receiptClaims", RECEIPT_MAX_RETRIES);
     assert!(!retry(&saved, unavailable));
-    saved.remove("receiptRetries");
+    saved.remove("receiptClaims");
     saved.insert("expiresAt", lease);
     assert!(!retry(&saved, unavailable));
 }
@@ -412,13 +425,50 @@ fn artifact_metadata(mut item: Value, bytes: &[u8]) -> Value {
 enum ProviderState {
     InstallationUnavailable,
     GraphqlUnavailable,
+    GraphqlGated,
     MissingFile,
     ExactFile,
     EarlierArtifact,
     CurrentArtifact,
+    LaterSourceWithArtifact,
 }
 
-async fn retry_delivery(exhaust: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptScenario {
+    TemporaryFailures,
+    DeadlineBudget,
+    DeadlineExpiry,
+    ArchivedRecovery,
+}
+
+async fn receipt_app(settings: &Settings, origin: &str) -> App {
+    let mut app = Application::new(
+        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        settings,
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(origin.parse().unwrap());
+    app
+}
+
+async fn receipt_get(app: &App, path: &str) -> axum::response::Response {
+    router(app.clone())
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn receipt_json(app: &App, path: &str) -> Value {
+    let response = receipt_get(app, path).await;
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap()
+}
+
+async fn retry_delivery(scenario: ReceiptScenario) {
     use ProviderState::*;
 
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
@@ -432,6 +482,7 @@ async fn retry_delivery(exhaust: bool) {
     upload["started_at"] = json!("2026-12-01T23:49:11Z");
     upload["completed_at"] = json!("2026-12-01T23:49:13Z");
     let bytes = archive(&fixture, "proved", b"original kernel result");
+    let artifact_digest = format!("sha256:{}", hash(&bytes));
     let earlier = artifact_metadata(fixture["artifact"].clone(), &bytes);
     let mut current = earlier.clone();
     current["id"] = json!(ARTIFACT + 1);
@@ -439,24 +490,17 @@ async fn retry_delivery(exhaust: bool) {
     current["created_at"] = json!("2026-12-01T23:49:12Z");
 
     let settings = receipt_settings();
-    let mut app = Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
-        &settings,
-    )
-    .await
-    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
-    Arc::get_mut(&mut app)
-        .unwrap()
-        .problem_provisioner
-        .set_test_origin(origin.parse().unwrap());
+    let app = receipt_app(&settings, &origin).await;
 
-    let provider = Arc::new(Mutex::new(if exhaust {
-        GraphqlUnavailable
-    } else {
-        InstallationUnavailable
+    let provider = Arc::new(Mutex::new(match scenario {
+        ReceiptScenario::TemporaryFailures => InstallationUnavailable,
+        ReceiptScenario::DeadlineBudget | ReceiptScenario::DeadlineExpiry => GraphqlGated,
+        ReceiptScenario::ArchivedRecovery => ExactFile,
     }));
+    let graphql_gate = Arc::new(Semaphore::new(0));
+    let installation_calls = Arc::new(AtomicUsize::new(0));
     let graphql_calls = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
@@ -465,7 +509,9 @@ async fn retry_delivery(exhaust: bool) {
             "/app/installations/20/access_tokens",
             post({
                 let provider = provider.clone();
+                let installation_calls = installation_calls.clone();
                 move || async move {
+                    installation_calls.fetch_add(1, Ordering::Relaxed);
                     if *provider.lock().unwrap() == InstallationUnavailable {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
@@ -481,17 +527,28 @@ async fn retry_delivery(exhaust: bool) {
             "/graphql",
             post({
                 let provider = provider.clone();
+                let graphql_gate = graphql_gate.clone();
                 let graphql_calls = graphql_calls.clone();
                 let mut missing_file = source.clone();
                 missing_file["data"]["node"]["workflowRun"]["file"] = Value::Null;
+                let mut later_source = source.clone();
+                later_source["data"]["node"]["workflowRun"]["runAttempt"] = json!(3);
+                later_source["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
+                    json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
                 let suite_id = run["check_suite_node_id"].clone();
                 move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(headers["authorization"], "Bearer mock-read-token");
                     assert_eq!(body["variables"]["suite"], suite_id);
+                    let state = *provider.lock().unwrap();
                     graphql_calls.fetch_add(1, Ordering::Relaxed);
-                    match *provider.lock().unwrap() {
+                    match state {
                         GraphqlUnavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        GraphqlGated => {
+                            assert!(graphql_gate.acquire().await.is_err());
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        }
                         ExactFile => Json(source).into_response(),
+                        LaterSourceWithArtifact => Json(later_source).into_response(),
                         _ => Json(missing_file).into_response(),
                     }
                 }
@@ -519,7 +576,7 @@ async fn retry_delivery(exhaust: bool) {
                 move || async move {
                     let artifacts = match *provider.lock().unwrap() {
                         EarlierArtifact => vec![earlier],
-                        CurrentArtifact => vec![earlier, current],
+                        CurrentArtifact | LaterSourceWithArtifact => vec![earlier, current],
                         _ => vec![],
                     };
                     Json(json!({"total_count": artifacts.len(), "artifacts": artifacts}))
@@ -557,10 +614,14 @@ async fn retry_delivery(exhaust: bool) {
             .unwrap();
     });
 
+    let mut problem = registration_document();
+    if scenario == ReceiptScenario::ArchivedRecovery {
+        problem.insert("number", 1_i64);
+    }
     app.store
         .db
         .collection("proofProblems")
-        .insert_one(registration_document())
+        .insert_one(problem)
         .await
         .unwrap();
     let binding = registration();
@@ -576,11 +637,27 @@ async fn retry_delivery(exhaust: bool) {
             .status()
     };
     let work = || crate::proofs::process_pending(&app);
+    let timed_work = || async {
+        let deadline = Duration::from_secs(2);
+        let started = Instant::now();
+        let calls = graphql_calls.load(Ordering::Relaxed);
+        assert_eq!(
+            crate::proofs::process_pending_with_timeout(&app, deadline)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(started.elapsed() >= deadline);
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), calls + 1);
+    };
     let unverified = async |reason: &str, scheduled: i32| {
         let saved = read_attempt().await;
         assert_eq!(saved.get_str("receiptStatus").unwrap(), "unverified");
         assert_eq!(saved.get_str("receiptReason").unwrap(), reason);
-        assert_eq!(saved.get_i32("receiptRetries").unwrap(), scheduled);
+        assert_eq!(
+            saved.get_i32("receiptClaims").unwrap_or_default(),
+            scheduled
+        );
         assert!(!saved.contains_key("verifiedReceipt"));
         assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
         saved
@@ -602,15 +679,14 @@ async fn retry_delivery(exhaust: bool) {
     let completed = completed_event(2);
     assert_eq!(deliver(&completed).await, StatusCode::ACCEPTED);
     assert_eq!(graphql_calls.load(Ordering::Relaxed), 0);
-    if exhaust {
+    let detail_path = format!("/api/v1/problems/{PROBLEM_ID}");
+    let history_path = format!("{detail_path}/proofs");
+    let unproved = json!({"status": "unproved", "proofs": [], "nextCursor": null});
+    if scenario == ReceiptScenario::DeadlineBudget {
         for followups in 0..=5 {
-            assert_eq!(work().await.unwrap(), 1);
+            timed_work().await;
             assert_eq!(graphql_calls.load(Ordering::Relaxed), followups + 1);
-            let saved = unverified(
-                "github_temporarily_unavailable",
-                (followups as i32 + 1).min(5),
-            )
-            .await;
+            let saved = unverified("verification_timed_out", followups as i32 + 1).await;
             if followups < 5 {
                 release_backoff(&saved).await;
             } else {
@@ -618,8 +694,178 @@ async fn retry_delivery(exhaust: bool) {
             }
         }
         assert_eq!(work().await.unwrap(), 0);
+        assert_eq!(installation_calls.load(Ordering::Relaxed), 6);
         assert_eq!(graphql_calls.load(Ordering::Relaxed), 6);
         assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+    } else if scenario == ReceiptScenario::DeadlineExpiry {
+        // Intake is still valid, but the next lease would extend past expiry.
+        let expires =
+            DateTime::from_millis(DateTime::now().timestamp_millis() + RECEIPT_LEASE_MS / 2);
+        assert_eq!(
+            inbox
+                .update_one(key.clone(), doc! {"$set": {"expiresAt": expires}})
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        timed_work().await;
+        let saved = unverified("verification_timed_out", 1).await;
+        assert!(!saved.contains_key("receiptDueAt"));
+        assert_eq!(*saved.get_datetime("expiresAt").unwrap(), expires);
+
+        // A stale due row may still exist before the TTL monitor removes it.
+        let past = DateTime::from_millis(DateTime::now().timestamp_millis() - 1);
+        assert_eq!(
+            inbox
+                .update_one(
+                    key.clone(),
+                    doc! {"$set": {"expiresAt": past, "receiptDueAt": past}}
+                )
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        assert_eq!(work().await.unwrap(), 0);
+        assert_eq!(installation_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+    } else if scenario == ReceiptScenario::ArchivedRecovery {
+        assert_eq!(work().await.unwrap(), 1);
+        let pending = unverified("artifact_unavailable", 1).await;
+        let captured = pending.get_document("workflowSource").unwrap();
+        let workflow = captured.get_document("workflowRun").unwrap();
+        assert_eq!(workflow.get_i64("runAttempt").unwrap(), 2);
+        assert_eq!(workflow.get_i64("databaseId").unwrap(), RUN as i64);
+        assert_eq!(
+            workflow
+                .get_document("file")
+                .unwrap()
+                .get_str("repositoryFileUrl")
+                .unwrap(),
+            format!("https://github.com/{SOURCE}/blob/{REVISION}/{PATH}")
+        );
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+        release_backoff(&pending).await;
+
+        // Reject the public insert after the worker verifies and saves the archive.
+        let publication_validation = async |level: &str| {
+            app.store
+                .db
+                .run_command(doc! {
+                    "collMod": proofs.name(), "validator": {"verdict": {"$ne": "proved"}},
+                    "validationLevel": level
+                })
+                .await
+                .unwrap();
+        };
+        publication_validation("strict").await;
+        set_provider(LaterSourceWithArtifact);
+        let error = work().await.unwrap_err();
+        assert_eq!(error.1, "database_unavailable");
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+        let saved = read_attempt().await;
+        assert_eq!(saved.get_document("workflowSource").unwrap(), captured);
+        assert_eq!(
+            saved.get_str("repositoryId").unwrap(),
+            REPOSITORY.to_string()
+        );
+        assert_ne!(saved.get_bool("receiptPublished").ok(), Some(true));
+        assert!(!saved.contains_key("expiresAt"));
+        let archived = saved.get_document("verifiedReceipt").unwrap();
+        let evidence = archived
+            .get_document("citation")
+            .unwrap()
+            .get_document("receiptEvidence")
+            .unwrap();
+        assert_eq!(
+            evidence.get_str("artifactId").unwrap(),
+            (ARTIFACT + 1).to_string()
+        );
+        assert_eq!(evidence.get_str("artifactDigest").unwrap(), artifact_digest);
+        assert_eq!(
+            format!(
+                "sha256:{}",
+                hash(archived.get_binary_generic("archive").unwrap())
+            ),
+            artifact_digest
+        );
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+        assert_eq!(work().await.unwrap(), 0);
+        publication_validation("off").await;
+
+        // Advance the persisted lease as if it elapsed while the service was down.
+        assert_eq!(
+            inbox
+                .update_one(
+                    key.clone(),
+                    doc! {"$set": {
+                        "receiptDueAt": DateTime::now(), "receiptClaims": RECEIPT_MAX_CLAIMS
+                    }}
+                )
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        drop(app);
+
+        let restarted = receipt_app(&settings, &origin).await;
+        assert_eq!(crate::proofs::process_pending(&restarted).await.unwrap(), 1);
+        assert_eq!(crate::proofs::process_pending(&restarted).await.unwrap(), 0);
+        let published = restarted
+            .store
+            .proof_attempts()
+            .await
+            .unwrap()
+            .find_one(key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(published.get_bool("receiptPublished").unwrap());
+        assert!(!published.contains_key("receiptDueAt"));
+        assert_eq!(published.get_document("verifiedReceipt").unwrap(), archived);
+
+        let repo_url = format!("https://github.com/{SLUG}");
+        let detail = receipt_json(&restarted, &detail_path).await;
+        assert_eq!(detail["problemId"], PROBLEM_ID);
+        assert_eq!(detail["status"], "proved");
+        assert_eq!(detail["repository"]["id"], REPOSITORY.to_string());
+        assert_eq!(detail["repository"]["url"], repo_url);
+        let history = receipt_json(&restarted, &history_path).await;
+        assert_eq!(history["status"], "proved");
+        assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+        let proof = &history["proofs"][0];
+        assert_eq!(proof["verdict"], "proved");
+        assert_eq!(proof["proofSha"], HEAD);
+        assert_eq!(proof["proofUrl"], format!("{repo_url}/commit/{HEAD}"));
+        assert_eq!(proof["runId"], RUN.to_string());
+        assert_eq!(proof["runAttempt"], 2);
+        assert_eq!(
+            proof["runUrl"],
+            format!("{repo_url}/actions/runs/{RUN}/attempts/2")
+        );
+        assert_eq!(proof["pullRequestNumber"], "4");
+        assert_eq!(
+            proof["author"],
+            json!({"githubId": "234", "login": "fixture-author"})
+        );
+        for path in ["/api/v1/problems/1", "/api/v1/problems/1/proofs"] {
+            assert_eq!(
+                receipt_get(&restarted, path).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        restarted.store.db.drop().await.unwrap();
+        return;
     } else {
         for (index, (reason, next)) in [
             (
@@ -685,18 +931,7 @@ async fn retry_delivery(exhaust: bool) {
             (ARTIFACT + 1).to_string()
         );
         assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
-        let response = router(app.clone())
-            .oneshot(
-                Request::get(format!("/api/v1/problems/{PROBLEM_ID}/proofs"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let history: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
-                .unwrap();
+        let history = receipt_json(&app, &history_path).await;
         assert_eq!(history["status"], "proved");
         assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
         assert_eq!(history["proofs"][0]["runAttempt"], 2);
@@ -704,6 +939,7 @@ async fn retry_delivery(exhaust: bool) {
         assert_eq!(work().await.unwrap(), 0);
         assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
     }
+    graphql_gate.close();
     stop.send(()).unwrap();
     server.await.unwrap();
     app.store.db.drop().await.unwrap();

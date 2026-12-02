@@ -200,12 +200,20 @@ impl Attempt<'_> {
         if self.check_source(&run, &suite).is_err() {
             return Ok(StatusCode::NO_CONTENT);
         }
-        let source = serialize_to_document(&suite).map_err(|_| BAD_REGISTRY)?;
         store_attempt(app, self, signed_workflow, false).await?;
+        Ok(if self.persist_source(app, &run, &suite).await? {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::NO_CONTENT
+        })
+    }
+
+    async fn persist_source(&self, app: &App, run: &Run, suite: &Suite) -> Result<bool> {
+        let source = serialize_to_document(suite).map_err(|_| BAD_REGISTRY)?;
         let mut filter = self.inbox_binding();
         filter.extend(doc! {
             "_id": self.key(),
-            "workflowId": signed_workflow.to_string(),
+            "workflowId": run.workflow_id.to_string(),
             "expiresAt": {"$gt": DateTime::now()},
             "$or": [
                 {"workflowSource": {"$exists": false}},
@@ -218,25 +226,39 @@ impl Attempt<'_> {
             .await?
             .update_one(filter, doc! { "$set": {"workflowSource": source} })
             .await?;
-        Ok(if saved.matched_count == 1 {
-            StatusCode::ACCEPTED
-        } else {
-            StatusCode::NO_CONTENT
-        })
+        Ok(saved.matched_count == 1)
     }
 
     pub async fn verify(
         &self,
+        app: &App,
+        access: &ProofAccess<'_>,
+        run: &Run,
+        saved: &Document,
+    ) -> Result<Verification<(Document, Vec<u8>)>> {
+        if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
+            return Ok(Err("independent_workflow_unavailable"));
+        }
+        let suite = match fetch_source(access, run).await {
+            Ok(suite) => suite,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let needs_capture = match self.verify_source(run, &suite, saved) {
+            Ok(needs_capture) => needs_capture,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if needs_capture && !self.persist_source(app, run, &suite).await? {
+            return Ok(Err(SOURCE_MISMATCH));
+        }
+        Ok(self.verify_receipt(access, &app.http, run).await)
+    }
+
+    async fn verify_receipt(
+        &self,
         access: &ProofAccess<'_>,
         http: &reqwest::Client,
         run: &Run,
-        saved: &Document,
     ) -> Verification<(Document, Vec<u8>)> {
-        if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
-            return Err("independent_workflow_unavailable");
-        }
-        let suite = fetch_source(access, run).await?;
-        self.verify_source(run, &suite, saved)?;
         let pull = self.check_pull(run)?;
         let (upload, artifacts, registry) = tokio::try_join!(
             self.upload_step(access, run),
@@ -280,40 +302,48 @@ impl Attempt<'_> {
         ))
     }
 
-    fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<()> {
-        let (source, absent) = match self.source_binding(run, suite)? {
-            SourceBinding::Exact(_) => return Ok(()),
-            SourceBinding::FilePending(source) => (source, SOURCE_PENDING),
-            SourceBinding::Later(source) => (source, "workflow_source_unavailable"),
-        };
+    fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<bool> {
+        let mut captured_source = None;
         if saved
             .get_datetime("expiresAt")
-            .ok()
-            .is_none_or(|expires| *expires <= DateTime::now())
-            || !saved.contains_key("workflowSource")
+            .is_ok_and(|expires| *expires > DateTime::now())
+            && saved.contains_key("workflowSource")
         {
-            return Err(absent);
+            let captured = saved
+                .get_document("workflowSource")
+                .map_err(|_| SOURCE_MISMATCH)?;
+            let captured: Suite = mongodb::bson::deserialize_from_document(captured.clone())
+                .map_err(|_| SOURCE_MISMATCH)?;
+            captured_source = Some(
+                self.check_source(run, &captured)
+                    .map_err(|_| SOURCE_MISMATCH)?,
+            );
         }
-        let captured = saved
-            .get_document("workflowSource")
-            .map_err(|_| SOURCE_MISMATCH)?;
-        let captured: Suite = mongodb::bson::deserialize_from_document(captured.clone())
-            .map_err(|_| SOURCE_MISMATCH)?;
-        match self.source_binding(run, &captured) {
-            Ok(SourceBinding::Exact(captured_source)) if captured_source == source => Ok(()),
-            _ => Err(SOURCE_MISMATCH),
+        match (
+            self.source_binding(run, suite, captured_source)?,
+            captured_source,
+        ) {
+            (_, Some(_)) => Ok(false),
+            (SourceBinding::Exact(_), None) => Ok(true),
+            (SourceBinding::CurrentPartial, None) => Err(SOURCE_PENDING),
+            (SourceBinding::Later, None) => Err("workflow_source_unavailable"),
         }
     }
 
-    fn check_source(&self, run: &Run, suite: &Suite) -> Verification<()> {
-        match self.source_binding(run, suite)? {
-            SourceBinding::Exact(_) => Ok(()),
-            SourceBinding::FilePending(_) => Err(SOURCE_PENDING),
-            SourceBinding::Later(_) => Err(SOURCE_MISMATCH),
+    fn check_source(&self, run: &Run, suite: &Suite) -> Verification<&'static str> {
+        match self.source_binding(run, suite, None)? {
+            SourceBinding::Exact(source) => Ok(source),
+            SourceBinding::CurrentPartial => Err(SOURCE_PENDING),
+            SourceBinding::Later => Err(SOURCE_MISMATCH),
         }
     }
 
-    fn source_binding(&self, run: &Run, suite: &Suite) -> Verification<SourceBinding> {
+    fn source_binding(
+        &self,
+        run: &Run,
+        suite: &Suite,
+        captured_source: Option<&str>,
+    ) -> Verification<SourceBinding> {
         let commit = suite.commit.as_ref();
         let repository = commit.and_then(|commit| commit.repository.as_ref());
         let workflow_run = suite.workflow_run.as_ref();
@@ -321,7 +351,7 @@ impl Attempt<'_> {
         let file = workflow_run.and_then(|run| run.file.as_ref());
         let resource_path = workflow.and_then(|workflow| workflow.resource_path.as_deref());
         let attempt = workflow_run.and_then(|run| run.run_attempt);
-        let later = attempt.is_some_and(|attempt| attempt > self.attempt);
+        let current = attempt == Some(self.attempt);
         let identity = [
             suite.id.as_deref().map(|id| id == run.check_suite_node_id),
             suite
@@ -359,27 +389,33 @@ impl Attempt<'_> {
         let source = [SOURCE, ORGANIZATION_SOURCE]
             .into_iter()
             .find(|source| {
-                resource_path.is_none_or(|path| {
-                    path == format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug)
-                }) && file.is_none_or(|file| file.agrees_with(source, later))
+                captured_source.is_none_or(|captured| captured == *source)
+                    && resource_path.is_none_or(|path| {
+                        path == format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug)
+                    })
+                    && file.is_none_or(|file| file.agrees_with(source, !current))
             })
             .ok_or(SOURCE_MISMATCH)?;
-        if identity.contains(&None) || resource_path.is_none() {
-            return Err(SOURCE_PENDING);
+        let identity_complete = !identity.contains(&None) && resource_path.is_some();
+        if current {
+            let file_complete = file.is_some_and(|file| {
+                file.path.is_some()
+                    && file.repository_name.is_some()
+                    && file.repository_file_url.is_some()
+            });
+            return Ok(if identity_complete && file_complete {
+                SourceBinding::Exact(source)
+            } else {
+                SourceBinding::CurrentPartial
+            });
         }
-        if later {
-            return Ok(SourceBinding::Later(source));
+        // A missing attempt can accompany a branch URL from a rerun.
+        // Wait for the attempt number before classifying the response.
+        if identity_complete {
+            Ok(SourceBinding::Later)
+        } else {
+            Err(SOURCE_PENDING)
         }
-        let Some(file) = file else {
-            return Ok(SourceBinding::FilePending(source));
-        };
-        if file.path.is_none()
-            || file.repository_name.is_none()
-            || file.repository_file_url.is_none()
-        {
-            return Err(SOURCE_PENDING);
-        }
-        Ok(SourceBinding::Exact(source))
     }
 
     fn check_pull<'a>(&self, run: &'a Run) -> Verification<Option<&'a RunPull>> {
@@ -526,8 +562,8 @@ async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite
 
 enum SourceBinding {
     Exact(&'static str),
-    FilePending(&'static str),
-    Later(&'static str),
+    CurrentPartial,
+    Later,
 }
 
 #[derive(Deserialize)]
@@ -589,7 +625,7 @@ struct SourceFile {
 }
 
 impl SourceFile {
-    fn agrees_with(&self, source: &str, later: bool) -> bool {
+    fn agrees_with(&self, source: &str, allow_unpinned_ref: bool) -> bool {
         self.path.as_deref().is_none_or(|path| path == PATH)
             && self
                 .repository_name
@@ -601,7 +637,7 @@ impl SourceFile {
                 url.strip_prefix(&format!("https://github.com/{source}/blob/"))
                     .and_then(|path| path.strip_suffix(&format!("/{PATH}")))
                     .is_some_and(|reference| {
-                        reference == REVISION || (later && !reference.is_empty())
+                        reference == REVISION || (allow_unpinned_ref && !reference.is_empty())
                     })
             })
     }
@@ -671,44 +707,45 @@ impl Artifacts {
                 continue;
             }
             in_window = true;
-            if item.matches(attempt, run) && original.replace(item).is_some() {
+            if item.compatible(attempt, run) && original.replace(item).is_some() {
                 return Err("artifact_binding_mismatch");
             }
         }
-        original.ok_or(if in_window {
-            "artifact_binding_mismatch"
-        } else {
-            "artifact_unavailable"
-        })
+        match original {
+            Some(item) if item.digest.is_some() && item.workflow_run.is_some() => Ok(item),
+            Some(item) if self.name_is_unique(&item.name) => Err("artifact_unavailable"),
+            None if !in_window => Err("artifact_unavailable"),
+            _ => Err("artifact_binding_mismatch"),
+        }
     }
 
     fn check_name(&self, artifact: &Artifact, number: u64, attempt: i64) -> Verification<()> {
         let expected = format!("mathesis-proof-decision-{number}-{attempt}");
-        if artifact.name != expected
-            || self
-                .artifacts
-                .iter()
-                .filter(|item| item.name == expected)
-                .count()
-                != 1
-        {
+        if artifact.name != expected || !self.name_is_unique(&expected) {
             return Err("artifact_binding_mismatch");
         }
         Ok(())
     }
+
+    fn name_is_unique(&self, name: &str) -> bool {
+        self.artifacts
+            .iter()
+            .filter(|item| item.name == name)
+            .count()
+            == 1
+    }
 }
 
 impl Artifact {
-    fn matches(&self, attempt: &Attempt<'_>, run: &Run) -> bool {
+    fn compatible(&self, attempt: &Attempt<'_>, run: &Run) -> bool {
         self.id != 0
             && !self.expired
             && (1..=MAX_ARCHIVE).contains(&self.size_in_bytes)
             && self
                 .digest
                 .as_deref()
-                .and_then(|value| value.strip_prefix("sha256:"))
-                .is_some_and(sha256)
-            && self.workflow_run.as_ref().is_some_and(|bound| {
+                .is_none_or(|value| value.strip_prefix("sha256:").is_some_and(sha256))
+            && self.workflow_run.as_ref().is_none_or(|bound| {
                 bound.id == attempt.run
                     && bound.repository_id == attempt.repository
                     && bound.head_repository_id == run.head_repository.id
@@ -1099,14 +1136,17 @@ mod availability_tests {
     fn uses_captured_source_only_for_matching_exact_or_historical_attempt() {
         with_attempt(|attempt, run, fixture| {
             let node = &fixture["source"]["data"]["node"];
-            let check = |node: &Value, saved: &Document| {
+            let capture_needed = |node: &Value, saved: &Document| {
                 attempt.verify_source(run, &serde_json::from_value(node.clone()).unwrap(), saved)
             };
+            let check = |node: &Value, saved: &Document| capture_needed(node, saved).map(|_| ());
             let captured: Suite = serde_json::from_value(node.clone()).unwrap();
             let mut saved = doc! {
                 "expiresAt": DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000),
                 "workflowSource": serialize_to_document(&captured).unwrap(),
             };
+            assert_eq!(capture_needed(node, &doc! {}), Ok(true));
+            assert_eq!(capture_needed(node, &saved), Ok(false));
             let mut live = node.clone();
             live["workflowRun"]["file"] = Value::Null;
             assert_eq!(check(&live, &doc! {}), Err(SOURCE_PENDING));
@@ -1120,7 +1160,11 @@ mod availability_tests {
             assert_eq!(check(&wrong_path, &saved), Err(SOURCE_MISMATCH));
             let mut missing_identity = live.clone();
             missing_identity["workflowRun"]["workflow"]["resourcePath"] = Value::Null;
-            assert_eq!(check(&missing_identity, &saved), Err(SOURCE_PENDING));
+            assert_eq!(check(&missing_identity, &doc! {}), Err(SOURCE_PENDING));
+            assert_eq!(check(&missing_identity, &saved), Ok(()));
+            missing_identity["workflowRun"]["file"] =
+                json!({"repositoryName": ORGANIZATION_SOURCE});
+            assert_eq!(check(&missing_identity, &saved), Err(SOURCE_MISMATCH));
 
             let mut rerun = node.clone();
             rerun["workflowRun"]["runAttempt"] = json!(attempt.attempt + 1);
@@ -1128,6 +1172,11 @@ mod availability_tests {
                 json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
             assert_eq!(check(&rerun, &saved), Ok(()));
             assert_eq!(check(&rerun, &doc! {}), Err("workflow_source_unavailable"));
+            rerun["workflowRun"]["runAttempt"] = Value::Null;
+            assert_eq!(check(&rerun, &saved), Err(SOURCE_PENDING));
+            rerun["workflowRun"]["file"]["path"] = json!("wrong");
+            assert_eq!(check(&rerun, &saved), Err(SOURCE_MISMATCH));
+            rerun["workflowRun"]["file"]["path"] = json!(PATH);
             rerun["workflowRun"]["runAttempt"] = json!(attempt.attempt);
             assert_eq!(check(&rerun, &saved), Err(SOURCE_MISMATCH));
 
@@ -1138,6 +1187,7 @@ mod availability_tests {
                 serialize_to_document(&wrong_capture).unwrap(),
             );
             assert_eq!(check(&live, &saved), Err(SOURCE_MISMATCH));
+            assert_eq!(check(node, &saved), Err(SOURCE_MISMATCH));
             saved.insert("expiresAt", DateTime::from_millis(0));
             assert_eq!(check(&live, &saved), Err(SOURCE_PENDING));
         });
@@ -1192,7 +1242,7 @@ mod availability_tests {
     }
 
     #[test]
-    fn only_artifacts_outside_the_upload_window_leave_the_archive_pending() {
+    fn absent_or_incomplete_artifacts_are_pending_without_conflicting_metadata() {
         with_attempt(|attempt, run, fixture| {
             let mut item = fixture["artifact"].clone();
             item["size_in_bytes"] = json!(1000);
@@ -1211,6 +1261,7 @@ mod availability_tests {
             };
             let mut earlier = item.clone();
             earlier["created_at"] = json!("2026-12-01T23:47:10Z");
+            earlier["name"] = json!("mathesis-proof-decision-4-2");
             assert_eq!(check(vec![]), Err("artifact_unavailable"));
             assert_eq!(check(vec![earlier.clone()]), Err("artifact_unavailable"));
             assert_eq!(check(vec![earlier, item.clone()]), Ok(123456));
@@ -1218,7 +1269,29 @@ mod availability_tests {
                 check(vec![item.clone(), item.clone()]),
                 Err("artifact_binding_mismatch")
             );
+            for field in ["digest", "workflow_run"] {
+                let mut partial = item.clone();
+                partial[field] = Value::Null;
+                assert_eq!(check(vec![partial.clone()]), Err("artifact_unavailable"));
+                assert_eq!(
+                    check(vec![item.clone(), partial.clone()]),
+                    Err("artifact_binding_mismatch")
+                );
+                let mut duplicate_name = item.clone();
+                duplicate_name["created_at"] = json!("2026-12-01T23:47:10Z");
+                assert_eq!(
+                    check(vec![duplicate_name, partial.clone()]),
+                    Err("artifact_binding_mismatch")
+                );
+                partial["expired"] = json!(true);
+                assert_eq!(check(vec![partial]), Err("artifact_binding_mismatch"));
+            }
+            let mut wrong_digest = item.clone();
+            wrong_digest["digest"] = json!("sha256:invalid");
+            wrong_digest["workflow_run"] = Value::Null;
+            assert_eq!(check(vec![wrong_digest]), Err("artifact_binding_mismatch"));
             item["workflow_run"]["head_sha"] = json!("wrong");
+            item["digest"] = Value::Null;
             assert_eq!(check(vec![item.clone()]), Err("artifact_binding_mismatch"));
             item["created_at"] = json!("malformed");
             assert_eq!(check(vec![item]), Err("artifact_binding_mismatch"));
