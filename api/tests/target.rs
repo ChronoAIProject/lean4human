@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BACKFILLED: &str = "4444444444444444444444444444444444444444";
-const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
+pub(crate) const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 const SOURCE_SHA: &str = "2222222222222222222222222222222222222222";
 const ADMISSION_PR_HEAD: &str = "1111111111111111111111111111111111111111";
 const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
@@ -22,12 +22,13 @@ const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const AUDIT: &str = "lean/preparation/example/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
+pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(super) const LEAN: &str =
     "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
-    pub(super) tokens: usize,
+    pub(crate) tokens: usize,
     pub(crate) mutations: usize,
     pub(crate) lose_response: bool,
     backfilled: bool,
@@ -35,7 +36,9 @@ pub(crate) struct TargetMock {
     nonempty_initial: bool,
     overwrite_branch: bool,
     published: bool,
-    invalid_asset: bool,
+    pub(crate) invalid_asset: bool,
+    pub(crate) invalid_publisher: bool,
+    pub(crate) unprotected: bool,
     permission_denied: bool,
     rebound: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
@@ -206,7 +209,10 @@ impl TargetMock {
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
         if let Some(file) = path.strip_prefix("contents/") {
-            assert_eq!(auth, "Bearer mock-installation-token");
+            assert!(matches!(
+                auth,
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
             if (file == INPUT_DIR || file == "lean/preparation") && revision != INITIAL_COMMIT {
                 let prefix = format!("{file}/");
@@ -242,7 +248,7 @@ impl TargetMock {
                 (WORKFLOW, ADMITTED) => {
                     Some(include_bytes!("fixtures/mathesis/paper-proof.yml").to_vec())
                 }
-                (".github/workflows/paper-publish.yml", ADMITTED) => {
+                (PUBLISHER, ADMITTED) => {
                     Some(include_bytes!("fixtures/mathesis/paper-publish.yml").to_vec())
                 }
                 (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
@@ -265,7 +271,10 @@ impl TargetMock {
             };
         }
         if let Some(range) = path.strip_prefix("compare/") {
-            assert_eq!(auth, "Bearer mock-installation-token");
+            assert!(matches!(
+                auth,
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            ));
             let (from, to) = range.split_once("...").unwrap();
             assert!(matches!(
                 from,
@@ -276,9 +285,26 @@ impl TargetMock {
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {
-            "branches/main" => json!({"protected":true,"commit":{"sha":ADMITTED}}),
+            "branches/main" => json!({"protected":!self.unprotected,"commit":{"sha":ADMITTED}}),
+            "actions/runs/502/attempts/1" => {
+                assert!(auth.is_empty());
+                json!({
+                    "id":502, "run_attempt":1, "workflow_id":18, "repository":{"id":REPOSITORY},
+                    "head_repository":{"id":REPOSITORY}, "head_sha":ADMITTED, "head_branch":"main",
+                    "path":PUBLISHER, "event":"workflow_run", "status":"completed", "conclusion":"success",
+                })
+            }
+            "actions/runs/502/attempts/1/jobs" => json!({"jobs":[{
+                "name":"preserve","conclusion":"success","steps":[{
+                    "name":"Preserve the original receipt with exact execution provenance",
+                    "conclusion":if self.invalid_publisher {"skipped"} else {"success"},
+                }],
+            }]}),
             "collaborators/example-owner/permission" => {
-                assert_eq!(auth, "Bearer mock-installation-token");
+                assert!(matches!(
+                    auth,
+                    "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+                ));
                 json!({"permission":if self.permission_denied {"write"} else {"admin"},"user":{"id":77,"login":"example-owner"}})
             }
             "pulls/2" => json!({

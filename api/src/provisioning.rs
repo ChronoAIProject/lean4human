@@ -2,8 +2,10 @@ mod github;
 mod target;
 
 use crate::publishing::Frozen;
+use futures_util::TryStreamExt;
 use github::{
-    Failure, FailureCode, GitHub, Repository, Session, TemplatePin, WorkflowHook, ORGANIZATION,
+    Failure, FailureCode, GitHub, ReadSession, Repository, Session, TemplatePin, WorkflowHook,
+    ORGANIZATION,
 };
 use mongodb::{
     bson::{doc, oid::ObjectId, serialize_to_document},
@@ -32,13 +34,15 @@ pub enum ResumeError {
 
 #[derive(Debug, Deserialize)]
 struct Publication {
+    #[serde(rename = "_id")]
+    id: ObjectId,
     number: i64,
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Status {
     revision: i64,
     #[serde(flatten)]
@@ -98,7 +102,7 @@ struct VerifiedRepository {
     publication_commit_sha: Option<String>,
 }
 
-pub(crate) use target::publication_url;
+pub(crate) use target::{publication_url, PublisherRun, PUBLISH_WORKFLOW};
 
 impl ProblemProvisioner {
     pub(crate) async fn proof_access(
@@ -175,6 +179,103 @@ impl ProblemProvisioner {
             Err(AttemptError::GitHub(error)) => attempt.record_failure(error).await,
         }
     }
+
+    pub(crate) async fn publisher_completed(
+        &self,
+        repository_id: u64,
+        installation_id: Option<u64>,
+        run: PublisherRun<'_>,
+    ) -> Result<bool, ResumeError> {
+        let Some(github) = &self.github else {
+            return Ok(false);
+        };
+        let mut filter = doc! {
+            "number": {"$type": "long", "$gt": 0_i64},
+            "stage": {"$in": ["provisioning", "failed"]},
+            "provisioning.step": "awaiting_target",
+            "provisioning.workflowHookId": {"$type": "string"},
+            "repository.id": repository_id.to_string(),
+            "repository.publicationCommitSha": {"$type": "string"},
+        };
+        if let Some(installation_id) = installation_id {
+            filter.insert("repository.installationId", installation_id.to_string());
+        }
+        let mut matches = self
+            .problems
+            .find(filter.clone())
+            .limit(2)
+            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .await
+            .map_err(|_| ResumeError::Database)?;
+        let Some(Publication {
+            id,
+            number,
+            provisioning: Some(status),
+            repository: Some(verified),
+            frozen: Some(frozen),
+        }) = matches
+            .try_next()
+            .await
+            .map_err(|_| ResumeError::Database)?
+        else {
+            return Ok(false);
+        };
+        if matches
+            .try_next()
+            .await
+            .map_err(|_| ResumeError::Database)?
+            .is_some()
+        {
+            return Err(ResumeError::Database);
+        }
+        let Checkpoint::AwaitingTarget {
+            intent,
+            workflow_hook_id: Some(hook_id),
+        } = status.checkpoint.clone()
+        else {
+            return Ok(false);
+        };
+        if hook_id.parse::<u64>().ok().filter(|id| *id > 0).is_none()
+            || frozen.lean_statement.trim().is_empty()
+        {
+            return Ok(false);
+        }
+        filter.insert("_id", id);
+        filter.insert("number", number);
+        filter.insert("provisioning.revision", status.revision);
+        filter.insert(
+            "repository.installationId",
+            verified.installation_id.clone(),
+        );
+        filter.insert(
+            "repository.publicationCommitSha",
+            verified.publication_commit_sha.as_deref(),
+        );
+        let attempt = Attempt {
+            service: self,
+            name: format!("problem-{number:06}"),
+            filter,
+            status,
+            frozen: None,
+        };
+        // An incoming run can only read an already initialized publication.
+        let read = async {
+            let reader = github
+                .target_access(&verified.installation_id, repository_id)
+                .await?;
+            let repository = attempt.read_repository(&reader, &intent, &verified).await?;
+            let lean = target::lean_file(&frozen);
+            target::read_after_publisher(&reader, &repository, &verified, &run, &lean).await
+        };
+        let Ok(Some(target)) = read.await else {
+            return Ok(false);
+        };
+        match attempt.mark_ready(intent, hook_id, target).await {
+            Ok(_) => Ok(true),
+            Err(ResumeError::Changed) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 struct Attempt<'a> {
@@ -225,7 +326,7 @@ impl Attempt<'_> {
         let session = github.installation().await?;
         let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
             Checkpoint::Preparing => {
-                if session.repository(&self.name).await?.is_some() {
+                if session.reader.repository(&self.name).await?.is_some() {
                     return Err(FailureCode::RepositoryConflict.into());
                 }
                 let template = github.template_pin().await?;
@@ -271,6 +372,7 @@ impl Attempt<'_> {
                     return Err(FailureCode::InstallationScope.into());
                 }
                 let repository = session
+                    .reader
                     .repository(&self.name)
                     .await?
                     .ok_or(FailureCode::CreationUnconfirmed)?;
@@ -284,6 +386,7 @@ impl Attempt<'_> {
                     return Err(FailureCode::InstallationScope.into());
                 }
                 let repository = session
+                    .reader
                     .repository(&self.name)
                     .await?
                     .ok_or(FailureCode::RepositoryUnavailable)?;
@@ -334,7 +437,7 @@ impl Attempt<'_> {
             })
             .await?;
         }
-        let commit = session.initial_commit(&repository).await?;
+        let commit = session.reader.initial_commit(&repository).await?;
         if !commit.parents.is_empty() || commit.commit.tree.sha != intent.template.tree_sha {
             return Err(FailureCode::InitialTreeMismatch.into());
         }
@@ -372,7 +475,18 @@ impl Attempt<'_> {
         {
             return Err(FailureCode::InstallationScope.into());
         }
-        let repository = session
+        Ok(self
+            .read_repository(&session.reader, intent, verified)
+            .await?)
+    }
+
+    async fn read_repository(
+        &self,
+        reader: &ReadSession<'_>,
+        intent: &Intent,
+        verified: &VerifiedRepository,
+    ) -> Result<Repository, Failure> {
+        let repository = reader
             .repository(&self.name)
             .await?
             .ok_or(FailureCode::RepositoryUnavailable)?;
@@ -465,13 +579,34 @@ impl Attempt<'_> {
         }
 
         let Some(target) =
-            target::read_ready(session, repository, verified, workspace, &lean).await?
+            target::read_ready(&session.reader, repository, verified, workspace, &lean).await?
         else {
+            if self.status.error.is_none() {
+                return Ok(self.status.clone());
+            }
             return self
-                .persist(self.transition(awaiting, None), None, None)
+                .persist(
+                    Status {
+                        error: None,
+                        ..self.status.clone()
+                    },
+                    None,
+                    None,
+                )
                 .await
                 .map_err(Into::into);
         };
+        self.mark_ready(intent, workflow_hook_id, target)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn mark_ready(
+        &self,
+        intent: Intent,
+        workflow_hook_id: String,
+        target: target::Target,
+    ) -> Result<Status, ResumeError> {
         self.persist(
             self.transition(
                 Checkpoint::Ready {
@@ -484,7 +619,6 @@ impl Attempt<'_> {
             Some(target),
         )
         .await
-        .map_err(Into::into)
     }
 
     fn check_identity(

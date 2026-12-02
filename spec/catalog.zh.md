@@ -9,6 +9,7 @@
 门户保存已发布目标的已验证证明提交，并提供原始 CI 运行次数和 PR 链接。
 
 - GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。发布管理员可重放原运行次数。门户核对独立工作流的固定版本、原 PR 和提交、已发布的目标与环境、正向回执与原始内核日志后，公开历史显示「已证明」。
+- 门户可在收到签名的运行中事件后，趁 GitHub 仍指向该次运行，在收件箱保存固定工作流来源。如果第一次成功的通知晚于重跑失败，门户可用保存的原始来源核验第一次运行。来源缺失或不一致时保留待核验状态。
 - 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
 - 以 PR 作者的 GitHub 数字 ID 补充署名，并匹配当前账户绑定。
 
@@ -153,6 +154,7 @@
 - 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
 - 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用数字 `number` 生成 `problem-{number:06}`，并保留 `frozen` 供初始化使用。
 - 后台显示建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。回调只能在证据通过后登记就绪。管理员仍可主动恢复。
 
 ## 在公开题库查找 Lean 命题与已验证的证明
 
