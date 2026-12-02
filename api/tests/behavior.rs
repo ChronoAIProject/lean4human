@@ -16,6 +16,20 @@ use mongodb::bson::oid::ObjectId;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+const VERIFIED_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
+
+fn verified_receipt_fixture() -> mongodb::bson::Document {
+    mongodb::bson::doc! {
+        "workflowRevision": "6df31967dfebf20d8e49712febbe92b029928e78",
+        "checkerRevision": "55048672a6a06975ea8b588e2d4e93f374581cda",
+        "checkSuiteNodeId": "CS_fixture",
+        "artifactId": "123456",
+        "artifactDigest": format!("sha256:{VERIFIED_DIGEST}"),
+        "inputDigest": VERIFIED_DIGEST,
+        "kernelLogSha256": VERIFIED_DIGEST,
+    }
+}
+
 const ORIGIN: &str = "https://portal.example";
 static SIGNER: LazyLock<jsonwebtoken::EncodingKey> = LazyLock::new(|| {
     let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
@@ -153,6 +167,49 @@ async fn nyxid_discovery_describes_proxy_calls() {
             .iter()
             .any(|p| p["name"] == "Origin" && p["required"] == true));
     }
+}
+
+#[tokio::test]
+async fn public_problem_openapi_lists_only_supported_statuses() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let contract = expect(
+        &app,
+        M::GET,
+        "/api/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let paths = &contract["paths"];
+    let list = &paths["/api/v1/problems"]["get"];
+    let filter = list["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "status")
+        .unwrap();
+    assert!(!filter.to_string().contains("conflicting"));
+    let history = &paths["/api/v1/problems/{problemId}/proofs"]["get"];
+    let schema = &history["responses"]["200"]["content"]["application/json"]["schema"];
+    for values in [
+        &contract["components"]["schemas"]["ProofStatus"]["enum"],
+        &schema["properties"]["status"]["enum"],
+    ] {
+        let mut statuses: Vec<&str> = values
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|status| status.as_str().unwrap())
+            .collect();
+        statuses.sort_unstable();
+        assert_eq!(statuses, ["disproved", "proved", "unproved"]);
+    }
+    assert!(!schema["properties"]["status"]
+        .to_string()
+        .contains("conflicting"));
 }
 
 #[tokio::test]
@@ -957,13 +1014,14 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             "internal": "never public"
         }
     };
-    let mut first = make_problem(proved, "ready", "Preservation [v2]", "verified");
+    let mut first = make_problem(proved, "ready", "Preservation [v2]", VERIFIED_DIGEST);
     first.insert("subjects", vec!["Computing", "Physics"]);
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2"},
         doc! {"citation": "Research notes", "locator": "page 7"},
     ]);
-    let mut second = make_problem(open_id, "ready", "Untyped subject", "unverified");
+    let unverified_digest = "d".repeat(64);
+    let mut second = make_problem(open_id, "ready", "Untyped subject", &unverified_digest);
     second.insert("subjects", vec!["Physics"]);
     problems
         .insert_many([
@@ -979,19 +1037,28 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         .unwrap();
     let verified = doc! {
         "repositoryId": "9007199254740997", "installationId": "9007199254740999",
-        "targetDigest": "verified", "targetId": "target", "baselineSha": &baseline,
+        "targetDigest": VERIFIED_DIGEST, "targetId": "target", "baselineSha": &baseline,
         "verdict": "proved", "proofSha": &proof_sha, "runId": "9007199254741001",
         "runAttempt": 2_i64, "pullRequestNumber": "25",
         "author": {"githubId": "123", "login": "contributor"},
-        "runUrl": "https://github.com/example/problem/actions/runs/123"
+        "runUrl": "https://github.com/example/problem/actions/runs/123",
+        "receiptEvidence": verified_receipt_fixture(),
     };
     let legacy_sha = "a".repeat(40);
     let mut legacy = verified.clone();
     legacy.insert("proofSha", &legacy_sha);
-    for field in ["runId", "runAttempt", "pullRequestNumber", "author"] {
+    for field in [
+        "runId",
+        "runAttempt",
+        "pullRequestNumber",
+        "author",
+        "receiptEvidence",
+    ] {
         legacy.remove(field);
     }
-    let mut records = vec![verified.clone(), legacy];
+    let mut legacy_on_open = legacy.clone();
+    legacy_on_open.insert("targetDigest", &unverified_digest);
+    let mut records = vec![verified.clone(), legacy, legacy_on_open];
     for (field, value) in [
         ("repositoryId", "9007199254740998"),
         ("installationId", "9007199254741000"),
@@ -1002,19 +1069,19 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         ("runId", "0"),
     ] {
         let mut other = verified.clone();
-        other.insert("targetDigest", "unverified");
+        other.insert("targetDigest", &unverified_digest);
         other.insert(field, value);
         records.push(other);
     }
     for field in ["verdict", "installationId"] {
         let mut other = verified.clone();
-        other.insert("targetDigest", "unverified");
+        other.insert("targetDigest", &unverified_digest);
         other.remove(field);
         records.push(other);
     }
     // The deduplication key allows distinct commits for one target, not multiple receipts for one commit.
     for (index, row) in records.iter_mut().enumerate().filter(|(_, row)| {
-        row.get_str("targetDigest").unwrap() == "unverified"
+        row.get_str("targetDigest").unwrap() == unverified_digest
             && row.get_str("proofSha").unwrap() != "malformed"
     }) {
         row.insert("proofSha", format!("{index:040x}"));
@@ -1103,6 +1170,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let detail = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
     assert_eq!(detail["title"], "Revised title");
     assert_eq!(detail["status"], "proved");
+    assert_eq!(detail["proofs"].as_array().unwrap().len(), 1);
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
     assert_eq!(
         detail["proofs"][0]["runUrl"],
@@ -1118,22 +1186,14 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     )
     .await;
     assert_eq!(history["status"], detail["status"]);
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
     assert_eq!(
-        history["proofs"][1]["proofSha"],
+        history["proofs"][0]["proofSha"],
         detail["proofs"][0]["proofSha"]
     );
     assert_eq!(
-        history["proofs"][1]["runUrl"],
-        detail["proofs"][0]["runUrl"]
-    );
-    assert_eq!(history["proofs"][0]["proofSha"], legacy_sha);
-    assert_eq!(
         history["proofs"][0]["runUrl"],
-        detail["proofs"][1]["runUrl"]
-    );
-    assert_eq!(
-        detail["proofs"][1]["runUrl"],
-        "https://github.com/example/problem/actions/runs/123"
+        detail["proofs"][0]["runUrl"]
     );
     for path in [
         format!("{list}/{open_id}"),
@@ -1201,7 +1261,7 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
             "stage": stage, "title": "Corrected display title", "statement": "The statement",
             "source": "", "assumptions": "", "leanStatement": "True",
             "repository": {"id": repo, "installationId": "10", "url": "https://github.com/example/renamed"},
-            "target": {"id": "proposition", "digest": "fixed", "baselineSha": &baseline,
+            "target": {"id": "proposition", "digest": VERIFIED_DIGEST, "baselineSha": &baseline,
                        "sourcePath": "Target.lean", "proofPath": "Proof.lean"},
         }
     };
@@ -1228,37 +1288,49 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
         .await
         .unwrap();
 
-    let evidence = |repo, verdict, proof_sha: String| {
+    let evidence = |order: u8, repo, verdict, proof_sha: String| {
+        let mut id = [0_u8; 12];
+        id[11] = order;
         doc! {
+            "_id": ObjectId::from_bytes(id),
             "repositoryId": repo, "installationId": "10", "targetId": "proposition",
-            "targetDigest": "fixed", "baselineSha": &baseline, "verdict": verdict,
-            "proofSha": proof_sha, "runId": "300", "runAttempt": 2_i64, "pullRequestNumber": "15"
+            "targetDigest": VERIFIED_DIGEST, "baselineSha": &baseline, "verdict": verdict,
+            "proofSha": proof_sha, "runId": if verdict == "proved" { "301" } else { "300" },
+            "runAttempt": 2_i64, "pullRequestNumber": "15",
+            "author": {"githubId": "42", "login": "fixture-author"},
+            "receiptEvidence": verified_receipt_fixture(),
         }
     };
-    let mut wrong_target = evidence("2", "disproved", "c".repeat(40));
-    wrong_target.insert("targetDigest", "stale");
-    let mut missing_attempt = evidence("2", "disproved", "d".repeat(40));
+    let mut wrong_target = evidence(1, "2", "proved", "c".repeat(40));
+    wrong_target.insert("targetDigest", "f".repeat(64));
+    let mut missing_attempt = evidence(2, "3", "disproved", "d".repeat(40));
     missing_attempt.remove("runAttempt");
-    app.store
+    let disproof_sha = "b".repeat(40);
+    let proof_sha = "e".repeat(40);
+    // These preexisting rows use fixed IDs to represent their original order.
+    let mut records = vec![
+        evidence(3, "1", "proved", "f".repeat(40)),
+        evidence(5, "2", "proved", proof_sha.clone()),
+        evidence(4, "2", "disproved", disproof_sha.clone()),
+        evidence(7, "3", "disproved", disproof_sha.clone()),
+        evidence(6, "3", "proved", proof_sha.clone()),
+        wrong_target,
+        missing_attempt,
+    ];
+    // The settling proof sorts onto page two of the published proof history.
+    records.extend((0_u8..49).map(|i| evidence(8 + i, "3", "proved", format!("c{i:039x}"))));
+    let proofs = app
+        .store
         .db
-        .collection("proofRecords")
-        .insert_many([
-            evidence("1", "proved", "f".repeat(40)),
-            evidence("2", "disproved", "b".repeat(40)),
-            evidence("3", "disproved", "b".repeat(40)),
-            evidence("3", "proved", "e".repeat(40)),
-            wrong_target,
-            missing_attempt,
-        ])
-        .await
-        .unwrap();
+        .collection::<mongodb::bson::Document>("proofRecords");
+    proofs.insert_many(records).await.unwrap();
     let browse =
         async |query: String| expect(&app, M::GET, &query, &headers, Value::Null, 200).await;
     let list = "/api/v1/problems";
     let all = format!("{list}?status=all");
     let first = browse(format!("{all}&limit=1")).await;
     assert_eq!(first["problems"][0]["problemId"], extended);
-    assert_eq!(first["problems"][0]["status"], "conflicting");
+    assert_eq!(first["problems"][0]["status"], "proved");
     assert_eq!(first["nextBefore"], extended);
     let second = browse(format!("{all}&limit=1&before={extended}")).await;
     assert_eq!(second["problems"][0]["problemId"], canonical);
@@ -1271,11 +1343,25 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     assert_eq!(beyond["problems"], json!([]));
     let back = browse(format!("{all}&limit=1&after={canonical}")).await;
     assert_eq!(back["problems"], first["problems"]);
-    for (status, expected) in [("disproved", canonical), ("conflicting", extended)] {
+    for (status, expected) in [("disproved", canonical), ("proved", extended)] {
         let page = browse(format!("{list}?status={status}")).await;
         assert_eq!(page["problems"].as_array().unwrap().len(), 1);
         assert_eq!(page["problems"][0]["problemId"], expected);
+        assert_eq!(page["problems"][0]["status"], status);
     }
+    for query in [list.to_owned(), format!("{list}?status=unproved")] {
+        assert_eq!(browse(query).await["problems"], json!([]));
+    }
+    let rejected = expect(
+        &app,
+        M::GET,
+        &format!("{list}?status=conflicting"),
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
+    assert_eq!(rejected["error"], "invalid_catalog_query");
     let found = browse(format!("{all}&q={canonical}")).await;
     assert_eq!(found["problems"], second["problems"]);
     for query in ["1", "L4H-000001", "L4H-9223372036854775807"] {
@@ -1292,7 +1378,10 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
         detail["repository"]["url"],
         "https://github.com/example/renamed"
     );
-    assert_eq!(detail["proofs"], json!([]));
+    assert_eq!(detail["proofs"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
+    assert_eq!(detail["disproofs"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["disproofs"][0]["proofSha"], disproof_sha);
     assert_eq!(
         detail["disproofs"][0]["runUrl"],
         "https://github.com/example/renamed/actions/runs/300/attempts/2"
@@ -1308,14 +1397,59 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
         history["proofs"][0]["proofSha"],
         detail["disproofs"][0]["proofSha"]
     );
-    let history = browse(format!("{list}/{extended}/proofs")).await;
-    assert_eq!(history["status"], "conflicting");
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 2);
+    assert_eq!(history["proofs"][1]["verdict"], "proved");
+    assert_eq!(
+        history["proofs"][1]["proofSha"],
+        detail["proofs"][0]["proofSha"]
+    );
+    let detail = browse(format!("{list}/{extended}")).await;
+    assert_eq!(detail["status"], "proved");
+    assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
+    assert_eq!(detail["disproofs"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["disproofs"][0]["proofSha"], disproof_sha);
+    let history_path = format!("{list}/{extended}/proofs");
+    let history = browse(history_path.clone()).await;
+    assert_eq!(history["status"], "proved");
+    assert_eq!(history["proofs"].as_array().unwrap().len(), 50);
+    let opposite = &history["proofs"][0];
+    assert_eq!(opposite["proofSha"], disproof_sha);
+    assert_eq!(opposite["verdict"], "disproved");
+    assert_eq!(opposite["runUrl"], detail["disproofs"][0]["runUrl"]);
+    assert_eq!(opposite["author"]["githubId"], "42");
+    let cursor = history["nextCursor"].as_str().unwrap();
+    assert_eq!(cursor, format!("c{:039x}", 48));
+    let last = browse(format!("{history_path}?after={cursor}")).await;
+    assert_eq!(last["status"], "proved");
+    assert_eq!(last["proofs"].as_array().unwrap().len(), 1);
+    assert_eq!(last["proofs"][0]["proofSha"], proof_sha);
+    assert_eq!(last["proofs"][0]["verdict"], "proved");
+    assert_eq!(last["proofs"][0]["runUrl"], detail["proofs"][0]["runUrl"]);
+    assert_eq!(last["proofs"][0]["author"]["githubId"], "42");
+    assert_eq!(last["nextCursor"], Value::Null);
+    let empty = browse(format!("{history_path}?after={proof_sha}")).await;
+    assert_eq!(
+        empty,
+        json!({"status":"proved","proofs":[],"nextCursor":null})
+    );
     let empty_disproof_page = browse(format!("{list}/{canonical}?disproofBefore={baseline}")).await;
     assert_eq!(empty_disproof_page["status"], "disproved");
     assert_eq!(empty_disproof_page["disproofs"], json!([]));
     let empty_proof_page = browse(format!("{list}/{extended}?proofBefore={baseline}")).await;
-    assert_eq!(empty_proof_page["status"], "conflicting");
+    assert_eq!(empty_proof_page["status"], "proved");
     assert_eq!(empty_proof_page["proofs"], json!([]));
+    for expected in [
+        evidence(5, "2", "proved", proof_sha.clone()),
+        evidence(7, "3", "disproved", disproof_sha.clone()),
+    ] {
+        assert_eq!(
+            proofs
+                .find_one(doc! {"_id": expected.get("_id").unwrap()})
+                .await
+                .unwrap(),
+            Some(expected)
+        );
+    }
     for identifier in ["1", "L4H-000001"] {
         for path in [
             format!("{list}/{identifier}"),

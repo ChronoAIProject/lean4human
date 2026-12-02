@@ -1,7 +1,7 @@
 use super::*;
 use crate::proofs::{
-    disproved_lookup_filter, negative_proofs, positive_proofs, proof_binding, proof_lookup_filter,
-    sha, ProofRecord,
+    decision_verdict, proof_binding, registered_proofs, sha, with_proof_decision, ProofRecord,
+    ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use axum::extract::{Path, RawQuery};
@@ -36,7 +36,12 @@ impl PublicProblems {
     async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
-                let collection = db.collection("proofProblems");
+                let collection = db.collection_with_options(
+                    "proofProblems",
+                    mongodb::options::CollectionOptions::builder()
+                        .read_concern(mongodb::options::ReadConcern::majority())
+                        .build(),
+                );
                 collection
                     .create_index(
                         IndexModel::builder()
@@ -63,16 +68,14 @@ pub enum ProofStatus {
     Unproved,
     Proved,
     Disproved,
-    Conflicting,
 }
 
-impl ProofStatus {
-    fn from_evidence(proved: bool, disproved: bool) -> Self {
-        match (proved, disproved) {
-            (false, false) => Self::Unproved,
-            (true, false) => Self::Proved,
-            (false, true) => Self::Disproved,
-            (true, true) => Self::Conflicting,
+impl From<Option<ProofVerdict>> for ProofStatus {
+    fn from(verdict: Option<ProofVerdict>) -> Self {
+        match verdict {
+            None => Self::Unproved,
+            Some(ProofVerdict::Proved) => Self::Proved,
+            Some(ProofVerdict::Disproved) => Self::Disproved,
         }
     }
 }
@@ -131,7 +134,6 @@ impl Browse {
                         "unproved" => Some(ProofStatus::Unproved),
                         "proved" => Some(ProofStatus::Proved),
                         "disproved" => Some(ProofStatus::Disproved),
-                        "conflicting" => Some(ProofStatus::Conflicting),
                         "all" => None,
                         _ => return Err(INVALID_QUERY),
                     }
@@ -210,24 +212,6 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
-fn with_evidence(filter: Document, output: &str) -> Document {
-    doc! {
-        "$lookup": {
-            "from": "proofRecords",
-            "let": {
-                "repo": "$repository.id", "installation": "$repository.installationId",
-                "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha"
-            },
-            "pipeline": [
-                {"$match": filter},
-                {"$limit": 1},
-                {"$project": {"_id": 0, "proofSha": 1}}
-            ],
-            "as": output
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
@@ -235,8 +219,7 @@ struct SummaryRow {
     title: String,
     #[serde(default)]
     subjects: Vec<String>,
-    proved: bool,
-    disproved: bool,
+    status: ProofStatus,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -258,7 +241,7 @@ impl TryFrom<SummaryRow> for ProblemSummary {
             problem_id,
             title: row.title,
             subjects: row.subjects,
-            status: ProofStatus::from_evidence(row.proved, row.disproved),
+            status: row.status,
         })
     }
 }
@@ -281,7 +264,7 @@ struct ProblemPage {
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
-        ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, conflicting, or all"),
+        ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("before" = Option<String>, Query, description = "Canonical problemId for the next page. Use with the same filters"),
         ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
@@ -306,23 +289,20 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         pipeline.push(limit.clone());
     }
     pipeline.extend([
-        with_evidence(proof_lookup_filter(), "positive"),
-        with_evidence(disproved_lookup_filter(), "negative"),
+        with_proof_decision(),
+        doc! {"$set": {"status": {"$ifNull": [decision_verdict(), "unproved"]}}},
     ]);
     if let Some(status) = browse.status {
-        pipeline.extend([
-            doc! {"$match": {
-                "positive.0": {"$exists": matches!(status, ProofStatus::Proved | ProofStatus::Conflicting)},
-                "negative.0": {"$exists": matches!(status, ProofStatus::Disproved | ProofStatus::Conflicting)}
-            }},
-            limit,
-        ]);
+        let status = match status {
+            ProofStatus::Unproved => "unproved",
+            ProofStatus::Proved => "proved",
+            ProofStatus::Disproved => "disproved",
+        };
+        pipeline.extend([doc! {"$match": {"status": status}}, limit]);
     }
-    pipeline.push(doc! {"$project": {
-        "_id": 0, "problemId": 1, "title": 1, "subjects": 1,
-        "proved": {"$gt": [{"$size": "$positive"}, 0]},
-        "disproved": {"$gt": [{"$size": "$negative"}, 0]}
-    }});
+    pipeline.push(
+        doc! {"$project": {"_id": 0, "problemId": 1, "title": 1, "subjects": 1, "status": 1}},
+    );
     let mut rows: Vec<SummaryRow> = collection
         .aggregate(pipeline)
         .with_type()
@@ -454,6 +434,7 @@ struct DetailRow {
     references: Vec<Reference>,
     repository: RepositoryRow,
     target: Target,
+    verdict: Option<ProofVerdict>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -566,26 +547,25 @@ struct EvidenceRow {
     pull_request_number: Option<String>,
 }
 
+#[derive(Default)]
 struct EvidencePage {
-    exists: bool,
     entries: Vec<PublicProof>,
     next_before: Option<String>,
 }
 
 async fn evidence_page(
     collection: &Collection<EvidenceRow>,
-    filter: Document,
+    mut filter: Document,
     before: Option<String>,
     repository: &Url,
 ) -> Result<EvidencePage> {
-    let mut page_filter = filter.clone();
-    if let Some(before) = &before {
-        page_filter.insert("proofSha", doc! {"$lt": before});
+    if let Some(before) = before {
+        filter.insert("proofSha", doc! {"$lt": before});
     }
     let mut history: Vec<EvidenceRow> = collection
-        .find(page_filter)
+        .find(filter)
         .projection(doc! {
-            "_id": 0, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1
+            "_id": 0, "verdict": 1, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1
         })
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)
@@ -594,16 +574,6 @@ async fn evidence_page(
         .await?
         .try_collect()
         .await?;
-    let exists = !history.is_empty()
-        || (before.is_some()
-            && collection
-                .clone_with_type::<Document>()
-                .find_one(filter)
-                .projection(doc! {"_id": 1})
-                .collation(catalog_collation())
-                .max_time(MAX_TIME)
-                .await?
-                .is_some());
     let more = history.len() > PROOF_PAGE_SIZE;
     history.truncate(PROOF_PAGE_SIZE);
     let next_before = history
@@ -629,13 +599,12 @@ async fn evidence_page(
         })
         .collect::<Result<_>>()?;
     Ok(EvidencePage {
-        exists,
         entries,
         next_before,
     })
 }
 
-/// Read a published problem, its pinned target and verified proof and disproof history.
+/// Read a published problem, its fixed conclusion and the verified receipts for its pinned target.
 #[utoipa::path(get, path = "/api/v1/problems/{problemId}", operation_id = "getProofProblem",
     params(
         ("problemId" = String, Path, description = "Exact-case canonical proposition identifier"),
@@ -653,20 +622,26 @@ async fn detail(
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
     let cursors = proof_cursors(raw.as_deref())?;
     let collection = app.public_problems.collection(&app.store.db).await?;
-    let row = collection
-        .clone_with_type::<DetailRow>()
-        .find_one(filter)
-        .projection(doc! {
-            "_id": 0, "problemId": 1, "title": 1,
-            "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
-            "source": {"$ifNull": ["$frozen.source", "$source"]},
-            "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
-            "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-            "subjects": 1, "references": 1,
-            "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1
-        })
+    let row: DetailRow = collection
+        .aggregate([
+            doc! {"$match": filter},
+            with_proof_decision(),
+            doc! {"$project": {
+                "_id": 0, "problemId": 1, "title": 1,
+                "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
+                "source": {"$ifNull": ["$frozen.source", "$source"]},
+                "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
+                "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
+                "subjects": 1, "references": 1,
+                "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
+                "verdict": decision_verdict()
+            }},
+        ])
+        .with_type()
         .collation(catalog_collation())
         .max_time(MAX_TIME)
+        .await?
+        .try_next()
         .await?
         .ok_or(MISSING)?;
     let base = repository_url(&row.repository.url).ok_or(INVALID_RECORD)?;
@@ -694,26 +669,38 @@ async fn detail(
             (expected.as_str() == stored).then(|| stored.clone())
         }),
     };
-    let evidence = app.store.proof_records().await?.clone_with_type();
-    let binding = proof_binding(
-        row.repository
-            .installation_id
-            .as_deref()
-            .unwrap_or_default(),
-        &row.repository.id,
-        &row.target.id,
-        &row.target.digest,
-        &row.target.baseline_sha,
-    );
-    let (proofs, disproofs) = tokio::try_join!(
-        evidence_page(
-            &evidence,
-            positive_proofs(binding.clone()),
-            cursors.proof,
-            &base
-        ),
-        evidence_page(&evidence, negative_proofs(binding), cursors.disproof, &base),
-    )?;
+    let (proofs, disproofs) = if row.verdict.is_some() {
+        let evidence = app.store.proof_records().await?.clone_with_type();
+        let binding = registered_proofs(
+            proof_binding(
+                row.repository
+                    .installation_id
+                    .as_deref()
+                    .unwrap_or_default(),
+                &row.repository.id,
+                &row.target.id,
+                &row.target.digest,
+                &row.target.baseline_sha,
+            ),
+            &row.problem_id,
+        );
+        tokio::try_join!(
+            evidence_page(
+                &evidence,
+                ProofVerdict::Proved.filter(binding.clone()),
+                cursors.proof,
+                &base
+            ),
+            evidence_page(
+                &evidence,
+                ProofVerdict::Disproved.filter(binding),
+                cursors.disproof,
+                &base
+            ),
+        )?
+    } else {
+        (EvidencePage::default(), EvidencePage::default())
+    };
     let references = row
         .references
         .into_iter()
@@ -730,7 +717,7 @@ async fn detail(
     Ok(Json(ProblemDetail {
         problem_id,
         title: row.title,
-        status: ProofStatus::from_evidence(proofs.exists, disproofs.exists),
+        status: row.verdict.into(),
         statement: row.statement,
         source: row.source,
         assumptions: row.assumptions,

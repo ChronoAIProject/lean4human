@@ -4,7 +4,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query},
 };
 use futures_util::TryStreamExt;
-use mongodb::bson::{doc, serialize_to_document, DateTime, Document};
+use mongodb::bson::{doc, serialize_to_document, Binary, Bson, DateTime, Document};
 use mongodb::{
     options::{Collation, Hint, ReturnDocument},
     Collection,
@@ -24,6 +24,7 @@ const RECEIPT_TIMEOUT: Duration = Duration::from_secs(75);
 const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
+const SHA256_PATTERN: &str = r"^[0-9a-f]{64}\z";
 const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
 const WEBHOOK_UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -197,10 +198,9 @@ pub(crate) fn proof_binding(
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ProofVerdict {
-    #[default]
     Proved,
     Disproved,
 }
@@ -221,53 +221,65 @@ impl ProofVerdict {
         }
     }
 
-    fn filter(self, mut filter: Document) -> Document {
-        let exact_run = doc! {
-            "required": ["runId", "runAttempt"],
-            "properties": {
-                "runId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
-                "runAttempt": {"bsonType": ["int", "long"], "minimum": 1_i64}
-            }
-        };
-        let mut alternatives = vec![exact_run];
-        if matches!(self, Self::Proved) {
-            // Older positive records may only have a run URL.
-            alternatives.push(doc! {
-                "properties": {"runId": {"bsonType": "null"}, "runAttempt": {"bsonType": "null"}}
-            });
-        }
+    pub(crate) fn filter(self, mut filter: Document) -> Document {
         filter.insert("verdict", self.as_str());
-        // BSON schema checks scalar types, including when a stored field is an array.
-        let schema = doc! {
-            "required": ["verdict", "proofSha", "installationId", "repositoryId", "targetId",
-                         "targetDigest", "baselineSha"],
-            "properties": {
-                "verdict": {"enum": [self.as_str()]},
-                "proofSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
-                "installationId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
-                "repositoryId": {"bsonType": "string", "pattern": GITHUB_ID_PATTERN},
-                "targetId": {"bsonType": "string", "minLength": 1},
-                "targetDigest": {"bsonType": "string", "minLength": 1},
-                "baselineSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
-                "runUrl": {"bsonType": ["string", "null"]},
-                "pullRequestNumber": {"bsonType": ["string", "null"], "pattern": GITHUB_ID_PATTERN}
-            },
-            "oneOf": alternatives
-        };
-        filter.insert("$jsonSchema", schema);
-        filter
+        verified_proofs(filter)
     }
 }
 
-pub(crate) fn positive_proofs(filter: Document) -> Document {
-    ProofVerdict::Proved.filter(filter)
+pub(crate) fn verified_proofs(mut filter: Document) -> Document {
+    let ids = doc! {"bsonType": "string", "pattern": GITHUB_ID_PATTERN};
+    let sha256 = doc! {"bsonType": "string", "pattern": SHA256_PATTERN};
+    // The verifier has always written exact attempt identity and these receipt
+    // digests. A verdict or run URL alone is insufficient evidence.
+    filter.insert("$jsonSchema", doc! {
+        "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
+                     "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
+                     "receiptEvidence"],
+        "properties": {
+            "_id": {"bsonType": "objectId"},
+            "verdict": {"enum": ["proved", "disproved"]},
+            "proofSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
+            "installationId": &ids,
+            "repositoryId": &ids,
+            "targetId": {"bsonType": "string", "minLength": 1},
+            "targetDigest": &sha256,
+            "baselineSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
+            "runId": &ids,
+            "runAttempt": {"bsonType": ["int", "long"], "minimum": 1_i64},
+            "runUrl": {"bsonType": ["string", "null"]},
+            "pullRequestNumber": &ids,
+            "receiptEvidence": {
+                "bsonType": "object",
+                "required": ["workflowRevision", "checkerRevision", "checkSuiteNodeId",
+                             "artifactId", "artifactDigest", "inputDigest", "kernelLogSha256"],
+                "properties": {
+                    "workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS},
+                    "checkerRevision": {"enum": [receipt::CHECKER]},
+                    "checkSuiteNodeId": {"bsonType": "string", "minLength": 1},
+                    "artifactId": &ids,
+                    "artifactDigest": {"bsonType": "string", "pattern": r"^sha256:[0-9a-f]{64}\z"},
+                    "inputDigest": &sha256,
+                    "kernelLogSha256": &sha256
+                }
+            }
+        }
+    });
+    filter
 }
 
-pub(crate) fn negative_proofs(filter: Document) -> Document {
-    ProofVerdict::Disproved.filter(filter)
+pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Document {
+    binding.insert(
+        "$or",
+        [
+            doc! {"problemId": {"$exists": false}},
+            doc! {"$expr": {"$eq": ["$problemId", problem_id]}},
+        ],
+    );
+    binding
 }
 
-fn lookup_binding() -> Document {
+pub(crate) fn with_proof_decision() -> Document {
     let equality = proof_binding(
         "$$installation",
         "$$repo",
@@ -278,15 +290,40 @@ fn lookup_binding() -> Document {
     .into_iter()
     .map(|(field, binding)| doc! {"$eq": [format!("${field}"), binding]})
     .collect::<Vec<_>>();
-    doc! {"$expr": {"$and": equality}}
+    doc! {
+        "$lookup": {
+            "from": store::PROOF_RECORDS,
+            "localField": "repository.id",
+            "foreignField": "repositoryId",
+            "let": {
+                "repo": "$repository.id", "installation": "$repository.installationId",
+                "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha",
+                "problem": "$problemId", "decision": "$proofDecision"
+            },
+            "pipeline": [
+                {"$match": verified_proofs(doc! {"$expr": {"$and": equality}})},
+                {"$match": {"$expr": {"$cond": [
+                    {"$eq": [{"$type": "$$decision"}, "missing"]},
+                    {"$eq": [{"$type": "$problemId"}, "missing"]},
+                    {"$and": [
+                        {"$eq": ["$_id", "$$decision"]},
+                        {"$or": [
+                            {"$eq": [{"$type": "$problemId"}, "missing"]},
+                            {"$eq": ["$problemId", "$$problem"]}
+                        ]}
+                    ]}
+                ]}}},
+                {"$sort": {"_id": 1}},
+                {"$limit": 1},
+                {"$project": {"_id": 0, "verdict": 1}}
+            ],
+            "as": "proofConclusion"
+        }
+    }
 }
 
-pub(crate) fn proof_lookup_filter() -> Document {
-    positive_proofs(lookup_binding())
-}
-
-pub(crate) fn disproved_lookup_filter() -> Document {
-    negative_proofs(lookup_binding())
+pub(crate) fn decision_verdict() -> Document {
+    doc! {"$arrayElemAt": ["$proofConclusion.verdict", 0]}
 }
 
 fn registered_str<'a>(doc: &'a Document, field: &str) -> Result<&'a str> {
@@ -515,12 +552,14 @@ async fn store_attempt(
     registered.extend(binding);
     registered.extend(doc! {
         "workflowId": workflow.to_string(),
-        "expiresAt": {"$gt": received},
+        "$and": [{"$or": [
+            {"expiresAt": {"$gt": received}},
+            {"verifiedReceipt": {"$exists": true}}
+        ]}],
     });
     let mut available = registered.clone();
     available.extend(doc! {
         "receiptDueAt": {"$exists": false},
-        "receiptStatus": {"$ne": "proved"},
         "receiptPublished": {"$ne": true},
     });
     let queued = inbox
@@ -583,20 +622,37 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
         let lease = DateTime::from_millis(now.timestamp_millis() + RECEIPT_LEASE_MS);
         let Some(saved) = inbox
             .find_one_and_update(
-                doc! {"receiptDueAt": {"$lte": cutoff}, "expiresAt": {"$gt": now}},
+                doc! {"receiptDueAt": {"$lte": cutoff}, "$or": [
+                    {"expiresAt": {"$gt": now}},
+                    {"verifiedReceipt": {"$exists": true}}
+                ]},
                 doc! {"$set": {"receiptDueAt": lease}},
             )
             .hint(Hint::Name(store::PROOF_DUE_INDEX.to_owned()))
             .sort(doc! {"receiptDueAt": 1})
             .return_document(ReturnDocument::After)
+            .projection(doc! {"verifiedReceipt": 0})
             .await?
         else {
             return Ok(count);
         };
-        let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
+        let mut claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
         let verification = tokio::time::timeout_at(deadline, process_saved(app, &saved)).await;
         match verification {
-            Ok(Ok(outcome)) => save_receipt_status(inbox, claim.clone(), outcome).await?,
+            Ok(Ok(outcome)) => {
+                save_receipt_status(inbox, claim.clone(), outcome).await?;
+                if outcome.reason.is_some() {
+                    // A concurrent replay may have archived a verified result
+                    // while this worker was checking the provider.
+                    claim.insert(
+                        "$or",
+                        [
+                            doc! {"verifiedReceipt": {"$exists": false}},
+                            doc! {"receiptPublished": true},
+                        ],
+                    );
+                }
+            }
             Ok(Err(error)) if error.0 == CHANGED.0 => {}
             Ok(Err(error)) => return Err(error),
             Err(_) => {
@@ -655,6 +711,13 @@ struct ReceiptStatus {
 }
 
 impl ReceiptStatus {
+    fn verified(verdict: ProofVerdict) -> Self {
+        Self {
+            status: verdict.as_str(),
+            reason: None,
+        }
+    }
+
     fn pending(reason: &'static str) -> Self {
         Self {
             status: "unverified",
@@ -681,19 +744,46 @@ async fn process(
         if !check_snapshot(&saved, signed_workflow) {
             return Err(CHANGED);
         }
-        let verdict = saved
-            .get_str("receiptStatus")
-            .ok()
-            .and_then(ProofVerdict::parse);
-        // Earlier versions kept disproofs in the inbox without publishing them.
-        if let Some(verdict) = verdict.filter(|verdict| {
-            matches!(verdict, ProofVerdict::Proved)
-                || saved.get_bool("receiptPublished").unwrap_or(false)
-        }) {
-            return Ok(ReceiptStatus {
-                status: verdict.as_str(),
-                reason: None,
+        if let Some(receipt) = saved.get("verifiedReceipt") {
+            let receipt = receipt.as_document().ok_or(CHANGED)?;
+            let citation = receipt.get_document("citation").map_err(|_| CHANGED)?;
+            let archive = receipt.get_binary_generic("archive").map_err(|_| CHANGED)?;
+            let evidence = citation
+                .get_document("receiptEvidence")
+                .map_err(|_| CHANGED)?;
+            if evidence.get_str("artifactDigest").ok()
+                != Some(&format!("sha256:{}", receipt::hash(archive)))
+            {
+                return Err(CHANGED);
+            }
+            let outcome = publish_receipt(app, attempt, citation.clone()).await?;
+            if signed_workflow.is_none() {
+                let mut update = key;
+                update.extend(binding);
+                save_receipt_status(inbox, update, outcome).await?;
+            }
+            return Ok(outcome);
+        }
+        if saved.get_bool("receiptPublished").ok() == Some(true)
+            || saved.get_str("receiptStatus").ok() == Some("proved")
+        {
+            // Older accepted attempts have a durable citation but no archive.
+            let mut legacy = attempt.registration.proof_filter();
+            legacy.extend(doc! {
+                "problemId": {"$exists": false},
+                "runId": attempt.run.to_string(),
+                "runAttempt": attempt.attempt,
             });
+            if let Some(record) = app
+                .store
+                .proof_records()
+                .await?
+                .find_one(verified_proofs(legacy))
+                .collation(identifier_collation())
+                .await?
+            {
+                return Ok(ReceiptStatus::verified(record.verdict));
+            }
         }
     }
     let Some(access) = app
@@ -715,7 +805,11 @@ async fn process(
     if signed_workflow.is_none() {
         store_attempt(app, attempt, run.workflow_id, false).await?;
     }
-    let Some(saved) = inbox.find_one(key.clone()).await? else {
+    let Some(saved) = inbox
+        .find_one(key.clone())
+        .projection(doc! {"verifiedReceipt": 0})
+        .await?
+    else {
         return Ok(ReceiptStatus::pending("inbox_attempt_unavailable"));
     };
     if !check_snapshot(&saved, Some(run.workflow_id)) {
@@ -723,14 +817,42 @@ async fn process(
     }
     let result = attempt.verify(&access, &app.http, &run, &saved).await;
     let outcome = match result {
-        Ok((verdict, evidence)) => {
-            app.store
-                .insert_verified_proof(attempt.registration.proof_filter(), evidence)
-                .await?;
-            ReceiptStatus {
-                status: verdict.as_str(),
-                reason: None,
+        Ok((citation, archive)) => {
+            let mut snapshot = key.clone();
+            snapshot.extend(binding.clone());
+            snapshot.insert("workflowId", run.workflow_id.to_string());
+            let archive = Binary {
+                subtype: mongodb::bson::spec::BinarySubtype::Generic,
+                bytes: archive,
+            };
+            let mut unwritten = snapshot.clone();
+            unwritten.extend(doc! {
+                "verifiedReceipt": {"$exists": false},
+                "expiresAt": {"$gt": DateTime::now()}
+            });
+            // Keep the original artifact even when its verdict differs from the
+            // published decision. Once archived, replay needs no provider access.
+            let saved = inbox.update_one(unwritten, vec![
+                doc! {"$set": {
+                    "verifiedReceipt": {"$literal": {"citation": &citation, "archive": archive}},
+                    "receiptDueAt": {"$ifNull": ["$receiptDueAt", DateTime::now()]}
+                }},
+                doc! {"$unset": "expiresAt"},
+            ]).await?;
+            if saved.matched_count == 0 {
+                snapshot.insert("verifiedReceipt.citation", &citation);
+                if inbox
+                    .find_one(snapshot)
+                    .projection(doc! {"_id": 1})
+                    .await?
+                    .is_none()
+                {
+                    return Err(CHANGED);
+                }
+            } else if signed_workflow.is_none() {
+                app.proof_wakeup.notify_one();
             }
+            publish_receipt(app, attempt, citation).await?
         }
         Err(reason) => ReceiptStatus::pending(reason),
     };
@@ -743,15 +865,37 @@ async fn process(
     Ok(outcome)
 }
 
+async fn publish_receipt(
+    app: &App,
+    attempt: &receipt::Attempt<'_>,
+    mut citation: Document,
+) -> Result<ReceiptStatus> {
+    let verdict = citation
+        .get_str("verdict")
+        .ok()
+        .and_then(ProofVerdict::parse)
+        .ok_or(CHANGED)?;
+    if citation.get_str("runId").ok() != Some(&attempt.run.to_string())
+        || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
+    {
+        return Err(CHANGED);
+    }
+    citation.insert("problemId", &attempt.registration.problem_id);
+    app.store
+        .insert_verified_proof(attempt.registration.proof_filter(), citation)
+        .await?;
+    Ok(ReceiptStatus::verified(verdict))
+}
+
 async fn save_receipt_status(
     inbox: &Collection<Document>,
     mut update: Document,
     outcome: ReceiptStatus,
 ) -> Result<()> {
-    update.insert("receiptStatus", doc! {"$ne": "proved"});
     update.insert("receiptPublished", doc! {"$ne": true});
     let mut status = doc! {"receiptStatus": outcome.status};
     if let Some(reason) = outcome.reason {
+        update.insert("verifiedReceipt", doc! {"$exists": false});
         status.insert("receiptReason", reason);
     } else {
         status.insert("receiptPublished", true);
@@ -804,16 +948,26 @@ async fn replay_attempt(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofRecord {
-    // Positive-only catalog projections may omit the verdict.
-    #[serde(default)]
     pub(crate) verdict: ProofVerdict,
     pub(crate) proof_sha: String,
     run_id: Option<String>,
     run_attempt: Option<i64>,
     run_url: Option<String>,
     pull_request_number: Option<String>,
+    #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
+    #[serde(default, deserialize_with = "optional_attribution")]
     author_retry_at: Option<DateTime>,
+}
+
+// Attribution is enriched independently of the receipt and may be absent.
+fn optional_attribution<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Bson::deserialize(input)?;
+    Ok(mongodb::bson::deserialize_from_bson(value).ok())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -880,7 +1034,10 @@ async fn refresh_author(
     proof: &mut ProofRecord,
     now: DateTime,
 ) {
-    let mut filter = proof.verdict.filter(registration.proof_filter());
+    let mut filter = proof.verdict.filter(registered_proofs(
+        registration.proof_filter(),
+        &registration.problem_id,
+    ));
     filter.extend(doc! {
         "proofSha": &proof.proof_sha,
         "pullRequestNumber": &proof.pull_request_number,
@@ -929,7 +1086,7 @@ struct HistoryQuery {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct History {
-    status: &'static str,
+    status: problems::ProofStatus,
     proofs: Vec<PublicProof>,
     next_cursor: Option<String>,
 }
@@ -1009,65 +1166,49 @@ async fn history(
         return Err(invalid("invalid_proof_cursor"));
     }
 
-    let problems = app.store.db.collection::<Document>("proofProblems");
-    let problem = problems
-        .find_one(filter)
+    let problem = app
+        .store
+        .problems_with_decisions()
+        .aggregate([
+            doc! {"$match": filter},
+            with_proof_decision(),
+            doc! {"$set": {"selectedVerdict": decision_verdict()}},
+        ])
         .collation(identifier_collation())
         .await?
+        .try_next()
+        .await?
         .ok_or(MISSING)?;
-    if problem.get_document("repository").is_ok_and(|repository| {
-        matches!(
-            repository.get("installationId"),
-            None | Some(mongodb::bson::Bson::Null)
-        )
-    }) {
+    let verdict = problem
+        .get_str("selectedVerdict")
+        .ok()
+        .and_then(ProofVerdict::parse);
+    let status = problems::ProofStatus::from(verdict);
+    if verdict.is_none() {
         return Ok(Json(History {
-            status: "unproved",
+            status,
             proofs: Vec::new(),
             next_cursor: None,
         }));
     }
     let registration = Registration::read(&problem)?;
-    let repository = problem
-        .get_document("repository")
-        .map_err(|_| BAD_REGISTRY)?;
-    let repository_url =
-        problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
+    let repository_url = registered_repository_url(&problem)?;
     let records = app.store.proof_records().await?;
-    let binding = registration.proof_filter();
-    let mut page_filter = binding.clone();
-    page_filter.insert("$or", [positive_proofs(doc! {}), negative_proofs(doc! {})]);
+    let mut page_filter = verified_proofs(registered_proofs(
+        registration.proof_filter(),
+        &registration.problem_id,
+    ));
     if let Some(after) = &query.after {
         page_filter.insert("proofSha", doc! {"$gt": after});
     }
-
     let mut proofs: Vec<ProofRecord> = records
         .find(page_filter)
+        .collation(identifier_collation())
         .sort(doc! {"proofSha": 1})
         .limit(PAGE_SIZE as i64 + 1)
         .await?
         .try_collect()
         .await?;
-    let proved = proofs
-        .iter()
-        .any(|proof| proof.verdict == ProofVerdict::Proved);
-    let disproved = proofs
-        .iter()
-        .any(|proof| proof.verdict == ProofVerdict::Disproved);
-    let (proved, disproved) = if query.after.is_some() || proofs.len() > PAGE_SIZE {
-        tokio::try_join!(
-            has_verdict(records, proved, ProofVerdict::Proved, binding.clone()),
-            has_verdict(records, disproved, ProofVerdict::Disproved, binding),
-        )?
-    } else {
-        (proved, disproved)
-    };
-    let status = match (proved, disproved) {
-        (true, true) => "conflicting",
-        (true, false) => "proved",
-        (false, true) => "disproved",
-        (false, false) => "unproved",
-    };
     let next_cursor = if proofs.len() > PAGE_SIZE {
         proofs.truncate(PAGE_SIZE);
         proofs.last().map(|proof| proof.proof_sha.clone())
@@ -1095,23 +1236,6 @@ async fn history(
             .collect(),
         next_cursor,
     }))
-}
-
-async fn has_verdict(
-    records: &Collection<ProofRecord>,
-    on_page: bool,
-    verdict: ProofVerdict,
-    binding: Document,
-) -> Result<bool> {
-    if on_page {
-        return Ok(true);
-    }
-    Ok(records
-        .clone_with_type::<Document>()
-        .find_one(verdict.filter(binding))
-        .projection(doc! {"_id": 1})
-        .await?
-        .is_some())
 }
 
 pub(crate) fn routes() -> Router<App> {

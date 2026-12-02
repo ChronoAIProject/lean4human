@@ -22,6 +22,19 @@ const WORKFLOW: &str = include_str!("fixtures/proof-workflow.json");
 const PULL: &str = include_str!("fixtures/proof-pull.json");
 const RECEIPT_PROVIDER: &str = include_str!("fixtures/proof-receipt-provider.json");
 const RECEIPT_TARGET: &str = "detlefs-a008365";
+const TARGET_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
+
+fn verified_receipt_fixture() -> Document {
+    doc! {
+        "workflowRevision": receipt::ACCEPTED_REVISIONS[0],
+        "checkerRevision": receipt::CHECKER,
+        "checkSuiteNodeId": "CS_fixture",
+        "artifactId": "123456",
+        "artifactDigest": format!("sha256:{TARGET_DIGEST}"),
+        "inputDigest": TARGET_DIGEST,
+        "kernelLogSha256": TARGET_DIGEST,
+    }
+}
 
 async fn app(settings: &Settings) -> App {
     Application::new(
@@ -214,7 +227,7 @@ fn ready_problem(problem_id: &str) -> Document {
             "installationId": INSTALLATION,
             "url": format!("https://github.com/example/{problem_id}")
         },
-        "target": { "id": "P", "digest": "sha256:fixture", "baselineSha": BASELINE }
+        "target": { "id": "P", "digest": TARGET_DIGEST, "baselineSha": BASELINE }
     }
 }
 
@@ -641,7 +654,7 @@ async fn durable_intake_binds_installation_repository_target_and_exact_run_attem
     assert_eq!(saved.get_str("problemId").unwrap(), CANONICAL_ID);
     assert!(!saved.contains_key("problemNumber"));
     assert_eq!(saved.get_str("targetId").unwrap(), "P");
-    assert_eq!(saved.get_str("targetDigest").unwrap(), "sha256:fixture");
+    assert_eq!(saved.get_str("targetDigest").unwrap(), TARGET_DIGEST);
     assert_eq!(saved.get_str("baselineSha").unwrap(), BASELINE);
     assert_eq!(saved.get_str("workflowId").unwrap(), "9007199254740999");
     assert!(!saved.contains_key("sender"));
@@ -685,7 +698,8 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
         "runId": RUN_ID,
         "runAttempt": 1_i64,
         "pullRequestNumber": "25",
-        "author": { "githubId": AUTHOR, "login": "fork-author" }
+        "author": { "githubId": AUTHOR, "login": "fork-author" },
+        "receiptEvidence": verified_receipt_fixture(),
     });
     app.store.proof_records().await.unwrap();
     let records = app.store.db.collection::<Document>("proofRecords");
@@ -693,7 +707,7 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
     assert!(records.insert_one(&verified).await.is_err());
 
     let mut stale = verified.clone();
-    stale.insert("targetDigest", "sha256:older");
+    stale.insert("targetDigest", "f".repeat(64));
     records.insert_one(stale).await.unwrap();
 
     let mut failed: Value = serde_json::from_str(WORKFLOW).unwrap();
@@ -748,7 +762,7 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_target() {
+async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     let settings = mongo_settings();
     let portal = app(&settings).await;
     let ready = ready_problem(CANONICAL_ID);
@@ -765,15 +779,19 @@ async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_tar
         .unwrap();
     let binding = Registration::read(&ready).unwrap().proof_filter();
     let evidence = doc! {
+        "problemId": CANONICAL_ID,
         "proofSha": DISPROOF, "verdict": "disproved", "runId": RUN_ID, "runAttempt": 1_i64,
-        "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"}
+        "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
+        "receiptEvidence": verified_receipt_fixture(),
     };
     let mut malformed = binding.clone();
     malformed.extend(evidence.clone());
+    malformed.remove("problemId");
     malformed.insert("proofSha", "4444444444444444444444444444444444444444");
     malformed.remove("runAttempt");
     let mut wrong_installation = binding.clone();
     wrong_installation.extend(evidence.clone());
+    wrong_installation.remove("problemId");
     wrong_installation.insert("proofSha", "5555555555555555555555555555555555555555");
     wrong_installation.insert("installationId", "123");
     let records = portal.store.db.collection::<Document>("proofRecords");
@@ -805,13 +823,9 @@ async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_tar
         .insert_verified_proof(binding.clone(), retry)
         .await
         .unwrap();
-    let mut invalid = evidence.clone();
-    invalid.insert("verdict", "proved");
-    assert!(portal
-        .store
-        .insert_verified_proof(binding.clone(), invalid)
-        .await
-        .is_err());
+    let mut opposite = evidence;
+    opposite.insert("verdict", "proved");
+    let _ = portal.store.insert_verified_proof(binding, opposite).await;
 
     let reopened = app(&settings).await;
     let (code, history) = read(&reopened, &path).await;
@@ -822,28 +836,12 @@ async fn canonical_history_reports_conflict_across_pages_only_for_the_pinned_tar
     assert_eq!(history["proofs"][0]["runAttempt"], 1);
     assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
 
-    let mut proof = evidence;
-    proof.insert("verdict", "proved");
-    proof.insert("proofSha", PROOF);
-    proof.insert("runId", "2");
-    portal
-        .store
-        .insert_verified_proof(binding, proof)
-        .await
-        .unwrap();
-    let (_, history) = read(&reopened, &path).await;
-    assert_eq!(history["status"], "conflicting");
-    assert_eq!(history["proofs"].as_array().unwrap().len(), 2);
-    assert_eq!(history["proofs"][0]["verdict"], "proved");
-    assert_eq!(history["proofs"][1]["verdict"], "disproved");
     let (_, page) = read(&reopened, &format!("{path}?after={PROOF}")).await;
-    assert_eq!(page["status"], "conflicting");
-    assert_eq!(page["proofs"].as_array().unwrap().len(), 1);
-    assert_eq!(page["proofs"][0]["verdict"], "disproved");
+    assert_eq!(page, history);
     let (_, page) = read(&reopened, &format!("{path}?after={DISPROOF}")).await;
     assert_eq!(
         page,
-        json!({"status":"conflicting","proofs":[],"nextCursor":null})
+        json!({"status":"disproved","proofs":[],"nextCursor":null})
     );
     portal.store.db.drop().await.unwrap();
 }
@@ -860,7 +858,8 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
         "proofSha": PROOF,
         "runId": RUN_ID,
         "runAttempt": 1_i64,
-        "pullRequestNumber": "25"
+        "pullRequestNumber": "25",
+        "receiptEvidence": verified_receipt_fixture(),
     });
     app.store
         .db

@@ -222,7 +222,6 @@
 
 .problem-status[data-status="proved"] { background: #e5f0e6; color: #255b39; }
 .problem-status[data-status="disproved"] { background: #f5e7e2; color: #8b362a; }
-.problem-status[data-status="conflicting"] { background: #eee8f8; color: #573985; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .catalog-tags a {
   display: inline-flex;

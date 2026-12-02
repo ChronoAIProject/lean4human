@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
-  CircleDashed, CircleX, Code2, GitCommitHorizontal, LibraryBig, Search, TriangleAlert, X,
+  CircleDashed, CircleX, Code2, GitCommitHorizontal, LibraryBig, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import type { Locale } from './locale'
@@ -14,7 +14,7 @@ import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, St
 import './problems.css'
 
 const statusIcons: Record<StatusFilter, typeof CircleCheck> = {
-  unproved: CircleDashed, proved: CircleCheck, disproved: CircleX, conflicting: TriangleAlert, all: LibraryBig,
+  unproved: CircleDashed, proved: CircleCheck, disproved: CircleX, all: LibraryBig,
 }
 
 function Status({ status, text }: { status: ProofStatus; text: string }) {
@@ -210,7 +210,6 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
     <header className="problem-title">
       <div><span className="catalog-identifier">{problem.problemId}</span><Status status={problem.status} text={t[problem.status]} /></div>
       <h1>{problem.title}</h1>
-      {problem.status === 'conflicting' && <p role="status">{t.conflictingHelp}</p>}
       {problem.subjects.length > 0 && <ul className="catalog-tags">
         {problem.subjects.map(subject => <li key={subject}><a href={catalogHash({ status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
       </ul>}

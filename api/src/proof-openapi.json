@@ -35,7 +35,7 @@
       ],
       "responses": {
         "200": {
-          "description": "Verification outcome for the requested attempt.",
+          "description": "Verification outcome for the requested attempt. Read the public proof history for the fixed proposition’s published conclusion.",
           "content": {
             "application/json": {
               "schema": {
@@ -61,21 +61,21 @@
   "/api/v1/problems/{problemId}/proofs": {
     "get": {
       "operationId": "problemProofHistory",
-      "summary": "Read the published target's verified proof and disproof history",
+      "summary": "Read the published conclusion and its verified evidence",
       "parameters": [
         { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
         { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
       ],
       "responses": {
         "200": {
-          "description": "The target verdict across all history and up to 50 verified proof or disproof commits, in SHA order.",
+          "description": "The published conclusion is the same on every page. Each page contains up to 50 verified commits in SHA order. Evidence entries report their individual receipt verdicts.",
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "required": ["status", "proofs", "nextCursor"],
                 "properties": {
-                  "status": { "type": "string", "enum": ["proved", "disproved", "unproved", "conflicting"], "description": "Conflicting means both a verified proof and a verified disproof are present." },
+                  "status": { "type": "string", "enum": ["proved", "disproved", "unproved"], "description": "Unproved is the initial state. Proved and disproved are terminal." },
                   "nextCursor": { "type": ["string", "null"] },
                   "proofs": {
                     "type": "array",

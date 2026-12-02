@@ -133,19 +133,19 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
             {"$eq": ["$target.baselineSha", "$$baseline"]},
         ]},
     });
-    filter.insert(
-        "$and",
-        [doc! {"$or": [proofs::positive_proofs(doc! {}), proofs::negative_proofs(doc! {})]}],
-    );
     vec![
-        doc! { "$match": filter },
+        doc! { "$match": proofs::verified_proofs(filter) },
         doc! { "$lookup": {
             "from": "proofProblems",
             "localField": "repositoryId",
             "foreignField": "repository.id",
-            "let": { "repo": "$repositoryId", "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha" },
+            "let": { "repo": "$repositoryId", "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha", "citationProblem": "$problemId" },
             "pipeline": [
                 { "$match": published },
+                { "$match": {"$expr": {"$or": [
+                    {"$eq": [{"$type": "$$citationProblem"}, "missing"]},
+                    {"$eq": ["$problemId", "$$citationProblem"]}
+                ]}} },
                 { "$sort": { "problemId": -1 } },
                 { "$limit": 1 },
                 { "$project": { "_id": 0, "problemId": 1, "title": 1, "repository.url": 1 } },
@@ -197,7 +197,7 @@ pub(crate) async fn list(
         .account_contributions
         .records
         .get_or_try_init(|| async {
-            let collection = app.store.db.collection("proofRecords");
+            let collection = app.store.proof_records().await?.clone_with_type();
             collection
                 .create_index(
                     IndexModel::builder()
