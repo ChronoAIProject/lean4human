@@ -80,7 +80,7 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
         }]
     });
     let receipt = json!({
-        "schema": SCHEMA, "identity": identity, "target": TARGET, "kind": "open-question",
+        "schema": SCHEMA, "identity": identity, "target": TARGET, "kind": target["kind"],
         "source": target["source"], "input_digest": DIGEST,
         "receipt": {"verdict": verdict, "target_digest": DIGEST, "solution_digest": DIGEST, "toolchain": "fixture-toolchain"},
         "comparison": {

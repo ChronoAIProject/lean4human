@@ -12,7 +12,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
 const PATH: &str = ".github/workflows/paper-proof-decision.yml";
-const REVISION: &str = "f5b1fd587d89d5092e2698ada59e0aab38637fac";
+const REVISION: &str = "6df31967dfebf20d8e49712febbe92b029928e78";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const SCHEMA: &str = "mathesis.paper-contribution.v1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
