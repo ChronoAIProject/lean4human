@@ -302,8 +302,42 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
+async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
     receipt_delivery(false, "proved").await;
+}
+
+#[test]
+fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
+    let lease = DateTime::from_millis(RECEIPT_LEASE_MS);
+    let mut saved = doc! {"expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1)};
+    let unavailable = read_status(StatusCode::SERVICE_UNAVAILABLE, "github_unavailable");
+    let retry =
+        |saved: &Document, reason| retry_receipt(saved, lease, ReceiptStatus::pending(reason));
+    for reason in [
+        unavailable,
+        "artifact_unavailable",
+        "artifact_upload_pending",
+        "workflow_source_pending",
+    ] {
+        assert!(retry(&saved, reason), "{reason}");
+    }
+    for reason in [
+        read_status(StatusCode::FORBIDDEN, "github_unavailable"),
+        read_status(StatusCode::GONE, "artifact_download_failed"),
+        "workflow_source_unavailable",
+        "artifact_binding_mismatch",
+        "artifact_digest_mismatch",
+        "canonical_pull_request_mismatch",
+    ] {
+        assert!(!retry(&saved, reason), "{reason}");
+    }
+    saved.insert("receiptRetries", RECEIPT_MAX_RETRIES - 1);
+    assert!(retry(&saved, unavailable));
+    saved.insert("receiptRetries", RECEIPT_MAX_RETRIES);
+    assert!(!retry(&saved, unavailable));
+    saved.remove("receiptRetries");
+    saved.insert("expiresAt", lease);
+    assert!(!retry(&saved, unavailable));
 }
 
 #[tokio::test]
@@ -381,6 +415,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let blob = format!("{origin}blob");
     let later_blob = format!("{origin}later-blob");
     let available = Arc::new(AtomicBool::new(false));
+    let artifact_available = Arc::new(AtomicBool::new(delayed));
     let canonical_author_available = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
     let delay_token = Arc::new(AtomicBool::new(false));
@@ -466,8 +501,15 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
                 Json(response)
             }
         }))
-        .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"), get(move || async move {
-            Json(metadata)
+        .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"), get({
+            let artifact_available = artifact_available.clone();
+            move || async move {
+                if artifact_available.load(Ordering::Acquire) {
+                    Json(metadata)
+                } else {
+                    Json(json!({"total_count": 0, "artifacts": []}))
+                }
+            }
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/attempts/1"), get({
             let response = later["attempt"].clone();
@@ -601,12 +643,12 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap()
             .to_owned()
     };
+    available.store(true, Ordering::Release);
+    let mut progress = completed.clone();
+    progress["action"] = json!("in_progress");
+    progress["workflow_run"]["status"] = json!("in_progress");
+    progress["workflow_run"]["conclusion"] = Value::Null;
     if delayed {
-        available.store(true, Ordering::Release);
-        let mut progress = completed.clone();
-        progress["action"] = json!("in_progress");
-        progress["workflow_run"]["status"] = json!("in_progress");
-        progress["workflow_run"]["conclusion"] = Value::Null;
         let mut unrelated = progress.clone();
         unrelated["workflow_run"]["path"] = json!(".github/workflows/build.yml");
         assert_eq!(
@@ -668,12 +710,43 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap();
         deliver_and_verify().await;
         assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
+        let terminal = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        assert!(!terminal.contains_key("receiptDueAt"));
+        assert!(!terminal.contains_key("verifiedReceipt"));
+        assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 0);
     } else {
+        canonical_author_available.store(true, Ordering::Release);
+        assert_eq!(
+            send_event(&progress).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        let advance_lease = async |reason: &str, retries| {
+            assert_eq!(pending_reason().await, reason);
+            let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
+            assert!(!saved.contains_key("verifiedReceipt"));
+            assert_eq!(saved.get_i32("receiptRetries").unwrap(), retries);
+            let due = *saved.get_datetime("receiptDueAt").unwrap();
+            assert!(due > DateTime::now());
+            assert!(due < *saved.get_datetime("expiresAt").unwrap());
+            assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 0);
+            check_verdict("unproved").await;
+            // Make the saved lease due without waiting in real time.
+            let advanced = inbox
+                .update_one(
+                    doc! {"_id": key.get_str("_id").unwrap(), "receiptDueAt": due},
+                    doc! {"$set": {"receiptDueAt": DateTime::now()}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(advanced.modified_count, 1);
+        };
+        available.store(false, Ordering::Release);
         deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "workflow_source_unavailable");
+        advance_lease("workflow_source_pending", 1).await;
         available.store(true, Ordering::Release);
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
+        assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
+        advance_lease("artifact_unavailable", 2).await;
+        artifact_available.store(true, Ordering::Release);
     }
 
     canonical_author_available.store(true, Ordering::Release);
@@ -688,9 +761,11 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     // The HTTP response precedes provider I/O. A fresh application can finish
     // the accepted attempt from MongoDB even when the installation API is slow.
     delay_token.store(true, Ordering::Release);
-    tokio::select! {
-        response = send_event(&completed) => assert_eq!(response.unwrap().status(), StatusCode::ACCEPTED),
-        _ = token_requested.notified() => panic!("webhook waited for GitHub before acknowledging"),
+    if delayed {
+        tokio::select! {
+            response = send_event(&completed) => assert_eq!(response.unwrap().status(), StatusCode::ACCEPTED),
+            _ = token_requested.notified() => panic!("webhook waited for GitHub before acknowledging"),
+        }
     }
     assert_eq!(history().await["status"], "unproved");
     let mut reopened = Application::new(
@@ -713,7 +788,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     };
     let (processed, ()) = tokio::join!(verify, unblock);
     assert_eq!(processed.unwrap(), 1);
-    deliver_and_verify().await;
+    check_verdict(verdict).await;
     let public = history().await;
     assert_eq!(public["status"], verdict);
     assert_eq!(public["proofs"][0]["verdict"], verdict);
@@ -736,6 +811,8 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap(),
         1
     );
+    deliver_and_verify().await;
+    assert_eq!(history().await, public);
 
     let mut failed = completed.clone();
     failed["workflow_run"]["run_attempt"] = json!(2);
@@ -799,7 +876,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let outcome = publish_receipt(&app, &duplicate, duplicate_citation)
         .await
         .unwrap();
-    save_receipt_status(inbox, duplicate_key.clone(), outcome)
+    save_receipt_status(inbox, duplicate_key.clone(), outcome, false)
         .await
         .unwrap();
     assert_eq!(history().await, settled);

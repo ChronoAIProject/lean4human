@@ -21,6 +21,7 @@ const INBOX_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
 const RECEIPT_BATCH_SIZE: usize = 8;
 const RECEIPT_LEASE_MS: i64 = 120_000;
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(75);
+const RECEIPT_MAX_RETRIES: i32 = 5;
 const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
@@ -640,7 +641,13 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
         let verification = tokio::time::timeout_at(deadline, process_saved(app, &saved)).await;
         match verification {
             Ok(Ok(outcome)) => {
-                save_receipt_status(inbox, claim.clone(), outcome).await?;
+                let retry = retry_receipt(&saved, lease, outcome);
+                save_receipt_status(inbox, claim.clone(), outcome, retry).await?;
+                if retry {
+                    // Keep the claimed due time as backoff. The existing
+                    // worker will pick up the attempt when the lease expires.
+                    continue;
+                }
                 if outcome.reason.is_some() {
                     // A concurrent replay may have archived a verified result
                     // while this worker was checking the provider.
@@ -668,6 +675,14 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
             .await?;
     }
     Ok(RECEIPT_BATCH_SIZE)
+}
+
+fn retry_receipt(saved: &Document, lease: DateTime, outcome: ReceiptStatus) -> bool {
+    outcome.reason.is_some_and(receipt::retryable)
+        && saved.get_i32("receiptRetries").unwrap_or_default() < RECEIPT_MAX_RETRIES
+        && saved
+            .get_datetime("expiresAt")
+            .is_ok_and(|expires| *expires > lease)
 }
 
 async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
@@ -760,7 +775,7 @@ async fn process(
             if signed_workflow.is_none() {
                 let mut update = key;
                 update.extend(binding);
-                save_receipt_status(inbox, update, outcome).await?;
+                save_receipt_status(inbox, update, outcome, false).await?;
             }
             return Ok(outcome);
         }
@@ -793,12 +808,20 @@ async fn process(
             }
         }
     }
-    let Some(access) = app
+    let access = match app
         .problem_provisioner
         .proof_access(&attempt.registration.installation_id, attempt.repository)
         .await
-    else {
-        return Ok(ReceiptStatus::pending("installation_read_unavailable"));
+    {
+        Ok(access) => access,
+        Err(error) => {
+            let reason = if error.http_status().is_some_and(receipt::temporary_status) {
+                "installation_read_temporarily_unavailable"
+            } else {
+                "installation_read_unavailable"
+            };
+            return Ok(ReceiptStatus::pending(reason));
+        }
     };
     let run = match attempt.fetch_run(&access).await {
         Ok(run) => run,
@@ -867,7 +890,7 @@ async fn process(
         let mut update = key;
         update.extend(binding);
         update.insert("workflowId", run.workflow_id.to_string());
-        save_receipt_status(inbox, update, outcome).await?;
+        save_receipt_status(inbox, update, outcome, false).await?;
     }
     Ok(outcome)
 }
@@ -898,6 +921,7 @@ async fn save_receipt_status(
     inbox: &Collection<Document>,
     mut update: Document,
     outcome: ReceiptStatus,
+    retry: bool,
 ) -> Result<()> {
     update.insert("receiptPublished", doc! {"$ne": true});
     let mut status = doc! {"receiptStatus": outcome.status};
@@ -908,6 +932,9 @@ async fn save_receipt_status(
         status.insert("receiptPublished", true);
     }
     let mut changes = doc! {"$set": status};
+    if retry {
+        changes.insert("$inc", doc! {"receiptRetries": 1});
+    }
     if outcome.reason.is_none() {
         changes.insert("$unset", doc! {"receiptReason": ""});
     }

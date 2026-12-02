@@ -79,6 +79,11 @@ impl From<FailureCode> for Failure {
 }
 
 impl Failure {
+    pub(crate) fn http_status(&self) -> Option<StatusCode> {
+        self.http_status
+            .and_then(|status| StatusCode::from_u16(status).ok())
+    }
+
     fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()

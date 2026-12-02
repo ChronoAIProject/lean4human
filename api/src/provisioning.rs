@@ -123,12 +123,12 @@ impl ProblemProvisioner {
         &self,
         installation: &str,
         repository: u64,
-    ) -> Option<ProofAccess<'_>> {
+    ) -> Result<ProofAccess<'_>, Failure> {
         self.github
-            .as_ref()?
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?
             .proof_access(installation, repository)
             .await
-            .ok()
     }
 
     pub(crate) fn configured(&self) -> bool {

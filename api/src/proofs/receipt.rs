@@ -38,6 +38,29 @@ query($suite:ID!) {
 
 pub(super) type Verification<T> = std::result::Result<T, &'static str>;
 
+pub(super) fn retryable(reason: &str) -> bool {
+    matches!(
+        reason,
+        "installation_read_temporarily_unavailable"
+            | "github_temporarily_unavailable"
+            | "workflow_source_pending"
+            | "artifact_upload_pending"
+            | "artifact_unavailable"
+    )
+}
+
+pub(super) fn temporary_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
 pub(super) fn is_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
     path == Some(PATH) && event == Some("pull_request")
 }
@@ -147,7 +170,7 @@ impl Attempt<'_> {
     }
 
     pub async fn capture_source(&self, app: &App, signed_workflow: u64) -> Result<StatusCode> {
-        let Some(access) = app
+        let Ok(access) = app
             .problem_provisioner
             .proof_access(&self.registration.installation_id, self.repository)
             .await
@@ -209,6 +232,9 @@ impl Attempt<'_> {
         }
         let suite = fetch_source(access, run).await?;
         let workflow = self.check_source_identity(run, &suite)?;
+        if workflow.run_attempt == self.attempt && workflow.file.is_none() {
+            return Err("workflow_source_pending");
+        }
         if workflow.run_attempt > self.attempt {
             if saved
                 .get_datetime("expiresAt")
@@ -390,10 +416,14 @@ impl Attempt<'_> {
         let mut steps = job.steps.iter().filter(|step| step.number == 10);
         let step = steps.next().ok_or("artifact_upload_unavailable")?;
         if steps.next().is_some()
-            || step.conclusion.as_deref() != Some("success")
             || step.name != "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
         {
             return Err("artifact_upload_unavailable");
+        }
+        match step.conclusion.as_deref() {
+            Some("success") => {}
+            None => return Err("artifact_upload_pending"),
+            Some(_) => return Err("artifact_upload_unavailable"),
         }
         let started = stamp(step.started_at.as_deref()).ok_or("artifact_upload_unavailable")?;
         let completed = stamp(step.completed_at.as_deref()).ok_or("artifact_upload_unavailable")?;
@@ -422,11 +452,13 @@ async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite
         "variables": {"suite": run.check_suite_node_id}
     }));
     let result: Graphql<SourceData> = json(source).await?;
+    if !result.errors.is_empty() {
+        return Err("workflow_source_unavailable");
+    }
     result
         .data
-        .filter(|_| result.errors.is_empty())
         .and_then(|data| data.node)
-        .ok_or("workflow_source_unavailable")
+        .ok_or("workflow_source_pending")
 }
 
 #[derive(Deserialize)]
@@ -599,12 +631,31 @@ fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
 }
 
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
-    let response = request.send().await.map_err(|_| "github_unavailable")?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| read_error(error, "github_unavailable"))?;
     if response.status() != StatusCode::OK {
-        return Err("github_unavailable");
+        return Err(read_status(response.status(), "github_unavailable"));
     }
     let bytes = bounded(response, MAX_JSON).await?;
     serde_json::from_slice(&bytes).map_err(|_| "invalid_github_response")
+}
+
+fn read_error(error: reqwest::Error, reason: &'static str) -> &'static str {
+    if error.is_timeout() || error.is_connect() || error.is_request() {
+        "github_temporarily_unavailable"
+    } else {
+        reason
+    }
+}
+
+fn read_status(status: StatusCode, reason: &'static str) -> &'static str {
+    if temporary_status(status) {
+        "github_temporarily_unavailable"
+    } else {
+        reason
+    }
 }
 
 async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
@@ -612,7 +663,11 @@ async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<
         return Err("github_response_too_large");
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "github_unavailable")? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "github_temporarily_unavailable")?
+    {
         if chunk.len() > limit - bytes.len() {
             return Err("github_response_too_large");
         }
@@ -634,9 +689,9 @@ async fn download(
         )
         .send()
         .await
-        .map_err(|_| "artifact_unavailable")?;
+        .map_err(|error| read_error(error, "artifact_download_failed"))?;
     if response.status() != StatusCode::FOUND {
-        return Err("artifact_unavailable");
+        return Err(read_status(response.status(), "artifact_download_failed"));
     }
     let url = response
         .headers()
@@ -655,9 +710,9 @@ async fn download(
         .get(url)
         .send()
         .await
-        .map_err(|_| "artifact_unavailable")?;
+        .map_err(|error| read_error(error, "artifact_download_failed"))?;
     if response.status() != StatusCode::OK {
-        return Err("artifact_unavailable");
+        return Err(read_status(response.status(), "artifact_download_failed"));
     }
     let bytes = bounded(response, MAX_ARCHIVE).await?;
     if bytes.len() != artifact.size_in_bytes
