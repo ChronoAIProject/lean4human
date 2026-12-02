@@ -1,67 +1,9 @@
 use super::*;
 
-const PROBLEMS: &str = "/api/v1/admin/problems";
+#[path = "publisher_auth.rs"]
+mod publisher_auth;
 
-#[tokio::test]
-async fn publishing_requires_browser_sign_in() {
-    let mut env = settings();
-    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
-    let app = Application::new(defaults(), &env).await.unwrap();
-    for (method, path) in [
-        (M::GET, PROBLEMS),
-        (M::POST, PROBLEMS),
-        (
-            M::POST,
-            "/api/v1/admin/problems/000000000000000000000001/publish",
-        ),
-        (
-            M::POST,
-            "/api/v1/admin/problems/000000000000000000000001/recover",
-        ),
-        (
-            M::POST,
-            "/api/v1/admin/problems/1/proof-attempts/2/1/replay",
-        ),
-    ] {
-        expect(&app, method, path, &HeaderMap::new(), json!({}), 401).await;
-    }
-    let full = expect(
-        &app,
-        M::GET,
-        "/api/openapi.json",
-        &HeaderMap::new(),
-        Value::Null,
-        200,
-    )
-    .await;
-    assert_eq!(
-        full["paths"][PROBLEMS]["post"]["security"],
-        json!([{"BrowserSession": []}])
-    );
-    assert_eq!(
-        full["paths"]["/api/v1/admin/problems/{id}/recover"]["post"]["security"],
-        json!([{"BrowserSession": []}])
-    );
-    assert_eq!(
-        full["paths"]["/api/v1/problems/{number}"]["get"]["operationId"],
-        "getProofProblem"
-    );
-    assert!(full["components"]["responses"]["AdminProblemUnavailable"].is_object());
-    let discovery = expect(
-        &app,
-        M::GET,
-        "/api/nyxid/openapi.json",
-        &HeaderMap::new(),
-        Value::Null,
-        200,
-    )
-    .await;
-    assert!(discovery["paths"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .all(|key| !key.starts_with(PROBLEMS)));
-}
+const PROBLEMS: &str = "/api/v1/admin/problems";
 
 fn fixture(title: &str) -> Value {
     json!({
@@ -80,6 +22,36 @@ fn fixture(title: &str) -> Value {
 
 async fn publish_revision(a: &App, h: &HeaderMap, path: &str, revision: i64, status: u16) -> Value {
     expect(a, M::POST, path, h, json!({"revision": revision}), status).await
+}
+
+fn enable_proxy(env: &mut Settings) {
+    env.extend(
+        [
+            ("NYXID_SERVICE_ID", "service"),
+            ("NYXID_JWT_ISSUER", "https://id.example"),
+            ("NYXID_JWKS_URL", "https://id.example/keys"),
+            ("NYXID_JWT_AUDIENCE", "portal"),
+        ]
+        .map(|(key, value)| (key.into(), value.into())),
+    );
+}
+
+fn agent(subject: &str, delegation: Option<&str>) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert(
+        "x-nyxid-identity-token",
+        signed(&json!({
+            "iss": "https://id.example", "aud": "portal", "sub": subject,
+            "nyx_service_id": "service", "iat": now(), "exp": now() + 60,
+            "jti": ObjectId::new().to_hex()
+        }))
+        .parse()
+        .unwrap(),
+    );
+    if let Some(token) = delegation {
+        h.insert("x-nyxid-delegation-token", token.parse().unwrap());
+    }
+    h
 }
 
 #[tokio::test]
@@ -210,7 +182,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "x-nyxid-identity-token",
         "not-a-browser-session".parse().unwrap(),
     );
-    expect(&app, M::POST, PROBLEMS, &proxy, fixture("Proxy"), 403).await;
+    assert_eq!(
+        expect(&app, M::POST, PROBLEMS, &proxy, fixture("Proxy"), 503).await,
+        json!({"error": "identity_not_configured"})
+    );
 
     let mut forged = fixture("Override");
     forged["number"] = json!("L4H-000001");
@@ -629,7 +604,7 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn publisher_callback_admits_an_admin_publication_to_the_anonymous_catalog() {
+async fn publisher_callback_admits_an_agent_publication_to_the_anonymous_catalog() {
     admin_publication(false).await;
 }
 
@@ -646,6 +621,14 @@ async fn admin_publication(interrupt_creation: bool) {
     }));
     let upstream = MockServer::start(
         Router::new()
+            .route("/keys", get(jwks))
+            .route(
+                "/api/v1/users/me/authorization",
+                get(|h: HeaderMap| async move {
+                    assert_eq!(h["authorization"], "Bearer agent-admin");
+                    Json(json!({"id": "agent-publisher", "is_active": true}))
+                }),
+            )
             .route(
                 "/oauth/userinfo",
                 get(|| async { Json(json!({"sub": "publisher-user"})) }),
@@ -662,6 +645,7 @@ async fn admin_publication(interrupt_creation: bool) {
     )
     .await;
     let mut env = settings();
+    enable_proxy(&mut env);
     env.extend(github::settings());
     env.insert(
         "GITHUB_WEBHOOK_SECRET".into(),
@@ -680,6 +664,9 @@ async fn admin_publication(interrupt_creation: bool) {
         let mut app = Application::new(defaults(), &env).await.unwrap();
         let state = Arc::get_mut(&mut app).unwrap();
         state.org_base = upstream.url.clone();
+        state
+            .identity
+            .test_key_url(upstream.url.join("keys").unwrap());
         state
             .problem_provisioner
             .set_test_origin(upstream.url.clone());
@@ -715,12 +702,49 @@ async fn admin_publication(interrupt_creation: bool) {
     }
     let lean_file =
         "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n";
-    let draft = expect(&app, M::POST, PROBLEMS, &h, content.clone(), 201).await;
+    let publish_agent = || agent("agent-publisher", Some("agent-admin"));
+    let draft_headers = if interrupt_creation {
+        h.clone()
+    } else {
+        publish_agent()
+    };
+    let draft = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &draft_headers,
+        content.clone(),
+        201,
+    )
+    .await;
     let id = draft["id"].as_str().unwrap();
     let path = format!("{PROBLEMS}/{id}");
     let publish = format!("{path}/publish");
     let recover = format!("{path}/recover");
     let public = format!("/api/v1/problems/{}", github::NUMBER);
+    let revision = if interrupt_creation {
+        1
+    } else {
+        let saved = expect(
+            &app,
+            M::PUT,
+            &path,
+            &publish_agent(),
+            json!({"revision": draft["revision"], "content": content}),
+            200,
+        )
+        .await;
+        assert_eq!(
+            expect(&app, M::GET, &path, &publish_agent(), Value::Null, 200).await,
+            saved
+        );
+        assert_eq!(
+            expect(&app, M::GET, PROBLEMS, &publish_agent(), Value::Null, 200).await["problems"][0]
+                ["id"],
+            id
+        );
+        saved["revision"].as_i64().unwrap()
+    };
     expect(&app, M::POST, &recover, &h, Value::Null, 409).await;
     let mut wrong_origin = h.clone();
     wrong_origin.insert("origin", "https://other.example".parse().unwrap());
@@ -728,9 +752,11 @@ async fn admin_publication(interrupt_creation: bool) {
     let event = publisher_completed(github::REPOSITORY);
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
     assert_eq!(deliver(&app, &event, secret).await, 204);
+    let mut saved_draft = draft.clone();
+    saved_draft["revision"] = json!(revision);
     assert_eq!(
         expect(&app, M::GET, &path, &h, Value::Null, 200).await,
-        draft
+        saved_draft
     );
     assert_eq!(github_state.lock().await.generate_calls, 0);
 
@@ -768,24 +794,33 @@ async fn admin_publication(interrupt_creation: bool) {
         assert_eq!(failed["repository"], Value::Null);
         failed
     } else {
-        publish_revision(&app, &h, &publish, 1, 200).await
+        publish_revision(&app, &publish_agent(), &publish, revision, 200).await
     };
     assert_eq!(published["id"], draft["id"]);
     assert_eq!(published["number"], format!("L4H-{:06}", github::NUMBER));
     drop(app);
 
     let restarted = connect().await;
-    let recovered = if interrupt_creation {
-        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
+    let recovery_headers = if interrupt_creation {
+        h.clone()
     } else {
-        published.clone()
+        publish_agent()
     };
+    let recovered = expect(
+        &restarted,
+        M::POST,
+        &recover,
+        &recovery_headers,
+        Value::Null,
+        200,
+    )
+    .await;
     assert_eq!(recovered["stage"], "provisioning");
     assert_eq!(recovered["provisioning"]["step"], "awaiting_target");
     assert!(recovered["provisioning"]["errorCode"].is_null());
     assert_eq!(recovered["id"], published["id"]);
     assert_eq!(recovered["number"], published["number"]);
-    assert_eq!(recovered["publishedRevision"], 1);
+    assert_eq!(recovered["publishedRevision"], revision);
     assert_eq!(
         recovered["repository"]["id"],
         github::REPOSITORY.to_string()
@@ -823,7 +858,7 @@ async fn admin_publication(interrupt_creation: bool) {
         recovered
     );
     assert_eq!(
-        publish_revision(&restarted, &h, &publish, 1, 200).await,
+        publish_revision(&restarted, &h, &publish, revision, 200).await,
         recovered
     );
     assert_eq!(github_state.lock().await.generate_calls, 1);
@@ -837,6 +872,14 @@ async fn admin_publication(interrupt_creation: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(saved.get_i64("number").unwrap(), github::NUMBER);
+    assert_eq!(
+        saved.get_str("publishedBy").unwrap(),
+        if interrupt_creation {
+            "publisher-user"
+        } else {
+            "agent-publisher"
+        }
+    );
     assert_eq!(
         saved
             .get_document("frozen")
@@ -1112,6 +1155,17 @@ async fn admin_publication(interrupt_creation: bool) {
         assert_eq!(page["problems"][0]["number"], number);
     }
     assert_eq!(github_state.lock().await.generate_calls, 1);
+    if !interrupt_creation {
+        let corrected = expect(
+            &restarted, M::PATCH, &format!("{path}/metadata"), &publish_agent(),
+            json!({"revision": ready["revision"], "title": "Adding zero on the right",
+                "subjects": ready["content"]["subjects"], "references": ready["content"]["references"]}),
+            200,
+        ).await;
+        assert_eq!(corrected["title"], "Adding zero on the right");
+        assert_eq!(corrected["number"], ready["number"]);
+        assert_eq!(corrected["repository"], ready["repository"]);
+    }
     restarted.store.db.drop().await.unwrap();
 }
 

@@ -29,11 +29,11 @@
       "get": {
         "summary": "List problems for publishing administrators",
         "operationId": "listAdminProblems",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The next page of summaries, including private stages.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblemsPage"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "400": {"description": "The pagination query is invalid."}
@@ -43,11 +43,11 @@
       "post": {
         "summary": "Create a private problem draft",
         "operationId": "createProblemDraft",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "201": {"description": "The saved draft starts at revision 1 and has no assigned number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "400": {"description": "Unsupported or invalid fields, including an attempt to assign a number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -62,11 +62,11 @@
       "get": {
         "summary": "Open a saved problem",
         "operationId": "readAdminProblem",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The current revision and editable content.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
@@ -75,11 +75,11 @@
       "put": {
         "summary": "Save a new revision of a private draft",
         "operationId": "saveProblemDraft",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The saved draft and its new revision.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -95,11 +95,11 @@
       "post": {
         "summary": "Freeze a saved draft revision and start repository provisioning",
         "operationId": "publishProblem",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The numbered publication and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -115,11 +115,11 @@
       "post": {
         "summary": "Resume provisioning for the original numbered publication by its internal ID",
         "operationId": "recoverProblemPublication",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and permanent number.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Recovery requires the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the problem has no frozen publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"}
@@ -131,11 +131,11 @@
       "patch": {
         "summary": "Correct the title, subjects, and references of a numbered problem",
         "operationId": "editProblemMetadata",
-        "security": [{"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The corrected display metadata and new revision. The frozen publication, repo and proof target retain their identities.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "NyxID browser sign-in or renewed organization access is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Writes require the browser origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -148,6 +148,19 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "NyxIDDelegation": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-NyxID-Delegation-Token",
+        "description": "Short-lived token injected by NyxID with account:read scope. The account must be active and match the signed subject. NyxID must confirm the account is a current administrator of the configured publishing organization."
+      },
+      "NyxIDForwardedBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "NyxID access token forwarded when the delegation header is absent. NyxID userinfo must match the signed subject and NyxID must confirm the current publishing organization administrator role."
+      }
+    },
     "responses": {
       "AdminProblemUnavailable": {
         "description": "Authorization or storage is unavailable, or the latest provisioning result could not be confirmed. In the latter case the response includes the last readable publication and error=provisioning_unavailable.",
