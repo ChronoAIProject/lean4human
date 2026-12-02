@@ -20,9 +20,9 @@
 
 | 负责方 | 已核对的情况 | 首版需要交付 |
 | --- | --- | --- |
-| 本仓 `the-omega-institute/lean4human` | 已有 React/TypeScript 网页、Rust/Axum API、MongoDB、NyxID 浏览器会话、当前组织角色查询及账户页。当前产品 SPEC 登记的是通用应用模板。 | 复用网页、权限和存储，实施时在现有 SPEC 和文件登记中加入题库、发布、绑定和贡献验收。发布组织的 NyxID ID 由部署指定。 [应用登记](../.chrono-harness/FILEMAP.zh.md) · [产品 SPEC](../spec/catalog.zh.md) |
-| 证明模板维护者 | 核对的 `main` 提交为 `e3a3dfe8be91431be4cf1116c318644a10bcaae4`。工作区、固定命题和正向证明门控分别在 #2、#3、#4 跟进。 | 提供可复用的逐题初始化入口、受保护的目标基线、证明编辑入口、可信的 `proved` 回执及查询方式。正式文件路径、检查名和回执格式以模板交付为准。 [已核对版本](https://github.com/the-omega-institute/lean4human-prover-template/tree/e3a3dfe8be91431be4cf1116c318644a10bcaae4) · [#2](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [#3](https://github.com/the-omega-institute/lean4human-prover-template/issues/3) · [#4](https://github.com/the-omega-institute/lean4human-prover-template/issues/4) |
-| GitHub App 与组织 | 2026-12-02 核对的公开元数据显示模板 `is_template=false`，`lean4human` App 的 `events=[]`。App ID 为 `6015688`，目标安装 ID 由维护者提供，为 `188026911`。 | 模板维护者启用 Template repository。App 管理者配置用户授权回调、webhook 地址和订阅。首次联调以安装令牌核对目标组织、有效授权、新仓覆盖范围和真实事件投递。 [模板元数据](https://api.github.com/repos/the-omega-institute/lean4human-prover-template) · [App 元数据](https://api.github.com/apps/lean4human) · [安装设置](https://github.com/organizations/lean4human/settings/installations/188026911) |
+| 本仓 `the-omega-institute/lean4human` | 已有 React/TypeScript 网页、Rust/Axum API、MongoDB、NyxID 浏览器会话、当前组织角色查询及账户页。产品 SPEC 已登记题目发布、公开题库、绑定与贡献。 | 在实际发布组织上验收编号题目的初始化、公开访问及证明回执。发布组织的 NyxID ID 由部署指定。 [应用登记](../.chrono-harness/FILEMAP.zh.md) · [产品 SPEC](../spec/catalog.zh.md) |
+| 证明模板维护者 | 已核对模板的 `main` 登记版本 `a303e47a6fb6b9cd6970b4e58124ec56117e877d`。其组织必需工作流 `.github/workflows/paper-proof-decision.yml` 固定到独立源码提交 `f5b1fd587d89d5092e2698ada59e0aab38637fac`。 | 在实际题目仓验收固定目标、必需工作流及可追溯到原始运行的 `proved` 回执。 [模板 main 的登记](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [固定工作流源码](https://github.com/the-omega-institute/lean4human-prover-template/blob/f5b1fd587d89d5092e2698ada59e0aab38637fac/.github/workflows/paper-proof-decision.yml) · [#2](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [#3](https://github.com/the-omega-institute/lean4human-prover-template/issues/3) · [#4](https://github.com/the-omega-institute/lean4human-prover-template/issues/4) |
+| GitHub App 与组织 | 模板已启用 Template repository。账户绑定复用现有 `lean4human` GitHub App 的 OAuth 配置。生产门户已部署逐仓签名 webhook 的配置和接收路径。App ID 为 `6015688`，目标安装 ID 为 `188026911`。 | 在试点核对安装对新仓的覆盖、实际投递和用户绑定。逐仓 webhook 使用现有安装权限。 [模板元数据](https://api.github.com/repos/the-omega-institute/lean4human-prover-template) · [App 元数据](https://api.github.com/apps/lean4human) · [安装设置](https://github.com/organizations/lean4human/settings/installations/188026911) |
 
 ## 管理员点击发布后
 
@@ -34,7 +34,7 @@
 
 ## GitHub 绑定与贡献归属
 
-用户在已登录的账户页发起 GitHub App 的用户授权。API 将短时单次 `state` 和 PKCE 绑定到当前站内会话，回调时核对会话和授权码，再用用户 token 请求 `GET /user`。保存 NyxID 签发方和主体、GitHub 数字用户 ID，以及用于展示的 login。两侧都设唯一约束，绑定冲突时保护原关系。取得 ID 后即可结束使用该用户 token。App 私钥、用户授权的 client secret 和 webhook secret 分别配置到 API 服务端的密钥存储。[GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) · [现有浏览器登录](../api/oauth.zh.md)
+用户在已登录的账户页通过现有 `lean4human` GitHub App 发起用户授权。API 将短时单次 `state` 和 PKCE 绑定到当前站内会话，回调时核对会话和授权码，再用用户 token 请求 `GET /user`。保存 NyxID 签发方和主体、GitHub 数字用户 ID，以及用于展示的 login。两侧都设唯一约束，绑定冲突时保护原关系。取得 ID 后即可结束使用该用户 token。API 服务端分别保存 App 私钥、用户授权的 client secret 和 webhook secret。[GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) · [现有浏览器登录](../api/oauth.zh.md)
 
 网站从 GitHub 的 PR 对象取得**作者数字 ID**，按这个 ID 关联当前绑定。用户先提交、之后注册时也能看到历史贡献，GitHub 改名后仍能匹配。解绑后解除站内关联，公开的 PR 和原 GitHub 署名保留。账户页按 PR 展示贡献，每条链接到实际通过的提交。
 
@@ -49,7 +49,7 @@
 | 验证结论 | 模板登记的可信工作流和原始回执 | 核对产生回执的运行、验证环境及正向结论 `proved`。普通构建成功、跳过检查或另一命题的回执均不满足条件。 |
 | 贡献来自谁 | 运行关联的 PR、题目仓中的 PR 对象和 GitHub 作者 ID | 将署名关联到该次运行对应的 PR。若作者关联暂缺，先展示已验证的证明，取得身份后补上署名。 |
 
-App 订阅模板证明 CI 的完成事件。使用 GitHub Actions 时，订阅 `workflow_run` 并处理 `action=completed`。API 校验请求体签名、安装 ID 和仓库 ID，持久登记 delivery ID，再按 run ID 和运行尝试编号读取原始回执。PR 开放期间就能完成这条路径。漏收事件可按运行标识重放同一处理流程。[GitHub webhook 事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [验证 webhook 签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+发布时，门户在已核验的题目仓配置启用的 `workflow_run` webhook，向生产站点的 `/api/github/webhook` 投递签名事件。API 对 `action=completed` 校验请求体签名，并按仓库 ID 找到登记的安装与固定目标。事件如果带有安装 ID，也须与登记一致。API 持久保存运行及尝试编号，供回执处理读取原始运行。PR 开放期间即可处理。漏收事件可按运行标识重放同一处理流程。[GitHub webhook 事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [验证 webhook 签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 按题目仓 ID、目标摘要和证明提交 SHA 唯一保存已验证的证明，记录可信运行、验证时间及必要回执字段。只要该目标存在一条有效证明记录，题目就显示「已证明」。同一提交的重复通知或重跑只计一次。若多个 PR 引用同一份证明，可分别关联 PR，题目页按提交展示一次。账户页按已关联的 GitHub 作者展示贡献。
 
@@ -61,21 +61,21 @@ App 订阅模板证明 CI 的完成事件。使用 GitHub Actions 时，订阅 `
 | 账号绑定、证明记录 | 保存账号映射、固定目标下通过的提交及其 CI 回执、关联 PR 和作者。Webhook 接收记录同时承载处理状态，处理成功且超出重送窗口后可清理。未解决的失败保留至恢复。 | 题目状态、账户页、证明署名、重送与恢复。 |
 | 公共 API | 建议 `GET /api/v1/problems` 支持编号、标题、状态和分页。`GET /api/v1/problems/{number}` 返回目标、仓库和已验证的证明。 | 匿名访客与前端。 |
 | 发布 API | 在 `/api/v1/admin/problems` 下创建及修订草稿，针对固定草稿版本发起发布、读取进度、恢复失败步骤。所有写入复用现有会话、来源及角色检查。 | 管理员。 |
-| 账号与事件 API | 在现有账户页增加 GitHub 绑定、回调、解绑和我的贡献。新增 `POST /api/github/webhook` 接收 App 事件。 | GitHub 用户授权、App、参与者。 |
+| 账号与事件 API | 在现有账户页增加 GitHub 绑定、回调、解绑和我的贡献。`POST /api/github/webhook` 接收逐仓签名事件。 | GitHub 用户授权、题目仓、参与者。 |
 
-三类 GitHub 操作分开授权。建仓 API 支持安装 token 加仓库 `Repository creation: write` 与 `Contents: read`，也支持 `Administration: write` 与 `Contents: read`。初始化需要目标仓内容写权限。读取 PR、工作流或检查用各自的读权限。App 公开声明的权限范围较广，部署时按操作收窄签发的 token，实际以安装授权为准。用户绑定只走用户授权流程。题目仓的证明作业无需持有组织安装私钥。[GitHub App 权限表](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)
+建仓使用安装令牌的 `Repository creation: write` 和 `Contents: read`。配置逐仓 webhook 时另签只限该仓且授予 `Webhooks: write` 的安装令牌。初始化需要目标仓内容写权限。读取 PR、工作流或检查用各自的读权限。App 按操作收窄签发的令牌。用户绑定只走现有 App 的用户授权流程。题目仓的证明作业使用工作流自己的权限。[GitHub App 权限表](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)
 
 ## 实施顺序与验收
 
 | 交付批次 | 可并行的工作和依赖 | 看得见的验收结果 |
 | --- | --- | --- |
 | 1 · 题库与发布表单 | 本仓接入 SPEC、数据约束、权限、题库/详情和发布状态。与模板的工作区、目标和 CI 开发并行。 | 匿名可读已发布题。普通成员调用发布 API 被拒绝。管理员能保存并预览草稿，草稿不会出现在公共列表。 |
-| 2 · 一键生成可解题仓 | 对接模板初始化输入/输出。启用模板标记，在真实目标安装上验收一次。 | 管理员点击发布得到一个题号、一个公开仓库。访客从题库进入，能定位同一条 Lean 命题和可编辑的证明入口。双击发布、创建后中断再恢复均指向同一仓。 |
-| 3 · 绑定 GitHub | 可与批次 2 和模板 CI 并行。配置 App 用户授权回调及 client secret。 | 两个站内账户无法同时绑定同一 GitHub ID。用户改名后仍能匹配。未绑定的参与者仍可 fork 和发 PR。 |
+| 2 · 一键生成可解题仓 | 对接模板初始化输入/输出，使用已启用的模板和现有 GitHub App 安装进行真实建仓验收。 | 管理员点击发布得到一个题号、一个公开仓库。访客从题库进入，能定位同一条 Lean 命题和可编辑的证明入口。双击发布、创建后中断再恢复均指向同一仓。 |
+| 3 · 绑定 GitHub | 复用现有 App OAuth，在生产回调上验收绑定及解绑。 | 两个站内账户无法同时绑定同一 GitHub ID。用户改名后仍能匹配。未绑定的参与者仍可 fork 和发 PR。 |
 | 4 · CI 自动认定已证明并署名 | 对接模板 #4 的正向证明回执，以实际 fork PR 验证运行完成事件、证明提交和作者关联。 | 外部用户提交正确证明，PR 仍开放时题目即显示「已证明」。后来提交失败版本并关闭 PR，题目仍链接到原成功提交。延迟或重送同一回执，署名只出现一次。用户事后绑定也能看到贡献。另一道待证题只收到通用构建成功或改题后自证的结果时，仍显示「待证明」。 |
 
 首发的演示可以用「对任意自然数 `n`，有 `n + 0 = n`」验证整条路径。另选一道真正开放的研究命题作为首批内容，读者就能同时看到一份可模仿的成功提交和一道可参加的题。实现者在本仓用 TypeScript 验证页面/API 行为，用 Rust 模拟 GitHub/OAuth 的成功、失败和乱序响应。真实组织建仓、fork PR、证明回执及署名则用试点的原始 GitHub 对象验收。
 
-站点优先部署到 NyxID 组织 `lean4human` 的 `apps/lean4human`。部署证据表明该组织无法承载应用时，使用上游模板所在的 `chronoai` 组织和 `apps` 项目，在独立的 `lean4human` 应用上验证网页、API 和数据库。持续部署跟随实际验收的组织与应用。[首次上线](https://github.com/the-omega-institute/lean4human/issues/12) · [持续部署](https://github.com/the-omega-institute/lean4human/issues/13)
+生产持续部署已回退到 NyxID 的 `chronoai/apps/lean4human`。首选的 `lean4human` 组织完成初次上线后，该组织无法通过 chrono-cd 连接签发持续部署所需的受限密钥。现在 `dev` 发布和线上试点均使用回退站点，GitHub 账户绑定使用该站的 `/api/auth/github/callback`。[生产门户](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems) · [首次上线与回退 #12](https://github.com/the-omega-institute/lean4human/issues/12#issuecomment-7328775641) · [持续部署 #13](https://github.com/the-omega-institute/lean4human/issues/13)
 
 第一阶段交付管理员发题、自动建仓和公开接题，需要模板提供可用的初始化入口。绑定 GitHub 可同步开发。第二阶段在真实新仓接通证明 CI 的完成事件和回执，启用题目状态自动更新及贡献署名。后续由真实参与情况决定是否加入提题、共同署名或积分。

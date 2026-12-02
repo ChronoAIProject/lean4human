@@ -1,18 +1,24 @@
-# Chrono App Template
+# Lean4Human
 
 **English** · [简体中文](README.zh.md)
 
-Build a Nyx app from this GitHub template. The developer center shows how to connect browser sign-in and agent identity, customize the interface, and publish your own site through chrono-cd. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Use this template](https://github.com/ChronoAIProject/chrono-app-template/generate) · [Open the developer center](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers) · [中文开发者中心](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers)
+Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/#problems) · [中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems)
 
-[Quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/quickstart) · [API, identity and Assistant](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/identity) · [Architecture and data](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/architecture) · [Deploy and verify](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/deployment)
+When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **View repository** or **Open proof file**. Follow the problem repository’s instructions to fork it, edit the proof and open a GitHub pull request.
+
+The catalog is live. The first public problem and a verified proof submission are milestones for the initial release. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Release roadmap #4](https://github.com/the-omega-institute/lean4human/issues/4) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
+
+## Portal development
+
+Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers/quickstart) · [API, identity and Assistant](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/identity) · [Architecture and data](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/architecture) · [Deploy and verify](https://lean4human-chronoai.apps.nyxid.ai/en/#developers/deployment)
 
 ## Runtime architecture
 
 The architecture guide follows requests from the browser through chrono-cd to the API, NyxID and MongoDB. It explains ReplayGuard and compares MongoDB CRUD, ordered actor commands, and indexed MongoDB and Elasticsearch read models. [Request routing and recovery](docs/architecture.md#runtime-architecture) · [Storage and scaling](docs/architecture.md#choosing-storage-and-scaling-the-service)
 
-## Run your own app
+## Run Lean4Human locally
 
-Choose **Use this template → Create a new repository** and clone the new repository. Install rustup, Node.js 24 LTS, npm and mise. Cargo uses the toolchain pinned in `api/rust-toolchain.toml`. Run the following commands at the repository root.
+Clone this repository or your fork. Install rustup, Node.js 24 LTS, npm and mise. Cargo uses the toolchain pinned in `api/rust-toolchain.toml`. Run the following commands at the repository root.
 
 ```sh
 mise trust
@@ -33,7 +39,7 @@ The API enables the widget by default. Set `NYX_ASSISTANT_ENABLED=false` to turn
 
 ## Try the discussion spaces
 
-Open **Discussions** to browse public threads without signing in. Sign in on the **Account** page to start a personal discussion, change its visibility or reply to a public thread, including one published by another organization. In the organization space, members can start internal threads. An administrator controls publication. Comments added to a restricted thread keep their original audience until they are removed. The API enforces that rule on every write. [Live discussions](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#discussions) · [Permissions and storage](api/README.md#discussion-spaces)
+Open **Discussions** to browse public threads without signing in. Sign in on the **Account** page to start a personal discussion, change its visibility or reply to a public thread, including one published by another organization. In the organization space, members can start internal threads. An administrator controls publication. Comments added to a restricted thread keep their original audience until they are removed. The API enforces that rule on every write. [Live discussions](https://lean4human-chronoai.apps.nyxid.ai/en/#discussions) · [Permissions and storage](api/README.md#discussion-spaces)
 
 ## Choose a layout and palette
 
@@ -44,13 +50,15 @@ Open **Discussions** to browse public threads without signing in. Sign in on the
 | Focus | A single task or reading column |
 | ChronoAI editorial (`corporate`) | A split masthead and a resource index for a company or team |
 
-Open **Interface studio** and combine a layout with **NyxID** (violet on obsidian), **Metaverse CMA** (lime on graphite) or **ChronoAI** (brand blue, black and white). Preview desktop and mobile sizes. The browser keeps the draft. Use **Export config** to replace the repository's `app.config.json`, set `name` to your app's name and commit. The next API image publishes these defaults for all visitors. [Try the studio](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#studio)
+Open **Interface studio** and combine a layout with **NyxID** (violet on obsidian), **Metaverse CMA** (lime on graphite) or **ChronoAI** (brand blue, black and white). Preview desktop and mobile sizes. The browser keeps the draft. Use **Export config** to replace the repository's `app.config.json`, set `name` to your app's name and commit. The next API image publishes these defaults for all visitors. [Try the studio](https://lean4human-chronoai.apps.nyxid.ai/en/#studio)
 
 ![Interface studio showing a responsive layout preview](docs/studio.webp)
 
 ## Deploy through chrono-cd
 
-1. Open **Actions → Publish Nyx app** in your new repository. Enter a project and app name. Leave the organization empty for a personal app, or enter your organization's NyxID UUID.
+Lean4Human production deploys from `dev` to `chronoai/apps/lean4human`. Use the steps below for a separate deployment. [Production deployment #13](https://github.com/the-omega-institute/lean4human/issues/13)
+
+1. Open **Actions → Publish Nyx app** in the repository for that deployment. Enter a project and app name. Leave the organization empty for a personal app, or enter your organization's NyxID UUID.
 2. In the successful run's **Summary**, follow the commands to sign in, download the manifests and create the app. Private GHCR packages require pull access.
 3. Open the `url` in the response. Check the status command in the Summary for `phase: ready`, ready service replicas and a serving route.
 

@@ -1,12 +1,16 @@
-# Chrono App Template
+# Lean4Human
 
 [English](README.md) · **简体中文**
 
-开发者可以在示例站的开发者中心查看浏览器登录、Agent 身份、布局工作室和发布流程，再从模板创建自己的 Nyx 应用。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[打开开发者中心](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers) · [English developer center](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/#developers) · [预览布局与配色](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#studio) · [用此模板创建仓库](https://github.com/ChronoAIProject/chrono-app-template/generate)
+Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems) · [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/#problems)
 
-![界面工作室的响应式布局预览](docs/studio.webp)
+题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**查看仓库**或**打开证明文件**。按该仓库的说明 fork、编辑证明，并在 GitHub 提交 PR。
 
-[快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/quickstart) · [API、身份与助手](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/identity) · [架构与数据](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/architecture) · [部署与验证](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/deployment)
+题库已上线。首道公开题目和经验证的证明提交仍是首版验收目标。参与门户开发可以在本仓提交 Issue 或 PR。[首版路线图 #4](https://github.com/the-omega-institute/lean4human/issues/4) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
+
+## 门户开发
+
+Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#developers/quickstart) · [API、身份与助手](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/identity) · [架构与数据](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/architecture) · [部署与验证](https://lean4human-chronoai.apps.nyxid.ai/zh/#developers/deployment)
 
 ## 运行时架构
 
@@ -14,18 +18,18 @@
 
 ## 本地启动
 
-在 GitHub 点击 **Use this template → Create a new repository**，克隆自己的新仓库。准备 rustup、Node.js 24 LTS、npm 和 mise 后，在仓库根目录执行：
+克隆本仓库或你的 fork。准备 rustup、Node.js 24 LTS、npm 和 mise 后，在仓库根目录运行以下命令。
 
 ```sh
 mise trust
 mise run app-dev
 ```
 
-首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/>，进入**界面工作室**。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 会把请求转给 3001 端口的 API。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
+首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/> 即可进入题库。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 会把请求转给 3001 端口的 API。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
 
 ## 使用讨论区
 
-打开**讨论区**可直接浏览公开话题。登录**账号**后可以发起个人话题、调整可见范围，或回复公开话题，包括其他组织发布的公开话题。组织成员可以发起内部讨论，发布为公开由组织管理员决定。受限话题已有的评论受到保护，删除这些评论前无法将话题改为公开。API 会在写入时核对权限。[在线讨论区](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#discussions) · [权限与存储](api/README.zh.md#讨论空间)
+打开**讨论区**可直接浏览公开话题。登录**账号**后可以发起个人话题、调整可见范围，或回复公开话题，包括其他组织发布的公开话题。组织成员可以发起内部讨论，发布为公开由组织管理员决定。受限话题已有的评论受到保护，删除这些评论前无法将话题改为公开。API 会在写入时核对权限。[在线讨论区](https://lean4human-chronoai.apps.nyxid.ai/zh/#discussions) · [权限与存储](api/README.zh.md#讨论空间)
 
 ## 选布局和配色
 
@@ -36,11 +40,15 @@ mise run app-dev
 | 专注阅读（Focus） | 在窄幅单栏中阅读并完成一项任务 |
 | ChronoAI 编辑式布局（`corporate`） | 企业或团队的分栏刊头与资源索引 |
 
-在 **界面工作室** 任意搭配布局与 **NyxID**（紫色、黑曜石底）、**Metaverse CMA**（青柠色、石墨灰底）或 **ChronoAI**（品牌蓝、黑与白），可切换桌面与手机预览。浏览器会记住草稿。点击**导出配置**，用下载的文件替换仓库根目录的 `app.config.json`，把 `name` 改为应用名并提交。首页按该文件显示给所有访客。线上默认值随下一次 API 镜像发布生效。
+在 **界面工作室** 任意搭配布局与 **NyxID**（紫色、黑曜石底）、**Metaverse CMA**（青柠色、石墨灰底）或 **ChronoAI**（品牌蓝、黑与白），可切换桌面与手机预览。浏览器会记住草稿。点击**导出配置**，用下载的文件替换仓库根目录的 `app.config.json`，把 `name` 改为应用名并提交。首页按该文件显示给所有访客。线上默认值随下一次 API 镜像发布生效。[预览布局与配色](https://lean4human-chronoai.apps.nyxid.ai/zh/#studio)
+
+![界面工作室的响应式布局预览](docs/studio.webp)
 
 ## 部署到 chrono-cd
 
-1. 在**自己的仓库**运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
+Lean4Human 生产环境从 `dev` 发布到 `chronoai/apps/lean4human`。以下步骤适用于单独部署的实例。[生产持续部署 #13](https://github.com/the-omega-institute/lean4human/issues/13)
+
+1. 在该部署对应的仓库运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
 3. 在响应的 `url` 打开站点，用 Summary 的状态命令确认 `phase` 为 `ready`。以后发布同一个目标时，使用 Summary 中更新两个镜像的命令。[完整部署步骤、私有镜像与回退](infra/chrono-cd/README.zh.md)
 
@@ -50,7 +58,7 @@ mise run app-dev
 
 按调用者选择浏览器登录、助手授权或代理服务接入。[中文身份指南](docs/identity.zh.md) · [English identity guide](docs/identity.md)
 
-- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[体验登录](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/#account) · [OAuth 接入](api/oauth.zh.md)
+- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human-chronoai.apps.nyxid.ai/zh/#account) · [OAuth 接入](api/oauth.zh.md)
 - 将站点的 `/api/nyxid/openapi.json` 注册为 NyxID 自定义服务，授权的 Agent 即可调用 `getAppConfig` 和 `getMyIdentity`。[注册自己的服务](api/README.zh.md)
 
 ## 使用 Nyx Assistant
@@ -69,7 +77,7 @@ API 默认启用助手。设置 `NYX_ASSISTANT_ENABLED=false` 可以关闭挂件
 | [api/src/main.rs](api/src/main.rs) | HTTP 接口。公开配置和健康探针开箱可用 |
 | [NyxID 接入说明](api/README.zh.md) | 通过 OpenAPI 登记自己的服务并调用受保护的 `GET /api/v1/me` |
 
-维护这个模板时，运行 `mise run harness-setup` 安装所选工程工具并绑定当前 origin 和默认分支。新仓首次安装、工具选装、PR 提醒和 Dependabot 用法见[工程工具说明](.chrono-harness/USAGE.zh.md)。应用验收与文件职责见[产品规范](spec/catalog.zh.md)和[登记表](.chrono-harness/FILEMAP.zh.md)。
+维护本仓时，运行 `mise run harness-setup` 安装所选工程工具并绑定当前 origin 和默认分支。新仓首次安装、工具选装、PR 提醒和 Dependabot 用法见[工程工具说明](.chrono-harness/USAGE.zh.md)。应用验收与文件职责见[产品规范](spec/catalog.zh.md)和[登记表](.chrono-harness/FILEMAP.zh.md)。
 
 ## 添加语言
 
