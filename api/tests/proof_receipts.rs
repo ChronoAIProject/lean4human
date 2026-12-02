@@ -1497,9 +1497,12 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "retry",
         "stale_base",
         "stale_head",
+        "advanced_head",
         "maintenance",
         "late_activity",
         "wrong_tree",
+        "wrong_ancestor",
+        "permission_repaired",
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -1541,6 +1544,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     assert_eq!(input["context"], provisioning::PROOF_GATE_CONTEXT);
                     assert_eq!(input["target_url"], format!("https://github.com/{SLUG}/actions/runs/{RUN}/attempts/1"));
                     let prior = posts.fetch_add(1, Ordering::Relaxed);
+                    if prior == 0 && scenario == "permission_repaired" { return StatusCode::FORBIDDEN.into_response(); }
                     return if prior == 0 { StatusCode::BAD_GATEWAY } else { StatusCode::CREATED }.into_response();
                 }
                 assert_eq!(auth.as_deref(), Some("Bearer read-token"));
@@ -1556,13 +1560,15 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     "/branches/main" => json!({"name":"main","protected":true,
                         "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { LATER_HEAD } else { BASE }}}),
                     "/activity" => {
-                        assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=1"));
+                        assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"));
                         json!([{"ref":MAIN_REF,"before":TREE,"after":BASE,"timestamp":
                             if scenario == "late_activity" { "2026-12-01T23:41:00Z" } else { "2026-12-01T23:39:00Z" }}])
                     }
                     "/pulls/4" => {
                         let mut pull = canonical;
-                        if stale.load(Ordering::Relaxed) && scenario == "stale_head" {
+                        if stale.load(Ordering::Relaxed)
+                            && matches!(scenario, "stale_head" | "advanced_head")
+                        {
                             pull["head"]["sha"] = json!(LATER_HEAD);
                         }
                         pull
@@ -1572,7 +1578,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         "parents":[{"sha":BASE},{"sha":HEAD}]}),
                     path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
                     path if path == format!("/compare/{BASE}...{HEAD}") =>
-                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE}}),
+                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { BASE }}}),
                     path if path == format!("/contents/{PROOF_WORKFLOW}") => {
                         assert_eq!(query, Some(format!("ref={BASE}")));
                         return include_bytes!("fixtures/mathesis/paper-proof.yml").as_slice().into_response();
@@ -1614,6 +1620,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             .unwrap();
         let key = doc! {"_id": attempt(&registration()).key()};
         let inbox = app.store.proof_attempts().await.unwrap();
+        if scenario == "advanced_head" {
+            stale.store(true, Ordering::Relaxed);
+        }
         let mut event = completed_event(1);
         event["workflow_run"]["path"] = json!(PROOF_WORKFLOW);
         event["workflow_run"]["event"] = json!("pull_request_target");
@@ -1642,13 +1651,45 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
             }
-            "wrong_tree" => {
+            "wrong_tree" | "wrong_ancestor" => {
                 assert!(initial.contains_key("verifiedReceipt"));
                 assert_eq!(
                     initial.get_str("mergeStatus").unwrap(),
-                    "merge_candidate_mismatch"
+                    if scenario == "wrong_ancestor" {
+                        "merge_head_behind_base"
+                    } else {
+                        "merge_candidate_mismatch"
+                    }
                 );
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
+            }
+            "permission_repaired" => {
+                assert_eq!(
+                    initial.get_str("mergeStatus").unwrap(),
+                    "merge_status_unavailable"
+                );
+                let binding = registration();
+                let original = attempt(&binding);
+                queue_archived_merge_replay(&app, &original).await.unwrap();
+                queue_archived_merge_replay(&app, &original).await.unwrap();
+                assert_eq!(process_pending(&app).await.unwrap(), 1);
+                let repaired = inbox.find_one(key.clone()).await.unwrap().unwrap();
+                assert_eq!(repaired.get_str("mergeStatus").unwrap(), "success");
+                assert_eq!(posts.load(Ordering::Relaxed), 2);
+                assert_eq!(downloads.load(Ordering::Relaxed), 1);
+            }
+            "advanced_head" => {
+                assert!(initial.contains_key("verifiedReceipt"));
+                assert_eq!(
+                    initial.get_str("mergeStatus").unwrap(),
+                    "merge_candidate_stale"
+                );
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+                let history =
+                    receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
             }
             _ => {
                 assert!(initial.contains_key("verifiedReceipt"));

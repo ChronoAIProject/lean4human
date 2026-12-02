@@ -300,11 +300,8 @@ impl Attempt<'_> {
             let canonical = self.fetch_pull(access, number).await?;
             self.check_canonical_pull(run, &evidence.identity, &canonical)?;
             if run.topic_workflow() {
-                if canonical.pull.base.sha != evidence.identity.base
-                    || canonical.pull.head.sha != evidence.identity.head
-                    || pull.is_some_and(|original| original.id != canonical.pull.id)
-                {
-                    return Err("canonical_pull_revision_mismatch");
+                if pull.is_some_and(|original| original.id != canonical.pull.id) {
+                    return Err("canonical_pull_request_mismatch");
                 }
                 self.check_topic_source(access, run).await?;
                 topic = Some(TopicProof {
@@ -357,22 +354,27 @@ impl Attempt<'_> {
         let baseline = self.registration.baseline_sha.as_str();
         let created = stamp(run.created_at.as_deref()).ok_or("run_creation_time_unavailable")?;
         let prefix = format!("repos/{}", self.slug);
-        let (activity, workflow) = tokio::try_join!(
+        let (activity, workflow, _) = tokio::try_join!(
             json::<Vec<MainActivity>>(
                 access
                     .request(Method::GET, &format!("{prefix}/activity"))
-                    .query(&[("ref", MAIN_REF), ("direction", "desc"), ("per_page", "1")])
+                    .query(&[
+                        ("ref", MAIN_REF),
+                        ("direction", "desc"),
+                        ("per_page", "100")
+                    ])
             ),
             raw_workflow(access, &prefix, baseline),
+            self.protected_main(access),
         )?;
         check_main_activity(&activity, baseline, created)?;
         if hash(&workflow) != PROOF_WORKFLOW_DIGEST {
             return Err("topic_workflow_pin_mismatch");
         }
-        self.current_main(access).await
+        Ok(())
     }
 
-    async fn current_main(&self, access: &ProofAccess<'_>) -> Verification<()> {
+    async fn protected_main(&self, access: &ProofAccess<'_>) -> Verification<String> {
         let prefix = format!("repos/{}", self.slug);
         let (repo, main) = tokio::try_join!(
             json::<Value>(access.request(Method::GET, &prefix)),
@@ -384,11 +386,14 @@ impl Attempt<'_> {
             || repo["private"] != false
             || main["name"] != "main"
             || main["protected"] != true
-            || main["commit"]["sha"] != self.registration.baseline_sha
         {
             return Err("topic_main_mismatch");
         }
-        Ok(())
+        main["commit"]["sha"]
+            .as_str()
+            .filter(|value| sha(value))
+            .map(str::to_owned)
+            .ok_or("topic_main_mismatch")
     }
 
     pub async fn publish_merge_status(
@@ -438,8 +443,11 @@ impl Attempt<'_> {
         {
             return Err("merge_head_behind_base");
         }
-        let (_, current) =
-            tokio::try_join!(self.current_main(access), self.fetch_pull(access, number))?;
+        let (main, current) =
+            tokio::try_join!(self.protected_main(access), self.fetch_pull(access, number))?;
+        if main != *base {
+            return Err("topic_main_mismatch");
+        }
         topic.check(&current, self, number, head)?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
@@ -773,18 +781,25 @@ fn check_main_activity(
     baseline: &str,
     created: OffsetDateTime,
 ) -> Verification<()> {
-    match activity {
-        [] => Err("main_activity_pending"),
-        [row]
-            if row.reference == MAIN_REF
-                && sha(&row.before)
-                && row.after == baseline
-                && stamp(Some(&row.timestamp)).is_some_and(|timestamp| timestamp < created) =>
-        {
-            Ok(())
-        }
-        _ => Err("main_activity_mismatch"),
+    if activity.is_empty() {
+        return Err("main_activity_pending");
     }
+    // GitHub returns ref updates newest first. Read only the history needed to
+    // establish which revision was current at the original event.
+    for row in activity {
+        let time = stamp(Some(&row.timestamp)).ok_or("main_activity_mismatch")?;
+        if row.reference != MAIN_REF || !sha(&row.before) || !sha(&row.after) || time == created {
+            return Err("main_activity_mismatch");
+        }
+        if time < created {
+            return if row.after == baseline {
+                Ok(())
+            } else {
+                Err("main_activity_mismatch")
+            };
+        }
+    }
+    Err("main_activity_mismatch")
 }
 
 async fn raw_workflow(

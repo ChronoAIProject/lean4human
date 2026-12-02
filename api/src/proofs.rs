@@ -1094,6 +1094,29 @@ async fn save_receipt_status(
     Ok(())
 }
 
+async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) -> Result<()> {
+    let mut filter = attempt.inbox_binding();
+    filter.extend(doc! {
+        "_id": attempt.key(),
+        "verifiedReceipt.citation.topicProof": {"$exists": true},
+        "receiptDueAt": {"$exists": false},
+        "mergeStatus": {"$ne": "success"},
+    });
+    let inbox = app.store.proof_attempts().await?;
+    let update = doc! {
+        "$set": {"receiptDueAt": DateTime::now()},
+        "$unset": {"mergeStatus": "", "mergeClaims": ""},
+    };
+    if receipt_storage(inbox.update_one(filter, update))
+        .await??
+        .modified_count
+        == 1
+    {
+        app.proof_wakeup.notify_one();
+    }
+    Ok(())
+}
+
 async fn replay_attempt(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1128,6 +1151,9 @@ async fn replay_attempt(
     let status = tokio::time::timeout(Duration::from_secs(35), process(&app, &attempt, None))
         .await
         .unwrap_or_else(|_| Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT)))?;
+    if status.merge_pending {
+        queue_archived_merge_replay(&app, &attempt).await?;
+    }
     Ok(Json(status))
 }
 
