@@ -202,10 +202,10 @@
 .catalog-row { padding: 17px 19px; }
 .catalog-row:hover { background: #f4f6f1; }
 .catalog-row + .catalog-row { border-top: 1px solid var(--line); }
-.catalog-row-link { display: grid; align-items: center; gap: 12px; grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.catalog-row-link { display: grid; align-items: center; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto auto; }
 .catalog-row-link strong { font-size: 16px; font-weight: 670; overflow-wrap: anywhere; }
 .catalog-row-arrow { color: var(--text-accent); }
-.catalog-number { font: 600 13px/1.4 ui-monospace, monospace; color: var(--text-accent); }
+.catalog-number { font: 600 13px/1.4 ui-monospace, monospace; color: var(--text-accent); overflow-wrap: anywhere; }
 .problem-status {
   display: inline-flex;
   align-items: center;
@@ -271,6 +271,8 @@
 .problem-sidebar dl { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .problem-sidebar dt, .problem-sidebar p { color: var(--muted); }
 .problem-sidebar dd { margin-top: 4px; overflow-wrap: anywhere; }
+.problem-sidebar dd + dt { margin-top: 10px; }
+.problem-sidebar dd a code { min-width: 0; }
 .problem-history li + li { border-top: 1px solid var(--line); margin-top: 9px; padding-top: 9px; }
 .problem-history a { min-height: 31px; margin-inline-end: 8px; }
 .catalog-more { margin-top: 10px; }

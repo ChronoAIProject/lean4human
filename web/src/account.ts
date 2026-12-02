@@ -1,3 +1,5 @@
+import { isClaimId, isFormalVersionId } from './problems.ts'
+
 export type BrowserSession = {
   enabled: boolean
   hostedNyxID?: boolean
@@ -99,6 +101,8 @@ export async function requestGitHubAccount(
 
 type Contribution = {
   problemNumber: string
+  researchId?: string
+  formalVersionId?: string
   problemTitle: string
   repositoryId: string
   pullRequestNumber: string
@@ -118,7 +122,10 @@ const decimalId = /^[1-9][0-9]{0,19}$/
 const githubRun = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/
 
 function isContribution(row: Partial<Contribution> | null): row is Contribution {
-  if (!row || typeof row.problemNumber !== 'string' || !decimalId.test(row.problemNumber) ||
+  if (!row || typeof row.problemNumber !== 'string' ||
+      !(decimalId.test(row.problemNumber) || isClaimId(row.problemNumber)) ||
+      (row.researchId !== undefined && !isClaimId(row.researchId)) ||
+      (row.formalVersionId !== undefined && !isFormalVersionId(row.formalVersionId)) ||
       typeof row.problemTitle !== 'string' || !row.problemTitle ||
       typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
       typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||

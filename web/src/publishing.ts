@@ -17,6 +17,8 @@ export type ProblemSummary = {
   id: string
   revision: number
   number: string | null
+  researchId?: string | null
+  formalVersionId?: string | null
   stage: ProblemStage
   title: string
 }

@@ -122,10 +122,23 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
     { ...proof, commitUrl: 'https://github.com/example/problem/commit/' + 'a'.repeat(40) },
     { ...proof, pullRequestUrl: 'https://github.com/example/other/pull/42' },
     { ...proof, problemNumber: '../../other' },
+    { ...proof, researchId: 'l4h:1:1:claim:082' },
+    { ...proof, formalVersionId: 'l4h:1:1:formal:82' },
   ]) {
     await assert.rejects(read({ githubId, contributions: [contribution], nextCursor: null }), /Unexpected contribution/)
   }
   await assert.rejects(readContributions('ada', githubId, {
     request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
   }), /401/)
+})
+
+test('contributions retain a canonical claim and exact formal version without an old alias', async () => {
+  const serial = '1' + '0'.repeat(40)
+  const researchId = 'l4h:1:1:claim:' + serial
+  const formalVersionId = 'l4h:1:1:formal:' + serial + '@1'
+  const contribution = { ...proof, problemNumber: researchId, researchId, formalVersionId }
+  const data = { githubId, contributions: [contribution], nextCursor: null }
+  assert.deepEqual(await readContributions('ada', githubId, {
+    request: async () => Response.json(data),
+  }), data)
 })

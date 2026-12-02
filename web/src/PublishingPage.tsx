@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { pageHash } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { problemHash } from './problems'
+import { problemLocation, researchLocation } from './problems'
 import { parseSubjects, publishingApi, PublishingError } from './publishing'
 import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -26,11 +26,11 @@ export function PublishingPage({ account, locale }: { account: BrowserAccount; l
       : !account.session ? <p role="status">{copy.loading}</p>
       : !account.session.user ? <><p>{copy.signInRequired}</p>
         <a href={pageHash('account')} className="primary-button">{copy.account}</a></>
-      : <Editor key={account.session.user.subject} copy={copy} subject={account.session.user.subject} />}
+      : <Editor key={account.session.user.subject} copy={copy} locale={locale} subject={account.session.user.subject} />}
   </main>
 }
 
-function Editor({ copy, subject }: { copy: Copy; subject: string }) {
+function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject: string }) {
   const api = useMemo(() => publishingApi(subject), [subject])
   const [rows, setRows] = useState<ProblemSummary[] | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -40,6 +40,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
   const [preview, setPreview] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const [copyFeedback, setCopyFeedback] = useState('')
   const [error, setError] = useState('')
   const current = useRef<AbortController | null>(null)
 
@@ -94,6 +95,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
     setPreview(false)
     setError('')
     setFeedback('')
+    setCopyFeedback('')
   }
 
   function update(next: Problem, message = '') {
@@ -120,10 +122,22 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
   const draft = !row || row.stage === 'draft'
   const canPublish = row?.stage === 'draft' && !dirty && row.content.title.trim() &&
     row.content.statement.trim() && row.content.leanStatement.trim()
-  const canRecover = row?.number && row.publishedRevision !== null &&
+  const researchId = row?.researchId
+  const identifier = researchId ?? row?.number
+  const canRecover = identifier && row && row.publishedRevision !== null &&
     (row.stage === 'queued' || row.stage === 'provisioning' || row.stage === 'failed')
   const progress = row?.provisioning
   const repository = row?.repository
+  const publicLink = row?.stage === 'ready' && identifier ? problemLocation(locale, identifier) : undefined
+
+  async function copyCitation(value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopyFeedback('copied')
+    } catch {
+      setCopyFeedback('copyFailed')
+    }
+  }
 
   function changeReference(index: number, field: keyof Reference, value: string) {
     setContent(previous => previous && {
@@ -146,7 +160,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             <button type="button" disabled={busy} aria-pressed={row?.id === entry.id}
               onClick={() => void run(signal => open(signal, entry.id))}>
               <strong>{entry.title || copy.untitled}</strong>
-              <span>{[entry.number, copy[entry.stage]].filter(Boolean).join(' · ')}</span>
+              <span>{[entry.researchId ?? entry.number, copy[entry.stage]].filter(Boolean).join(' · ')}</span>
             </button>
           </li>)}</ul>
           {cursor && <button className="secondary-button" disabled={busy}
@@ -154,7 +168,7 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
         </section>
         {content && <section className="publishing-editor">
           <header className="publishing-actions">
-            <h2>{row?.number ?? copy.draft}</h2>
+            <h2>{identifier ?? copy.draft}</h2>
             {row && <span>{copy[row.stage]}</span>}
             {row && <button className="secondary-button" disabled={busy}
               onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
@@ -176,9 +190,17 @@ function Editor({ copy, subject }: { copy: Copy; subject: string }) {
             {repository?.publicationUrl && <a href={repository.publicationUrl}>{copy.publicationInput}</a>}
             {repository?.url && repository.initialCommitSha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repository.initialCommitSha) &&
               <a href={repository.url + '/commit/' + repository.initialCommitSha}>{copy.initialCommit}</a>}
-            {row?.stage === 'ready' && row.number &&
-              <a href={problemHash(row.number.slice(4).replace(/^0+/, ''))}>{copy.publicProblem}</a>}
+            {publicLink && <a href={publicLink}>{copy.publicProblem}</a>}
+            {row?.stage === 'ready' && row.formalVersionId &&
+              <a href={researchLocation(row.formalVersionId)}><code>{row.formalVersionId}</code></a>}
           </div>
+          {publicLink && researchId && <div className="publishing-actions">
+            <button type="button" className="secondary-button"
+              onClick={() => void copyCitation(researchId)}>{copy.copyResearchId}</button>
+            <button type="button" className="secondary-button"
+              onClick={() => void copyCitation(new URL(publicLink, location.origin).href)}>{copy.copyPublicLink}</button>
+            {copyFeedback && <span role="status">{copy[copyFeedback]}</span>}
+          </div>}
           {preview && row ? <div className="publishing-preview">
             <h3>{copy.preview}</h3>
             <dl>{fields.map(field => <div key={field}>

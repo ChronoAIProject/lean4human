@@ -1107,6 +1107,11 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let detail = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
     assert_eq!(detail["title"], "Revised title");
     assert_eq!(detail["status"], "proved");
+    assert_eq!(detail["researchId"], format!("l4h:1:1:claim:{large}"));
+    assert_eq!(
+        detail["formalVersionId"],
+        format!("l4h:1:1:formal:{large}@1")
+    );
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
     assert_eq!(
         detail["proofs"][0]["runUrl"],
@@ -1177,6 +1182,192 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     )
     .await;
     assert_eq!(bad["error"], "invalid_catalog_query");
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalog_seeks_across_research_and_legacy_rows() {
+    use mongodb::bson::{doc, oid::ObjectId};
+
+    let app = mongo_app().await;
+    let headers = HeaderMap::new();
+    let list = "/api/v1/problems?subject=Logic&limit=2";
+    let long_claim = format!("l4h:1:1.7:claim:{}", "9".repeat(128));
+    let long_formal = format!("l4h:1:1.7:formal:{}@1", "9".repeat(128));
+    let second_claim = "l4h:1:1:claim:9223372036854775808";
+    let pilot_claim = "l4h:1:1:claim:1";
+    let baseline = "a".repeat(40);
+    let pilot = doc! {
+        "stage": "ready", "number": 1_i64, "title": "Pilot", "subjects": ["Logic"],
+        "statement": "Initial frozen statement", "source": "Research note", "assumptions": "",
+        "leanStatement": "theorem problem : True := by sorry",
+        "repository": {"id": "10", "installationId": "11", "url": "https://github.com/example/pilot"},
+        "target": {"id": "target", "digest": "pilot-target", "baselineSha": &baseline,
+                   "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"}
+    };
+    // The migrated row also tests that a numeric cursor keeps its original meaning.
+    let mut migrated = pilot.clone();
+    migrated.insert("number", i64::MAX);
+    migrated.insert("researchId", "l4h:1:1:claim:9223372036854775807");
+    migrated.insert("formalVersionId", "l4h:1:1:formal:9223372036854775807@1");
+    let make_claim = |oid, claim: &str, formal: &str, stage: &str, title: &str| {
+        let mut row = pilot.clone();
+        row.remove("number");
+        row.extend(doc! {
+            "_id": ObjectId::parse_str(oid).unwrap(),
+            "stage": stage, "researchId": claim, "formalVersionId": formal,
+            "title": title, "subjects": ["Logic", "Algebra"]
+        });
+        row.get_document_mut("target")
+            .unwrap()
+            .insert("digest", claim);
+        row
+    };
+    let first = make_claim(
+        "600000000000000000000002",
+        &long_claim,
+        &long_formal,
+        "ready",
+        "Long numbered claim",
+    );
+    let second = make_claim(
+        "600000000000000000000001",
+        second_claim,
+        "l4h:1:1:formal:9223372036854775808@1",
+        "ready",
+        "Boundary claim",
+    );
+    let hidden = make_claim(
+        "600000000000000000000003",
+        "l4h:1:1:claim:9223372036854775809",
+        "l4h:1:1:formal:9223372036854775809@1",
+        "queued",
+        "Private claim",
+    );
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_many([pilot, migrated, first, second, hidden])
+        .await
+        .unwrap();
+
+    let page = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
+    assert_eq!(page["problems"][0]["researchId"], long_claim);
+    assert_eq!(page["problems"][0]["formalVersionId"], long_formal);
+    assert_eq!(page["problems"][1]["researchId"], second_claim);
+    assert_eq!(page["nextBefore"], "id:600000000000000000000001");
+    let next = expect(
+        &app,
+        M::GET,
+        &format!("{list}&before=id%3A600000000000000000000001"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(next["problems"][0]["number"], i64::MAX.to_string());
+    assert_eq!(next["problems"][1]["researchId"], pilot_claim);
+    assert!(next["nextBefore"].is_null());
+    let back = expect(
+        &app,
+        M::GET,
+        &format!("{list}&after={}", i64::MAX),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(back["problems"], page["problems"]);
+    assert!(back["previousAfter"].is_null());
+    let mixed = expect(
+        &app,
+        M::GET,
+        &format!("{list}&before=id:600000000000000000000002"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(mixed["problems"][0]["researchId"], second_claim);
+    assert_eq!(mixed["problems"][1]["number"], i64::MAX.to_string());
+    let legacy_cursor = expect(
+        &app,
+        M::GET,
+        &format!("{list}&before={}", i64::MAX),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(legacy_cursor["problems"][0]["researchId"], pilot_claim);
+    assert!(legacy_cursor["nextBefore"].is_null());
+
+    for query in [&long_claim, "Long+numbered"] {
+        let filtered = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems?subject=Algebra&q={query}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(filtered["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["problems"][0]["researchId"], long_claim);
+    }
+    let subjects = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/subjects",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(subjects["subjects"], json!(["Algebra", "Logic"]));
+
+    let canonical = expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/problems/{}", long_claim.replace(':', "%3A")),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(canonical["researchId"], long_claim);
+    assert_eq!(canonical["formalVersionId"], long_formal);
+    assert_eq!(canonical["target"]["baselineSha"], baseline);
+    for id in ["L4H-000001", "000001", pilot_claim] {
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{id}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["number"], "1");
+        assert_eq!(detail["researchId"], pilot_claim);
+        assert_eq!(detail["formalVersionId"], "l4h:1:1:formal:1@1");
+    }
+    for id in [
+        "l4h:1:1:claim:9223372036854775809",
+        "9223372036854775808",
+        "l4h:1:1:claim:01",
+    ] {
+        expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{id}"),
+            &headers,
+            Value::Null,
+            404,
+        )
+        .await;
+    }
     app.store.db.drop().await.unwrap();
 }
 

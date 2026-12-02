@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { docPath, languageLocation, localized, pageHash, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHash, maxSubjectBytes, problemHash, problemLabel, problemRoute } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHash, maxSubjectBytes, problemHash, problemLabel, problemLocation, problemRoute, readProblem, researchLocation } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -87,10 +87,49 @@ test('the catalog is the default and a decimal problem link survives a locale sw
   const detail = new URL('/en/' + problemHash(number), root)
   const translated = new URL(languageLocation(detail, 'zh'), detail)
   assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems' })
-  assert.equal(problemRoute(translated.hash).number, number)
+  assert.equal(problemRoute(translated.hash).identifier, number)
   assert.equal(problemLabel(number), 'L4H-' + number)
   assert.equal(problemLabel('1'), 'L4H-000001')
-  assert.equal(problemRoute('#problems/9223372036854775808').number, undefined)
+  assert.equal(problemRoute('#problems/L4H-000001').identifier, 'L4H-000001')
+  assert.equal(problemRoute('#problems/000001').identifier, '1')
+  assert.equal(problemRoute('#problems/9223372036854775808').identifier, undefined)
+})
+
+test('localized links carry full research IDs, version citations and mixed-page cursors', async () => {
+  const serial = '9'.repeat(41)
+  const claim = 'l4h:1:1.23:claim:' + serial
+  const formal = 'l4h:1:1.23:formal:' + serial + '@1'
+  const english = new URL(problemLocation('en', claim), 'https://app.test')
+  const chinese = new URL(languageLocation(english, 'zh'), english)
+  assert.equal(problemLocation('zh', claim), chinese.pathname + chinese.hash)
+  assert.deepEqual(resolveRoute(chinese, 'en'), { locale: 'zh', page: 'problems' })
+  assert.equal(problemRoute(chinese.hash).identifier, claim)
+  assert.equal(problemLabel(claim), claim)
+  assert.equal(problemRoute('#problems/%').identifier, undefined)
+  assert.equal(problemRoute(problemHash(formal)).identifier, undefined)
+  const evidence = new URL(researchLocation(formal), english)
+  assert.equal(decodeURIComponent(evidence.pathname), '/api/v1/research/' + formal)
+
+  const signal = new AbortController().signal
+  const request: typeof fetch = async (url, options) => {
+    assert.equal(decodeURIComponent(String(url)), '/api/v1/problems/' + claim)
+    assert.equal(options?.signal, signal)
+    return Response.json({ researchId: claim, formalVersionId: formal })
+  }
+  const problem = await readProblem(problemRoute(chinese.hash).identifier!, signal, undefined, request)
+  assert.equal(problem.formalVersionId, formal)
+  const after = 'id:0123456789abcdef01234567'
+  const filters = { status: 'all', q: claim, subjects: ['Logic'], after } as const
+  const hash = catalogHash({ ...filters, subjects: [...filters.subjects] })
+  const seek = problemRoute(hash).filters
+  assert.equal(seek.after, after)
+  assert.equal(seek.q, claim)
+  await browseProblems(seek, signal, async url => {
+    const query = new URL(String(url), english).searchParams
+    assert.equal(query.get('after'), after)
+    assert.equal(query.get('q'), claim)
+    return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+  })
 })
 
 test('catalog search sends each subject once and leaves cursors as decimal strings', async () => {

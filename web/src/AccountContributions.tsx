@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { readContributions, type ContributionPage } from './account'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { problemHash, problemLabel } from './problems'
+import { problemLabel, problemLocation, researchLocation } from './problems'
 
 export function AccountContributions({ locale, subject, githubId, bindingChanged }: {
   locale: Locale; subject: string; githubId: string; bindingChanged: () => void
@@ -47,8 +47,12 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
       : page.contributions.length === 0 ? <p>{copy.contributionsEmpty}</p>
         : <ul className="account-contribution-list">
           {page.contributions.map(row => <li key={row.repositoryId + ':' + row.pullRequestNumber}>
-            <a href={problemHash(row.problemNumber)}>{problemLabel(row.problemNumber)} · {row.problemTitle}</a>
+            <a href={problemLocation(locale, row.researchId ?? row.problemNumber)}>
+              {problemLabel(row.researchId ?? row.problemNumber)} · {row.problemTitle}
+            </a>
             <div className="account-contribution-links">
+              {row.formalVersionId &&
+                <a href={researchLocation(row.formalVersionId)}><code>{row.formalVersionId}</code></a>}
               <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
               <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
               <a href={row.runUrl}>{copy.contributionRun}</a>

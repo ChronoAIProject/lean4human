@@ -1,10 +1,11 @@
 use super::*;
 use crate::proofs::{positive_proofs, proof_binding, proof_lookup_filter, sha, ProofRecord};
 use crate::publishing::MAX_SUBJECT_BYTES;
+use crate::research_ids::ResearchId;
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, oid::ObjectId, Document},
     options::IndexOptions,
     Collection, Database, IndexModel,
 };
@@ -44,6 +45,19 @@ impl PublicProblems {
                             .build(),
                     )
                     .await?;
+                collection
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! { "stage": 1, "_id": -1 })
+                            .options(
+                                IndexOptions::builder()
+                                    .name("public_problem_research_order".to_owned())
+                                    .partial_filter_expression(research_rows())
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .await?;
                 Ok(collection)
             })
             .await
@@ -70,9 +84,31 @@ struct Browse {
     status: StatusFilter,
     query: String,
     subjects: Vec<String>,
-    before: Option<i64>,
-    after: Option<i64>,
+    before: Option<Cursor>,
+    after: Option<Cursor>,
     limit: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Cursor {
+    Legacy(i64),
+    Research(ObjectId),
+}
+
+impl Cursor {
+    fn parse(value: &str) -> Option<Self> {
+        if let Some(id) = value.strip_prefix("id:") {
+            return ObjectId::parse_str(id).ok().map(Self::Research);
+        }
+        number(value).map(Self::Legacy)
+    }
+
+    fn encode(self) -> String {
+        match self {
+            Self::Legacy(n) => n.to_string(),
+            Self::Research(id) => format!("id:{id}"),
+        }
+    }
 }
 
 fn number(value: &str) -> Option<i64> {
@@ -80,6 +116,35 @@ fn number(value: &str) -> Option<i64> {
         return None;
     }
     value.parse().ok().filter(|n| *n > 0)
+}
+
+fn alias_number(value: &str) -> Option<i64> {
+    let value = match value.get(..4) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("L4H-") => &value[4..],
+        _ => value,
+    };
+    number(value.trim_start_matches('0'))
+}
+
+fn claim_id(value: &str) -> Option<ResearchId> {
+    ResearchId::parse(value).filter(|id| id.kind == "claim" && id.version.is_none())
+}
+
+pub(crate) fn problem_identifier_filter(value: &str) -> Option<Document> {
+    if let Some(n) = alias_number(value) {
+        return Some(doc! { "number": { "$type": "long", "$eq": n } });
+    }
+    let id = claim_id(value)?;
+    let exact = doc! { "researchId": value };
+    if id.namespace == "1" {
+        if let Some(n) = number(&id.serial) {
+            return Some(doc! { "$or": [
+                exact,
+                {"researchId": null, "number": {"$type": "long", "$eq": n}}
+            ] });
+        }
+    }
+    Some(exact)
 }
 
 fn bounded(value: &str, max: usize) -> Result<&str> {
@@ -122,7 +187,14 @@ impl Browse {
                         _ => return Err(INVALID_QUERY),
                     }
                 }
-                "q" => browse.query = bounded(&value, 120)?.to_owned(),
+                "q" => {
+                    let value = value.trim();
+                    browse.query = if claim_id(value.trim_start_matches('#')).is_some() {
+                        value.to_owned()
+                    } else {
+                        bounded(value, 120)?.to_owned()
+                    };
+                }
                 "subject" => {
                     let subject = value.trim();
                     if subject.is_empty()
@@ -135,8 +207,8 @@ impl Browse {
                     }
                     browse.subjects.push(subject.to_owned());
                 }
-                "before" => browse.before = Some(number(&value).ok_or(INVALID_QUERY)?),
-                "after" => browse.after = Some(number(&value).ok_or(INVALID_QUERY)?),
+                "before" => browse.before = Some(Cursor::parse(&value).ok_or(INVALID_QUERY)?),
+                "after" => browse.after = Some(Cursor::parse(&value).ok_or(INVALID_QUERY)?),
                 "limit" => {
                     browse.limit =
                         number(&value).filter(|n| *n <= 50).ok_or(INVALID_QUERY)? as usize;
@@ -150,38 +222,58 @@ impl Browse {
         Ok(browse)
     }
 
-    fn filter(&self) -> Document {
-        let mut filter = ready();
-        if let Some(before) = self.before {
-            filter.insert(
-                "number",
-                doc! { "$type": "long", "$gt": 0_i64, "$lt": before },
-            );
-        }
-        if let Some(after) = self.after {
-            filter.insert("number", doc! { "$type": "long", "$gt": after });
+    fn filter(&self, research: bool) -> Option<Document> {
+        let mut filter = doc! { "stage": "ready" };
+        let cursor = self.before.or(self.after);
+        // Canonical-only rows precede the historical numeric sequence. Their
+        // order uses the publication record's immutable ObjectId.
+        if research {
+            filter.extend(research_rows());
+            match cursor {
+                Some(Cursor::Research(id)) => {
+                    filter.insert("_id", doc! { (self.seek_operator()): id });
+                }
+                Some(Cursor::Legacy(_)) if self.before.is_some() => return None,
+                _ => {}
+            }
+        } else {
+            let mut range = doc! { "$type": "long", "$gt": 0_i64 };
+            match cursor {
+                Some(Cursor::Legacy(n)) => {
+                    range.insert(self.seek_operator(), n);
+                }
+                Some(Cursor::Research(_)) if self.after.is_some() => return None,
+                _ => {}
+            }
+            filter.insert("number", range);
         }
         if !self.subjects.is_empty() {
             filter.insert("subjects", doc! { "$in": &self.subjects });
         }
         if !self.query.is_empty() {
-            let title = doc! { "title": { "$regex": literal_regex(&self.query), "$options": "i" } };
-            let candidate = self.query.trim_start_matches('#');
-            let candidate = match candidate.get(..4) {
-                Some(prefix) if prefix.eq_ignore_ascii_case("L4H-") => &candidate[4..],
-                _ => candidate,
-            };
-            if let Some(n) = number(candidate) {
-                filter.insert("$or", vec![title, doc! { "number": n }]);
+            if let Some(identity) = problem_identifier_filter(self.query.trim_start_matches('#')) {
+                if bounded(&self.query, 120).is_ok() {
+                    filter.insert("$or", vec![title_filter(&self.query), identity]);
+                } else {
+                    filter.extend(identity);
+                }
             } else {
-                filter.extend(title);
+                filter.extend(title_filter(&self.query));
             }
         }
-        filter
+        Some(filter)
+    }
+
+    fn seek_operator(&self) -> &'static str {
+        if self.after.is_some() {
+            "$gt"
+        } else {
+            "$lt"
+        }
     }
 }
 
-fn literal_regex(value: &str) -> String {
+fn title_filter(value: &str) -> Document {
     let mut escaped = String::new();
     for c in value.chars() {
         if r"\.^$|?*+()[]{}".contains(c) {
@@ -189,11 +281,18 @@ fn literal_regex(value: &str) -> String {
         }
         escaped.push(c);
     }
-    escaped
+    doc! { "title": { "$regex": escaped, "$options": "i" } }
 }
 
 fn ready() -> Document {
-    doc! { "stage": "ready", "number": { "$type": "long", "$gt": 0_i64 } }
+    doc! { "stage": "ready", "$or": [
+        doc! { "number": { "$type": "long", "$gt": 0_i64 } },
+        research_rows()
+    ] }
+}
+
+fn research_rows() -> Document {
+    doc! { "number": null, "researchId": {"$type": "string"}, "formalVersionId": {"$type": "string"} }
 }
 
 fn with_proof() -> Document {
@@ -218,31 +317,86 @@ fn with_proof() -> Document {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
-    number: i64,
+    #[serde(rename = "_id")]
+    id: ObjectId,
+    #[serde(flatten)]
+    identity: IdentityRow,
     title: String,
     #[serde(default)]
     subjects: Vec<String>,
     status: ProofStatus,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityRow {
+    number: Option<i64>,
+    research_id: Option<String>,
+    formal_version_id: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct PublicIdentity {
+    /// Legacy decimal alias, or canonical research ID when no alias was assigned.
+    number: String,
+    research_id: String,
+    formal_version_id: String,
+}
+
+impl IdentityRow {
+    fn public(self) -> Result<PublicIdentity> {
+        let alias = self.number.map(|n| n.to_string());
+        let research_id = self
+            .research_id
+            .or_else(|| alias.as_ref().map(|n| format!("l4h:1:1:claim:{n}")))
+            .filter(|value| claim_id(value).is_some())
+            .ok_or(INVALID_RECORD)?;
+        let formal_version_id = self
+            .formal_version_id
+            .or_else(|| alias.as_ref().map(|n| format!("l4h:1:1:formal:{n}@1")))
+            .filter(|value| {
+                ResearchId::parse(value)
+                    .is_some_and(|id| id.kind == "formal" && id.version.is_some())
+            })
+            .ok_or(INVALID_RECORD)?;
+        Ok(PublicIdentity {
+            number: alias.unwrap_or_else(|| research_id.clone()),
+            research_id,
+            formal_version_id,
+        })
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProblemSummary {
-    /// Positive problem number encoded as a decimal string.
-    number: String,
+    #[serde(flatten)]
+    identity: PublicIdentity,
     title: String,
     subjects: Vec<String>,
     status: ProofStatus,
 }
 
-impl From<SummaryRow> for ProblemSummary {
-    fn from(row: SummaryRow) -> Self {
-        Self {
-            number: row.number.to_string(),
+impl TryFrom<SummaryRow> for ProblemSummary {
+    type Error = ApiError;
+
+    fn try_from(row: SummaryRow) -> Result<Self> {
+        Ok(Self {
+            identity: row.identity.public()?,
             title: row.title,
             subjects: row.subjects,
             status: row.status,
-        }
+        })
+    }
+}
+
+impl SummaryRow {
+    fn cursor(&self) -> String {
+        self.identity
+            .number
+            .map_or(Cursor::Research(self.id), Cursor::Legacy)
+            .encode()
     }
 }
 
@@ -257,11 +411,11 @@ struct ProblemPage {
 /// Browse published problems. The default view shows unproved problems.
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
-        ("q" = Option<String>, Query, description = "Literal title substring, decimal number, or L4H identifier, up to 120 characters"),
+        ("q" = Option<String>, Query, description = "Canonical claim ID, decimal or L4H alias, or literal title substring up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, or all"),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
-        ("before" = Option<String>, Query, description = "Next page cursor. Use with the same filters"),
-        ("after" = Option<String>, Query, description = "Previous page cursor. Exclusive with before"),
+        ("before" = Option<String>, Query, description = "Use nextBefore with the same filters. A cursor may be a legacy decimal or an opaque string."),
+        ("after" = Option<String>, Query, description = "Use previousAfter with the same filters. Exclusive with before."),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
     ),
     responses((status = 200, body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
@@ -269,11 +423,63 @@ struct ProblemPage {
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
     let collection = app.public_problems.collection(&app.store.db).await?;
-    let sort = if browse.after.is_some() { 1 } else { -1 };
-    let limit = doc! { "$limit": browse.limit as i64 + 1 };
+    let mut rows = Vec::new();
+    let partitions = if browse.after.is_some() {
+        [false, true]
+    } else {
+        [true, false]
+    };
+    for research in partitions {
+        let remaining = browse.limit + 1 - rows.len();
+        if remaining == 0 {
+            break;
+        }
+        if let Some(filter) = browse.filter(research) {
+            rows.extend(read_page(collection, &browse, research, filter, remaining).await?);
+        }
+    }
+    let more = rows.len() > browse.limit;
+    rows.truncate(browse.limit);
+    if browse.after.is_some() {
+        rows.reverse();
+    }
+    let next_before = rows
+        .last()
+        .filter(|_| browse.after.is_some() || more)
+        .map(SummaryRow::cursor);
+    let previous_after = rows
+        .first()
+        .filter(|_| {
+            if browse.after.is_some() {
+                more
+            } else {
+                browse.before.is_some()
+            }
+        })
+        .map(SummaryRow::cursor);
+    Ok(Json(ProblemPage {
+        problems: rows
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_>>()?,
+        next_before,
+        previous_after,
+    }))
+}
+
+async fn read_page(
+    collection: &Collection<Document>,
+    browse: &Browse,
+    research: bool,
+    filter: Document,
+    remaining: usize,
+) -> Result<Vec<SummaryRow>> {
+    let direction = if browse.after.is_some() { 1 } else { -1 };
+    let sort = if research { "_id" } else { "number" };
+    let limit = doc! { "$limit": remaining as i64 };
     let mut pipeline = vec![
-        doc! { "$match": browse.filter() },
-        doc! { "$sort": { "number": sort } },
+        doc! { "$match": filter },
+        doc! { "$sort": { (sort): direction } },
     ];
     if matches!(browse.status, StatusFilter::All) {
         pipeline.extend([limit, with_proof()]);
@@ -286,40 +492,16 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         ]);
     }
     pipeline.push(doc! { "$project": {
-        "_id": 0, "number": 1, "title": 1, "subjects": 1,
+        "_id": 1, "number": 1, "researchId": 1, "formalVersionId": 1, "title": 1, "subjects": 1,
         "status": {"$cond": [{"$gt": [{"$size": "$accepted"}, 0]}, "proved", "unproved"] }
     }});
-    let mut rows: Vec<SummaryRow> = collection
+    Ok(collection
         .aggregate(pipeline)
         .with_type()
         .max_time(MAX_TIME)
         .await?
         .try_collect()
-        .await?;
-    let more = rows.len() > browse.limit;
-    rows.truncate(browse.limit);
-    if browse.after.is_some() {
-        rows.reverse();
-    }
-    let next_before = rows
-        .last()
-        .filter(|_| browse.after.is_some() || more)
-        .map(|row| row.number.to_string());
-    let previous_after = rows
-        .first()
-        .filter(|_| {
-            if browse.after.is_some() {
-                more
-            } else {
-                browse.before.is_some()
-            }
-        })
-        .map(|row| row.number.to_string());
-    Ok(Json(ProblemPage {
-        problems: rows.into_iter().map(Into::into).collect(),
-        next_before,
-        previous_after,
-    }))
+        .await?)
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -403,7 +585,8 @@ struct Target {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DetailRow {
-    number: i64,
+    #[serde(flatten)]
+    identity: IdentityRow,
     title: String,
     statement: String,
     source: String,
@@ -428,7 +611,8 @@ struct PublicProof {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProblemDetail {
-    number: String,
+    #[serde(flatten)]
+    identity: PublicIdentity,
     title: String,
     status: ProofStatus,
     statement: String,
@@ -508,24 +692,24 @@ fn proof_cursor(raw: Option<&str>) -> Result<Option<String>> {
 /// Read a published problem, its pinned target and verified proof history.
 #[utoipa::path(get, path = "/api/v1/problems/{number}", operation_id = "getProofProblem",
     params(
-        ("number" = String, Path, description = "Permanent decimal problem number"),
+        ("number" = String, Path, description = "Canonical claim identifier or permanent decimal/L4H alias"),
         ("proofBefore" = Option<String>, Query, description = "Cursor for the next page of verified proof commits")
     ),
-    responses((status = 200, body = ProblemDetail), (status = 400, description = "Invalid proof cursor"), (status = 404, description = "No published problem for that number"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, body = ProblemDetail), (status = 400, description = "Invalid proof cursor"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<ProblemDetail>> {
-    let number = number(&value).ok_or(MISSING)?;
+    let identity = problem_identifier_filter(&value).ok_or(MISSING)?;
     let before = proof_cursor(raw.as_deref())?;
     let collection = app.public_problems.collection(&app.store.db).await?;
     let row = collection
         .clone_with_type::<DetailRow>()
-        .find_one(doc! {"stage": "ready", "number": {"$type": "long", "$eq": number}})
+        .find_one(doc! {"$and": [ready(), identity]})
         .projection(doc! {
-            "_id": 0, "number": 1, "title": 1,
+            "_id": 0, "number": 1, "researchId": 1, "formalVersionId": 1, "title": 1,
             "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
             "source": {"$ifNull": ["$frozen.source", "$source"]},
             "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
@@ -624,7 +808,7 @@ async fn detail(
         })
         .collect();
     Ok(Json(ProblemDetail {
-        number: row.number.to_string(),
+        identity: row.identity.public()?,
         title: row.title,
         status: if proved {
             ProofStatus::Proved
@@ -649,6 +833,7 @@ async fn detail(
     paths(list, detail, subjects),
     components(schemas(
         ProofStatus,
+        PublicIdentity,
         ProblemPage,
         ProblemSummary,
         ProblemDetail,

@@ -11,6 +11,8 @@ export type ProblemFilters = {
 
 type Summary = {
   number: string
+  researchId?: string
+  formalVersionId?: string
   title: string
   status: ProofStatus
   subjects: string[]
@@ -39,6 +41,8 @@ export type ProblemDetail = Summary & {
 
 const endpoint = '/api/v1/problems'
 const maximumNumber = '9223372036854775807'
+const claimId = /^l4h:1:1(?:\.[1-9][0-9]*)*:claim:[1-9][0-9]*$/
+const formalVersionId = /^l4h:1:1(?:\.[1-9][0-9]*)*:formal:[1-9][0-9]*@[1-9][0-9]*$/
 export const maxSubjectFilters = 8
 export const maxSubjectBytes = 192
 const legacySubjectCharacters = 80
@@ -50,6 +54,26 @@ function validNumber(value: string | null): string | undefined {
   return number
 }
 
+export function isClaimId(value: unknown): boolean {
+  return typeof value === 'string' && claimId.test(value)
+}
+
+export function isFormalVersionId(value: unknown): boolean {
+  return typeof value === 'string' && formalVersionId.test(value)
+}
+
+function seekCursor(value: string | null) {
+  return value && /^id:[0-9a-f]{24}$/.test(value) ? value : validNumber(value)
+}
+
+function readIdentifier(segment: string) {
+  let id: string
+  try { id = decodeURIComponent(segment) } catch { return undefined }
+  if (isClaimId(id)) return id
+  if (/^l4h-/i.test(id)) return validNumber(id.slice(4)) ? id : undefined
+  return validNumber(id)
+}
+
 export function problemRoute(hash: string) {
   const [path, query] = hash.slice(1).split('?', 2)
   const params = new URLSearchParams(query)
@@ -58,11 +82,12 @@ export function problemRoute(hash: string) {
     status: status === 'all' || status === 'proved' ? status : 'unproved',
     q: (params.get('q') ?? '').trim(),
     subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxSubjectFilters),
-    before: validNumber(params.get('before')),
-    after: params.has('before') ? undefined : validNumber(params.get('after')),
+    before: seekCursor(params.get('before')),
+    after: params.has('before') ? undefined : seekCursor(params.get('after')),
   }
-  const rawNumber = path.startsWith('problems/') ? path.slice('problems/'.length) : undefined
-  return { rawNumber, number: validNumber(rawNumber ?? null), filters }
+  const segment = path.startsWith('problems/') ? path.slice('problems/'.length) : undefined
+  const identifier = segment === undefined ? undefined : readIdentifier(segment)
+  return { detail: segment !== undefined, identifier, filters }
 }
 
 function filterQuery(filters: ProblemFilters) {
@@ -89,12 +114,20 @@ export function addSubjectFilter(filters: ProblemFilters, input: string) {
   return catalogHash({ ...filters, subjects: [...filters.subjects, subject] })
 }
 
-export function problemLabel(number: string) {
-  return 'L4H-' + number.padStart(6, '0')
+export function problemLabel(identifier: string) {
+  return /^[0-9]+$/.test(identifier) ? 'L4H-' + identifier.padStart(6, '0') : identifier
 }
 
-export function problemHash(number: string) {
-  return '#problems/' + number
+export function problemHash(identifier: string) {
+  return '#problems/' + encodeURIComponent(identifier)
+}
+
+export function problemLocation(locale: string, identifier: string) {
+  return '/' + locale + '/' + problemHash(identifier)
+}
+
+export function researchLocation(identifier: string) {
+  return '/api/v1/research/' + encodeURIComponent(identifier)
 }
 
 export class CatalogError extends Error {
@@ -116,9 +149,9 @@ export function browseProblems(filters: ProblemFilters, signal: AbortSignal, req
   return get<ProblemPage>(endpoint + filterQuery(filters), signal, request)
 }
 
-export function readProblem(number: string, signal: AbortSignal, before?: string, request = fetch) {
+export function readProblem(identifier: string, signal: AbortSignal, before?: string, request = fetch) {
   const query = before ? '?' + new URLSearchParams({ proofBefore: before }) : ''
-  return get<ProblemDetail>(endpoint + '/' + encodeURIComponent(number) + query, signal, request)
+  return get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + query, signal, request)
 }
 
 export function readSubjects(signal: AbortSignal, request = fetch) {

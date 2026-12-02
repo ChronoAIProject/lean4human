@@ -8,7 +8,7 @@ import { messages } from './messages'
 import type { Locale } from './locale'
 import {
   addSubjectFilter, browseProblems, CatalogError, catalogHash, maxSubjectBytes, maxSubjectFilters,
-  problemHash, problemLabel, problemRoute, readProblem, readSubjects,
+  problemLabel, problemLocation, problemRoute, readProblem, readSubjects, researchLocation,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -37,8 +37,8 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
 
 export function ProblemsPage({ locale, hash }: { locale: Locale; hash: string }) {
   const route = problemRoute(hash)
-  if (route.rawNumber !== undefined) {
-    return <ProblemArticle key={route.number ?? 'missing'} number={route.number} locale={locale} />
+  if (route.detail) {
+    return <ProblemArticle key={route.identifier ?? 'missing'} identifier={route.identifier} locale={locale} />
   }
   return <ProblemIndex locale={locale} filters={route.filters} />
 }
@@ -106,7 +106,7 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
   return <form className="catalog-search" onSubmit={search} role="search" aria-label={t.search}>
     <Search size={18} aria-hidden="true" />
     <input type="search" aria-label={t.searchHint} placeholder={t.searchHint}
-      maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
+      value={query} onChange={event => setQuery(event.target.value)} />
     <button type="submit">{t.search}</button>
   </form>
 }
@@ -167,9 +167,9 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   const { problems, previousAfter, nextBefore } = result.data
   return <>
     <ol className="catalog-list" aria-label={t.index}>
-      {problems.map(problem => <li className="catalog-row" key={problem.number}>
-        <a href={problemHash(problem.number)} className="catalog-row-link">
-          <span className="catalog-number">{problemLabel(problem.number)}</span>
+      {problems.map(problem => <li className="catalog-row" key={problem.researchId ?? problem.number}>
+        <a href={problemLocation(locale, problem.researchId ?? problem.number)} className="catalog-row-link">
+          <span className="catalog-number">{problemLabel(problem.researchId ?? problem.number)}</span>
           <strong>{problem.title}</strong>
           <Status status={problem.status} text={t[problem.status]} />
           <ArrowUpRight className="catalog-row-arrow" size={16} aria-hidden="true" />
@@ -188,10 +188,10 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
-function ProblemArticle({ number, locale }: { number?: string; locale: Locale }) {
+function ProblemArticle({ identifier, locale }: { identifier?: string; locale: Locale }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
-    number ? readProblem(number, signal) : Promise.reject(new CatalogError(404)))
+    identifier ? readProblem(identifier, signal) : Promise.reject(new CatalogError(404)))
   const { result, retry } = useCatalogRequest(load)
   const back = <a className="catalog-back" href="#problems"><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
   if (!result || 'error' in result) {
@@ -205,10 +205,15 @@ function ProblemArticle({ number, locale }: { number?: string; locale: Locale })
     </main>
   }
   const problem = result.data
+  const citation = problem.researchId ?? problem.number
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <div><span className="catalog-number">{problemLabel(problem.number)}</span><Status status={problem.status} text={t[problem.status]} /></div>
+      <div>
+        <a className="catalog-number" href={problemLocation(locale, citation)}>{problemLabel(citation)}</a>
+        <Status status={problem.status} text={t[problem.status]} />
+        {problem.number !== citation && <span className="catalog-number">{problemLabel(problem.number)}</span>}
+      </div>
       <h1>{problem.title}</h1>
       {problem.subjects.length > 0 && <ul className="catalog-tags">
         {problem.subjects.map(subject => <li key={subject}><a href={catalogHash({ status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
@@ -241,7 +246,13 @@ function ProblemArticle({ number, locale }: { number?: string; locale: Locale })
             {problem.repository.contributionUrl ? t.contributeProof : t.proofFile}<ArrowUpRight size={16} aria-hidden="true" />
           </a>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
-          <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
+          <dl>
+            {problem.formalVersionId && <><dt>{t.formalVersion}</dt>
+            <dd><a className="catalog-text-link" href={researchLocation(problem.formalVersionId)}>
+              <code>{problem.formalVersionId}</code><ArrowUpRight size={15} aria-hidden="true" />
+            </a></dd></>}
+            <dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd>
+          </dl>
         </section>
         <ProofHistory locale={locale} problem={problem} />
       </aside>
@@ -264,7 +275,7 @@ function ProofHistory({ locale, problem }: { locale: Locale; problem: ProblemDet
     setLoading(true)
     setFailed(false)
     try {
-      const next = await readProblem(problem.number, request.signal, cursor)
+      const next = await readProblem(problem.researchId ?? problem.number, request.signal, cursor)
       if (request.signal.aborted) return
       setProofs(previous => [...previous, ...next.proofs])
       setCursor(next.nextProofBefore)
