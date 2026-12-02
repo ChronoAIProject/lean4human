@@ -22,7 +22,7 @@ const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
         "editProblemMetadata",
     ),
     (
-        "/api/v1/admin/problems/{number}/proof-attempts/{run}/{attempt}/replay",
+        "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay",
         "post",
         "replayProofAttempt",
     ),
