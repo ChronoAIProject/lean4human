@@ -1310,7 +1310,7 @@ async fn source_negative_receipt_does_not_reserve_positive_proof_identity() {
     assert_eq!(
         app.store
             .db
-            .collection::<Document>("proofRecords")
+            .collection::<mongodb::bson::Document>("proofRecords")
             .count_documents(doc! {"verdict":"proved"})
             .await
             .unwrap(),
