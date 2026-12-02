@@ -17,7 +17,7 @@
   "signIn": "使用 NyxID 登录",
   "disabled": "此应用尚未启用浏览器登录。应用所有者可为当前部署注册 OAuth 客户端来启用登录。",
   "setup": "配置浏览器登录",
-  "registration": "服务注册",
+  "registration": "Agent 服务访问",
   "registrationDescription": "将此应用的 API 注册为 NyxID 服务，供获授权的智能体调用。",
   "openapi": "OpenAPI 规范",
   "guide": "开发者身份接入指南",
@@ -51,5 +51,17 @@
   "contributionsNext": "下一页",
   "contributionPr": "PR #{number}",
   "contributionCommit": "已验证的提交",
-  "contributionRun": "验证运行"
+  "contributionRun": "验证运行",
+  "addDescription": "在 NyxID 确认添加本站。已有个人连接会打开授权或连接管理页面。授予代理权限后，你的 Agent Key 可以用你的身份发帖和回复。",
+  "existingDescription": "此部署尚未开放个人自助添加。已能访问本站连接的用户，可将它授权给自己的 Agent Key。",
+  "addService": "添加到我的 NyxID",
+  "authorizeKey": "配置 Agent Key",
+  "chatDescription": "选择服务聊天后，在 NyxID 确认本站和文字聊天服务。可以试试“在本站发一条仅自己可见的话题，再读回标题”。",
+  "existingChatDescription": "服务聊天会使用你在 NyxID 选定的个人 Key 已有的服务权限。请选择可访问本站、llm-nyx 和 chrono-llm-public 的 Key。",
+  "serviceChat": "用 Nyx Assistant 访问服务",
+  "pageChat": "切回页面助手",
+  "signInForService": "登录本站后，可以在 NyxID 确认添加服务。",
+  "serviceSignIn": "请确认当前登录账号，重新登录后再添加服务。",
+  "serviceUnavailable": "NyxID 暂时无法为当前账号打开本站的服务配置。请核对目录登记和连接权限。",
+  "hostedSignInRequired": "此部署需要启用 nyxid.ai 网页登录，用户才能从这里添加个人连接。"
 }

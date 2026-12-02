@@ -104,8 +104,7 @@ struct Proxy {
     issuer: String,
     jwks: Url,
     audience: String,
-    service: String,
-    replays: ActorRef<ReplayGuard>,
+    services: HashMap<String, ActorRef<ReplayGuard>>,
 }
 
 pub struct Verifier {
@@ -116,6 +115,7 @@ impl Verifier {
     pub fn new(
         env: &Settings,
         db: &mongodb::Database,
+        agent_service: Option<&catalog::AgentService>,
     ) -> std::result::Result<Self, Box<dyn Error>> {
         let names = [
             "NYXID_JWT_ISSUER",
@@ -130,21 +130,29 @@ impl Verifier {
             if aud.trim().is_empty() || !ident(svc) {
                 return Err("incomplete NYXID JWT settings".into());
             }
+            let mut services = HashMap::new();
+            for id in std::iter::once(svc).chain(agent_service.map(|service| service.id.as_str())) {
+                if services.contains_key(id) {
+                    continue;
+                }
+                let stores = chrono_kameo_es::providers(
+                    db,
+                    &serde_json::to_string(&["nyxReplay", issuer, aud, id])?,
+                    env,
+                )
+                .map_err(|e| e as Box<dyn Error>)?;
+                let guard = ReplayGuard::start(
+                    stores,
+                    env.get("NYXID_REPLAY_PRUNE_LOGS")
+                        .map_or(Ok(false), |s| s.parse())?,
+                );
+                services.insert(id.to_owned(), guard);
+            }
             Some(Proxy {
                 issuer: issuer.into(),
                 jwks: endpoint(url, false)?,
                 audience: aud.into(),
-                service: svc.into(),
-                replays: ReplayGuard::start(
-                    chrono_kameo_es::providers(
-                        db,
-                        &serde_json::to_string(&["nyxReplay", issuer, aud, svc])?,
-                        env,
-                    )
-                    .map_err(|e| e as Box<dyn Error>)?,
-                    env.get("NYXID_REPLAY_PRUNE_LOGS")
-                        .map_or(Ok(false), |s| s.parse())?,
-                ),
+                services,
             })
         } else {
             None
@@ -177,7 +185,6 @@ impl Verifier {
         let exp = c["exp"].as_u64().ok_or(BAD)?;
         let now = now();
         if c["aud"] != proxy.audience
-            || c["nyx_service_id"] != proxy.service
             || c.get("token_type").is_some()
             || !c["sub"].as_str().is_some_and(ident)
             || iat > now + 5
@@ -190,7 +197,9 @@ impl Verifier {
             return Err(BAD);
         }
         let id = c["jti"].as_str().filter(|v| ident(v)).ok_or(BAD)?;
-        ReplayGuard::claim(&proxy.replays, id, exp).await?;
+        let service = c["nyx_service_id"].as_str().ok_or(BAD)?;
+        let guard = proxy.services.get(service).ok_or(BAD)?;
+        ReplayGuard::claim(guard, id, exp).await?;
         Ok(c)
     }
 }

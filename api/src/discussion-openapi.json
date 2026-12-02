@@ -87,8 +87,8 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
-            "description": "Browser-supplied origin of this app.",
+            "required": false,
+            "description": "Required for a browser session. Signed NyxID proxy requests may omit this header.",
             "schema": {"type": "string"}
           }
         ],
@@ -164,8 +164,8 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
-            "description": "Browser-supplied origin of this app.",
+            "required": false,
+            "description": "Required for a browser session. Signed NyxID proxy requests may omit this header.",
             "schema": {"type": "string"}
           }
         ],
@@ -266,8 +266,8 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
-            "description": "Browser-supplied origin of this app.",
+            "required": false,
+            "description": "Required for a browser session. Signed NyxID proxy requests may omit this header.",
             "schema": {"type": "string"}
           }
         ],
@@ -325,8 +325,8 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
-            "description": "Browser-supplied origin of this app.",
+            "required": false,
+            "description": "Required for a browser session. Signed NyxID proxy requests may omit this header.",
             "schema": {"type": "string"}
           }
         ],

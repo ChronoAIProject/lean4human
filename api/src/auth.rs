@@ -1,3 +1,5 @@
+pub mod service_setup;
+
 use super::*;
 use crate::identity::{endpoint, now, one, Keys, BAD};
 use axum::{
@@ -150,6 +152,9 @@ impl Browser {
                 Ok(p)
             })
             .await
+    }
+    fn hosted(&self) -> bool {
+        self.discovery.as_str() == DISCOVERY
     }
     fn aad(&self, purpose: &str) -> aead::Aad<Vec<u8>> {
         aead::Aad::from(
@@ -430,10 +435,7 @@ pub async fn callback(
     r
 }
 fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
-    let browser = a
-        .browser
-        .as_ref()
-        .is_some_and(|b| b.discovery.as_str() == DISCOVERY);
+    let browser = a.browser.as_ref().is_some_and(Browser::hosted);
     expected_subject(h, subject, proxy, browser)
 }
 fn expected_subject(
@@ -511,7 +513,7 @@ pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> 
         .and_then(|b| b.read::<Session>(&h, "session"));
     expected(&a, &h, s.as_ref().map(|s| s.user.subject.as_str()), false)?;
     Ok(Json(
-        json!({"enabled":a.browser.is_some(),"user":s.map(|s|s.user)}),
+        json!({"enabled":a.browser.is_some(),"hostedNyxID":a.browser.as_ref().is_some_and(Browser::hosted),"user":s.map(|s|s.user)}),
     ))
 }
 pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
@@ -658,7 +660,7 @@ async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<
     }
 }
 impl Actor {
-    async fn org_token(&self, a: &App) -> Result<String> {
+    async fn verified_token(&self, a: &App) -> Result<String> {
         let token = if let Some(t) = &self.token {
             t.clone()
         } else {
@@ -690,7 +692,7 @@ impl Actor {
         Ok(token)
     }
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
-        let data = read_org(a, "/api/v1/orgs", &self.org_token(a).await?, false).await?;
+        let data = read_org(a, "/api/v1/orgs", &self.verified_token(a).await?, false).await?;
         data["orgs"]
             .as_array()
             .ok_or(ORG_DOWN)?
@@ -721,7 +723,7 @@ impl Actor {
         let row = read_org(
             a,
             &format!("/api/v1/orgs/{id}/authorization"),
-            &self.org_token(a).await?,
+            &self.verified_token(a).await?,
             true,
         )
         .await?;

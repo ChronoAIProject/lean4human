@@ -4,6 +4,18 @@
 
 在仓库根目录运行 `mise trust` 和 `mise run harness-setup`。绿色模板默认在每次安装时为所选工具查询 GitHub Releases，按公开发布时间选择最新测试版，并校验当前平台的 SHA-256。安装通道适用于任意分支与直接检出的提交。Rust 和 Verus 使用模板登记的配套版本。安装成功后取得的版本和 Linux、macOS SHA-256 存在 `.chrono-harness/state/tool-selection/versions.toml`。检出中的 `.config/mise/conf.d/selected-chrono-harness.toml` 为 mise 提供对应的下载地址。读取 GitHub 分页失败时，安装器退出并保留上次成功的选版。
 
+### 更新上游模板
+
+Lean4Human 从 Chrono App Template 的 dev 分支更新。Copier 根据 `template-answers.yml` 管理工具选择。本仓维护自己的[应用文件登记](FILEMAP.zh.md)。[上游模板](https://github.com/ChronoAIProject/chrono-app-template)
+
+从应用的最新 `dev` 创建 integration 分支，在该分支执行下面的命令。合并时核对本仓的仓库绑定、必需的 `check`、双语内容与 npm/Cargo 依赖更新。执行首次设置并通过 PR 验收后，使用 merge commit 合入，后续更新即可复用共同的 Git 历史。
+
+```sh
+git fetch --no-tags https://github.com/ChronoAIProject/chrono-app-template.git dev
+git merge --no-ff FETCH_HEAD
+mise run harness-setup
+```
+
 ### 保存各工具的版本选择
 
 首次准备完成后，在干净的 Git 工作区运行 Copier 更新。下面的命令把仓库默认值设为最新测试版，让 `chrono-pr` 跟随最新正式版，并把 `chrono-diagnostics` 固定到 `v0.1.0`。其余已选工具跟随仓库默认值。
@@ -43,6 +55,8 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 ## 依赖更新
 
 模板每天检查 GitHub Actions、网页 npm 包（含 Assistant SDK 标签）和 API 的 Cargo 依赖，更新目标是仓库当前的默认分支。在 GitHub 仓库设置中开启 **Allow auto-merge**，并为该分支指定实际 PR 状态检查为必需，Dependabot PR 便会在检查通过后自动合并。
+
+宿主检查在 Linux x64 和 macOS arm64 上运行。Dependabot 分别更新已固定的 host-bootstrap、PR 客户端和发行核验 Action。
 
 在新仓运行首次 `mise run harness-setup`，提交生成的仓库和分支设置，再调整依赖更新。Copier 的 `dependabot_updates` 接受原生 v2 更新列表。每项使用 `package-ecosystem`、`directory` 或 `directories` 和 `schedule`；例如将现有 `schedule.interval` 从 `daily` 改为 `weekly`。将你要采用的完整列表写入一个 YAML 数据文件，顶层字段为 `dependabot_updates`，然后运行：
 

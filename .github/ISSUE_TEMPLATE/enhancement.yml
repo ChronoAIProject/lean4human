@@ -1,5 +1,5 @@
 name: Suggest an enhancement / 提出改进
-description: Request a feature or improvement. / 需要新增或改进现有能力。
+description: Request a feature, engineering change or roadmap. / 提出新功能、工程任务或跨仓路线图。
 labels: [enhancement]
 body:
   - type: textarea
@@ -12,7 +12,8 @@ body:
   - type: textarea
     id: outcome
     attributes:
-      label: What would success look like? / 怎样算完成？
-      description: Give an observable or verifiable result. / 说明能实际观察或验证的结果。
+      label: Acceptance criteria / 验收项
+      description: Give each outcome the user can verify its own checkbox. / 使用方能验证的每项结果单独写一行。
+      value: '- [ ] '
     validations:
       required: true

@@ -36,6 +36,12 @@ const result = await response.json();
 console.log(response.status, result.id, result.identity_propagation_mode, result.identity_jwt_audience);
 ```
 
+## Let people add the deployment to their own NyxID
+
+Have the NyxID catalog publisher register the deployment’s HTTPS origin as the destination and JWT audience. Use JWT identity propagation, no upstream credential, no access-token forwarding, and the discovery URL `/api/nyxid/openapi.json`. Confirm the intended audience with the publisher. NyxID can automatically provision public credential-free services for every user who lists their connections. A private entry linked through `developer_app_ids` can be provisioned for users who have consented to the site’s OAuth client. [NyxID provisioning rules](https://github.com/ChronoAIProject/NyxID/blob/0b238d0052deb0d2bdeab3feb20985e195361df3/backend/src/services/unified_key_service.rs#L1840)
+
+Set the API environment variables `NYXID_CATALOG_SLUG` and `NYXID_CATALOG_SERVICE_ID` to the published slug and canonical catalog ID. Keep the existing custom connection’s `NYXID_SERVICE_ID`. A catalog-only deployment can set it to the same catalog ID. After restart, `GET /api/app` exposes `agentService.catalogSlug` and a user signed in with hosted NyxID can start setup from Account. The API checks the current subject and personal connections before directing the browser to NyxID. Verify the entire path with an ordinary account. The user grants their own connection UUID to their key. Calling `/api/v1/me` through that connection should return the catalog ID in `serviceId`. The API checks the signature, audience and replay state for each trusted ID.
+
 ## Configure and verify the API
 
 Use Bash, curl and jq on your machine. Set `APP_SPEC` to the release artifact's `app.json` file and `CD_APP_PATH` to the application path shown in the workflow Summary. Organization paths include `?org_id=…`. Keep `APP_URL`, `SERVICE_ID` and `SERVICE_SLUG` from registration. Use the discovery document of the NyxID instance that owns the connection. The following example uses the official instance.
