@@ -316,7 +316,7 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
         .route("/app/installations/20/access_tokens", post(|Json(body): Json<Value>| async move {
             assert_eq!(body, json!({
                 "repository_ids": [REPOSITORY],
-                "permissions": {"actions": "read", "checks": "read", "contents": "read", "pull_requests": "read"}
+                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
             }));
             (StatusCode::CREATED, Json(json!({"token": "mock-read-token"})))
         }))
@@ -467,7 +467,9 @@ async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
     let public = history().await;
     assert_eq!(public["status"], "proved");
     assert_eq!(public["proofs"][0]["proofSha"], HEAD);
+    assert_eq!(public["proofs"][0]["pullRequestNumber"], "4");
     assert_eq!(public["proofs"][0]["author"]["githubId"], "234");
+    assert_eq!(public["proofs"][0]["author"]["login"], "fixture-author");
     assert_eq!(public["proofs"].as_array().unwrap().len(), 1);
     assert_eq!(
         app.store

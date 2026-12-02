@@ -365,9 +365,7 @@ impl GitHub {
             .bearer_auth(self.app_jwt()?)
             .json(&serde_json::json!({
                 "repository_ids": [repository],
-                "permissions": {
-                    "actions": "read", "checks": "read", "contents": "read", "pull_requests": "read"
-                }
+                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
             })),
             StatusCode::CREATED,
             FailureCode::InstallationTokenUnavailable,
