@@ -53,6 +53,8 @@ struct Reference {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Content {
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    statement_slug: Option<String>,
     statement: String,
     source: String,
     assumptions: String,
@@ -169,6 +171,13 @@ fn normalize_metadata(
 impl Content {
     fn normalized(mut self) -> Result<Self> {
         normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
+        if self
+            .statement_slug
+            .as_deref()
+            .is_some_and(|slug| !problem_ids::valid_slug(slug))
+        {
+            return Err(invalid("invalid_statement_slug"));
+        }
         validate_text(&self.statement, 32 * 1024)?;
         validate_text(&self.source, 8192)?;
         validate_text(&self.assumptions, 32 * 1024)?;
@@ -211,6 +220,7 @@ fn content(row: &Document) -> Result<Content> {
         row,
         &[
             "title",
+            "statementSlug",
             "statement",
             "source",
             "assumptions",
@@ -226,11 +236,18 @@ fn number(row: &Document) -> Option<i64> {
     row.get_i64("number").ok().filter(|n| *n > 0)
 }
 
+fn problem_id(row: &Document) -> Option<&str> {
+    row.get_str("problemId")
+        .ok()
+        .filter(|id| problem_ids::valid(id))
+}
+
 fn summary(row: &Document) -> Result<Value> {
     Ok(json!({
         "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
         "revision": row.get_i64("revision").unwrap_or(0),
         "number": number(row).map(|n| format!("L4H-{n:06}")),
+        "problemId": problem_id(row),
         "stage": row.get_str("stage").map_err(|_| BAD_DATA)?,
         "title": row.get_str("title").unwrap_or_default(),
     }))
@@ -238,7 +255,23 @@ fn summary(row: &Document) -> Result<Value> {
 
 fn view(row: Document) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
-    value["content"] = serde_json::to_value(content(&row)?).map_err(|_| BAD_DATA)?;
+    let mut content = content(&row)?;
+    let preview = if row.get_str("stage").ok() == Some("draft") {
+        if content.statement_slug.is_none() {
+            content.statement_slug = problem_ids::default_slug(&content.title);
+        }
+        let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
+        content
+            .statement_slug
+            .as_deref()
+            .filter(|slug| problem_ids::valid_slug(slug))
+            .and_then(|slug| problem_ids::candidates(id, slug).next())
+            .map(|(name, _)| name)
+    } else {
+        None
+    };
+    value["problemIdPreview"] = json!(preview);
+    value["content"] = serde_json::to_value(content).map_err(|_| BAD_DATA)?;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
     value["provisioning"] = row
         .get_document("provisioning")
@@ -310,7 +343,9 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
         .problems()
         .await?
         .find(filter)
-        .projection(doc! {"revision": 1, "number": 1, "stage": 1, "title": 1})
+        .projection(doc! {
+            "revision": 1, "number": 1, "problemId": 1, "stage": 1, "title": 1,
+        })
         .sort(doc! {"_id": -1})
         .limit((PAGE_SIZE + 1) as i64)
         .await?
@@ -371,9 +406,13 @@ async fn save(
     auth::publisher(&a, &h, Method::PUT).await?;
     let input = input(body)?;
     let id = parse_id(&id)?;
-    let mut filter = revision_filter(id, input.revision)?;
-    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
-    edit(&a, filter, document(&input.content.normalized()?)?, id).await
+    let filter = draft_filter(id, input.revision)?;
+    let mut fields = document(&input.content.normalized()?)?;
+    // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
+    if !fields.contains_key("statementSlug") {
+        fields.insert("statementSlug", bson::Bson::Null);
+    }
+    edit(&a, filter, fields, id).await
 }
 
 async fn edit_metadata(
@@ -386,10 +425,11 @@ async fn edit_metadata(
     let mut input = input(body)?;
     let id = parse_id(&id)?;
     let mut filter = revision_filter(id, input.revision)?;
-    filter.extend(doc! {
-        "stage": {"$in": ["queued", "provisioning", "ready", "failed"]},
-        "number": {"$type": "long", "$gt": 0_i64},
-    });
+    filter.insert(
+        "stage",
+        doc! {"$in": ["queued", "provisioning", "ready", "failed"]},
+    );
+    filter.insert("$and", [problem_ids::assigned_filter()]);
     normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
@@ -398,7 +438,18 @@ async fn edit_metadata(
 }
 
 fn published(row: &Document, revision: i64) -> bool {
-    row.get_i64("publishedRevision").ok() == Some(revision) && number(row).is_some()
+    row.get_i64("publishedRevision").ok() == Some(revision)
+        && (problem_id(row).is_some() || number(row).is_some())
+}
+
+fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
+    let mut filter = revision_filter(id, revision)?;
+    filter.extend(doc! {
+        "stage": "draft",
+        "number": {"$exists": false},
+        "problemId": {"$exists": false},
+    });
+    Ok(filter)
 }
 
 async fn publish(
@@ -410,33 +461,36 @@ async fn publish(
     let publisher = auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
-    let mut filter = revision_filter(id, revision)?;
+    let filter = draft_filter(id, revision)?;
     let row = load(&a, id).await?;
     if published(&row, revision) {
         return Ok(view(row)?.into_response());
     }
     if row.get_str("stage").ok() != Some("draft")
         || row.contains_key("number")
+        || row.contains_key("problemId")
         || row.get_i64("revision").unwrap_or(0) != revision
     {
         return Err(REVISION_CONFLICT);
     }
-    let frozen = content(&row)?.frozen()?;
-    let number = a.store.next_problem_number().await?;
-
-    // The counter may skip unused reservations. The publication and its replay key
-    // are committed together on the problem row.
-    filter.extend(doc! {"stage": "draft", "number": {"$exists": false}});
+    let content = content(&row)?;
+    let slug = content
+        .statement_slug
+        .clone()
+        .or_else(|| problem_ids::default_slug(&content.title));
+    let frozen = content.frozen()?;
+    let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
+    if !problem_ids::valid_slug(&slug) {
+        return Err(invalid("invalid_statement_slug"));
+    }
     let publication = doc! {
-        "number": number, "stage": "queued", "publishedRevision": revision,
-        "frozen": frozen, "publishedAt": DateTime::now(), "publishedBy": publisher.subject,
+        "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
+        "frozen": frozen, "publishedAt": DateTime::now(),
+        "publishedBy": publisher.subject,
     };
     let updated = a
         .store
-        .problems()
-        .await?
-        .find_one_and_update(filter, doc! {"$set": publication})
-        .return_document(ReturnDocument::After)
+        .freeze_problem(id, &slug, filter, publication)
         .await?;
     if let Some(row) = updated {
         return provision(&a, id, row).await;
@@ -453,12 +507,14 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
-    if row.get_i64("publishedRevision").is_err() || number(&row).is_none() {
+    if problem_id(&row).is_none() && number(&row).is_none() {
         return Err(NOT_PUBLISHED);
     }
     match row.get_str("stage").map_err(|_| BAD_DATA)? {
         "ready" => Ok(view(row)?.into_response()),
-        "queued" | "provisioning" | "failed" if row.get_document("frozen").is_ok() => {
+        "queued" | "provisioning" | "failed"
+            if row.get_i64("publishedRevision").is_ok() && row.get_document("frozen").is_ok() =>
+        {
             provision(&a, id, row).await
         }
         _ => Err(NOT_PUBLISHED),

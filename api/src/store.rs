@@ -1,6 +1,7 @@
 use super::*;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, oid::ObjectId, Document},
+    error::{ErrorKind, WriteFailure},
     options::{
         Acknowledgment, ClientOptions, CollectionOptions, IndexOptions, ReadConcern,
         ReturnDocument, WriteConcern,
@@ -9,7 +10,10 @@ use mongodb::{
 };
 use tokio::sync::OnceCell;
 
-const PROBLEM_SEQUENCE: &str = "proofProblems";
+const PROBLEMS: &str = "proofProblems";
+const ID_UNAVAILABLE: ApiError =
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, "problem_id_unavailable");
+const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
 
 pub struct Store {
     pub db: Database,
@@ -48,7 +52,7 @@ impl Store {
     pub async fn problems(&self) -> Result<&Collection<Document>> {
         self.problems
             .get_or_try_init(|| async {
-                let problems = self.durable_collection(PROBLEM_SEQUENCE);
+                let problems = self.durable_collection(PROBLEMS);
                 problems
                     .create_index(
                         IndexModel::builder()
@@ -63,43 +67,59 @@ impl Store {
                             .build(),
                     )
                     .await?;
-                let highest = problems
-                    .find_one(doc! {"number": {"$exists": true}})
-                    .sort(doc! {"number": -1})
-                    .projection(doc! {"number": 1})
-                    .await?;
-                let floor = highest.as_ref().map_or(Ok(0_i64), |row| {
-                    row.get_i64("number").map_err(|_| {
-                        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data")
-                    })
-                })?;
-                self.durable_collection("proofCounters")
-                    .update_one(
-                        doc! {"_id": PROBLEM_SEQUENCE},
-                        doc! {"$max": {"last": floor}},
-                    )
-                    .upsert(true)
-                    .await?;
+                // A case-folded name match always shares the same immutable prefix.
+                // Keep the full ID indexed for exact public lookup.
+                let indexes = [
+                    ("problemId", "proof_problem_id"),
+                    (PROBLEM_ID_PREFIX, "proof_problem_id_prefix"),
+                ]
+                .map(|(field, name)| {
+                    IndexModel::builder()
+                        .keys(doc! {field: 1})
+                        .options(
+                            IndexOptions::builder()
+                                .name(name.to_owned())
+                                .unique(true)
+                                .partial_filter_expression(doc! {field: {"$type": "string"}})
+                                .build(),
+                        )
+                        .build()
+                });
+                problems.create_indexes(indexes).await?;
                 Ok(problems)
             })
             .await
     }
 
-    pub async fn next_problem_number(&self) -> Result<i64> {
-        let row = self
-            .durable_collection("proofCounters")
-            .find_one_and_update(
-                doc! {"_id": PROBLEM_SEQUENCE, "last": {"$lt": i64::MAX}},
-                doc! {"$inc": {"last": 1_i64}},
-            )
-            .return_document(ReturnDocument::After)
-            .await?;
-        row.as_ref()
-            .and_then(|r| r.get_i64("last").ok())
-            .ok_or(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "problem_number_unavailable",
-            ))
+    pub async fn freeze_problem(
+        &self,
+        id: ObjectId,
+        slug: &str,
+        filter: Document,
+        mut publication: Document,
+    ) -> Result<Option<Document>> {
+        let problems = self.problems().await?;
+        for (name, prefix) in problem_ids::candidates(id, slug) {
+            publication.insert("problemId", name);
+            publication.insert(PROBLEM_ID_PREFIX, prefix);
+            match problems
+                .find_one_and_update(filter.clone(), doc! {"$set": &publication})
+                .return_document(ReturnDocument::After)
+                .await
+            {
+                Ok(updated) => return Ok(updated),
+                Err(error) => match error.kind.as_ref() {
+                    // Only the two identity keys change among the unique indexes.
+                    ErrorKind::Command(error) if error.code == 11000 => continue,
+                    ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000 => {
+                        continue
+                    }
+                    _ => return Err(error.into()),
+                },
+            }
+        }
+        // The longest suffix and timestamp together identify this ObjectId.
+        Err(ID_UNAVAILABLE)
     }
 
     fn durable_collection(&self, name: &str) -> Collection<Document> {
