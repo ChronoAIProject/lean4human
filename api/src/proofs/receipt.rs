@@ -1,5 +1,5 @@
 use super::*;
-use crate::provisioning::ProofAccess;
+use crate::provisioning::{ProofAccess, PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST};
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
@@ -9,13 +9,15 @@ use std::{
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+pub(super) const TOPIC_SOURCE: &str = "protected_default_branch";
+const MAIN_REF: &str = "refs/heads/main";
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
 const PATH: &str = ".github/workflows/paper-proof-decision.yml";
 const REVISION: &str = "6df31967dfebf20d8e49712febbe92b029928e78";
 pub(super) const ACCEPTED_REVISIONS: [&str; 2] =
     [REVISION, "f5b1fd587d89d5092e2698ada59e0aab38637fac"];
-pub(super) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+pub(super) use crate::provisioning::CHECKER;
 const SCHEMA: &str = "mathesis.paper-contribution.v1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 const MAX_JSON: usize = 4 * 1024 * 1024;
@@ -51,6 +53,8 @@ pub(super) fn retryable(reason: &str) -> bool {
             | SOURCE_PENDING
             | UPLOAD_PENDING
             | "artifact_unavailable"
+            | "main_activity_pending"
+            | "merge_candidate_pending"
     )
 }
 
@@ -66,12 +70,19 @@ pub(super) fn temporary_status(status: StatusCode) -> bool {
     )
 }
 
-pub(super) fn is_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
+pub(super) fn can_capture_source(path: Option<&str>, event: Option<&str>) -> bool {
     path == Some(PATH) && event == Some("pull_request")
 }
 
 pub(super) fn can_be_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
-    matches!(path, None | Some(PATH)) && matches!(event, None | Some("pull_request"))
+    [
+        (PATH, "pull_request"),
+        (PROOF_WORKFLOW, "pull_request_target"),
+    ]
+    .into_iter()
+    .any(|(name, trigger)| {
+        path.is_none_or(|path| path == name) && event.is_none_or(|event| event == trigger)
+    })
 }
 
 #[derive(Deserialize)]
@@ -81,6 +92,7 @@ pub(super) struct Run {
     run_attempt: i64,
     node_id: String,
     check_suite_node_id: String,
+    created_at: Option<String>,
     repository: RunRepo,
     head_repository: GithubId,
     head_branch: Option<String>,
@@ -96,6 +108,12 @@ pub(super) struct Run {
 struct RunRepo {
     id: u64,
     full_name: String,
+}
+
+impl Run {
+    fn topic_workflow(&self) -> bool {
+        self.path == PROOF_WORKFLOW && self.event == "pull_request_target"
+    }
 }
 
 #[derive(Deserialize)]
@@ -119,6 +137,9 @@ struct CanonicalPull {
     #[serde(flatten)]
     pull: RunPull,
     user: GithubId,
+    state: Option<String>,
+    merge_commit_sha: Option<String>,
+    mergeable: Option<bool>,
 }
 
 pub(super) struct Attempt<'a> {
@@ -188,7 +209,7 @@ impl Attempt<'_> {
             return Ok(StatusCode::NO_CONTENT);
         };
         if run.workflow_id != signed_workflow
-            || !is_proof_workflow(Some(&run.path), Some(&run.event))
+            || !can_capture_source(Some(&run.path), Some(&run.event))
             || !matches!(run.status.as_str(), "in_progress" | "completed")
             || !sha(&run.head_sha)
         {
@@ -236,7 +257,7 @@ impl Attempt<'_> {
         run: &Run,
         saved: &Document,
     ) -> Result<Verification<(Document, Vec<u8>)>> {
-        if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
+        if !can_be_proof_workflow(Some(&run.path), Some(&run.event)) {
             return Ok(Err("independent_workflow_unavailable"));
         }
         let suite = match fetch_source(access, run).await {
@@ -273,15 +294,25 @@ impl Attempt<'_> {
         let bytes = download(access, http, self.slug, artifact).await?;
         let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
         let number = evidence.identity.pull_request;
-        artifacts.check_name(artifact, number, self.attempt)?;
-        if pull.is_none() {
-            let canonical =
-                json(access.request(Method::GET, &format!("repos/{}/pulls/{number}", self.slug)))
-                    .await?;
+        artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
+        let mut topic = None;
+        if run.topic_workflow() || pull.is_none() {
+            let canonical = self.fetch_pull(access, number).await?;
             self.check_canonical_pull(run, &evidence.identity, &canonical)?;
+            if run.topic_workflow() {
+                if pull.is_some_and(|original| original.id != canonical.pull.id) {
+                    return Err("canonical_pull_request_mismatch");
+                }
+                self.check_topic_source(access, run).await?;
+                topic = Some(TopicProof {
+                    pull_id: canonical.pull.id.to_string(),
+                    head_repository: run.head_repository.id.to_string(),
+                    head_branch: canonical.pull.head.branch,
+                    author_id: canonical.user.id.to_string(),
+                });
+            }
         }
-        Ok((
-            doc! {
+        let mut citation = doc! {
                 "verdict": verdict.as_str(),
                 "proofSha": &run.head_sha,
                 "runId": self.run.to_string(),
@@ -289,7 +320,7 @@ impl Attempt<'_> {
                 "pullRequestNumber": number.to_string(),
                 "author": {"githubId": evidence.identity.contributor_id.to_string(), "login": evidence.identity.contributor},
                 "receiptEvidence": {
-                    "workflowRevision": REVISION,
+                    "workflowRevision": if topic.is_some() { &self.registration.baseline_sha } else { REVISION },
                     "checkerRevision": CHECKER,
                     "checkSuiteNodeId": &run.check_suite_node_id,
                     "artifactId": artifact.id.to_string(),
@@ -297,9 +328,155 @@ impl Attempt<'_> {
                     "inputDigest": evidence.input_digest,
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
-            },
-            bytes,
-        ))
+        };
+        if let Some(topic) = topic {
+            citation
+                .get_document_mut("receiptEvidence")
+                .map_err(|_| "invalid_topic_binding")?
+                .insert("workflowKind", TOPIC_SOURCE);
+            citation.insert(
+                "topicProof",
+                serialize_to_document(&topic).map_err(|_| "invalid_topic_binding")?,
+            );
+        }
+        Ok((citation, bytes))
+    }
+
+    async fn fetch_pull(
+        &self,
+        access: &ProofAccess<'_>,
+        number: u64,
+    ) -> Verification<CanonicalPull> {
+        json(access.request(Method::GET, &format!("repos/{}/pulls/{number}", self.slug))).await
+    }
+
+    async fn check_topic_source(&self, access: &ProofAccess<'_>, run: &Run) -> Verification<()> {
+        let baseline = self.registration.baseline_sha.as_str();
+        let created = stamp(run.created_at.as_deref()).ok_or("run_creation_time_unavailable")?;
+        let prefix = format!("repos/{}", self.slug);
+        let (activity, workflow, _) = tokio::try_join!(
+            json::<Vec<MainActivity>>(
+                access
+                    .request(Method::GET, &format!("{prefix}/activity"))
+                    .query(&[
+                        ("ref", MAIN_REF),
+                        ("direction", "desc"),
+                        ("per_page", "100")
+                    ])
+            ),
+            raw_workflow(access, &prefix, baseline),
+            self.protected_main(access),
+        )?;
+        check_main_activity(&activity, baseline, created)?;
+        if hash(&workflow) != PROOF_WORKFLOW_DIGEST {
+            return Err("topic_workflow_pin_mismatch");
+        }
+        Ok(())
+    }
+
+    async fn protected_main(&self, access: &ProofAccess<'_>) -> Verification<String> {
+        let prefix = format!("repos/{}", self.slug);
+        let (repo, main) = tokio::try_join!(
+            json::<Value>(access.request(Method::GET, &prefix)),
+            json::<Value>(access.request(Method::GET, &format!("{prefix}/branches/main"))),
+        )?;
+        if repo["id"] != self.repository
+            || repo["full_name"] != self.slug
+            || repo["default_branch"] != "main"
+            || repo["private"] != false
+            || main["name"] != "main"
+            || main["protected"] != true
+        {
+            return Err("topic_main_mismatch");
+        }
+        main["commit"]["sha"]
+            .as_str()
+            .filter(|value| sha(value))
+            .map(str::to_owned)
+            .ok_or("topic_main_mismatch")
+    }
+
+    pub async fn publish_merge_status(
+        &self,
+        access: &ProofAccess<'_>,
+        citation: &Document,
+    ) -> Verification<String> {
+        let topic: TopicProof = mongodb::bson::deserialize_from_document(
+            citation
+                .get_document("topicProof")
+                .map_err(|_| "invalid_topic_binding")?
+                .clone(),
+        )
+        .map_err(|_| "invalid_topic_binding")?;
+        let number = citation
+            .get_str("pullRequestNumber")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .ok_or("invalid_topic_binding")?;
+        let head = citation
+            .get_str("proofSha")
+            .ok()
+            .filter(|value| sha(value))
+            .ok_or("invalid_topic_binding")?;
+        let pull = self.fetch_pull(access, number).await?;
+        topic.check(&pull, self, number, head)?;
+        let merge = pull.test_merge_sha()?;
+        if merge == head || merge == self.registration.baseline_sha {
+            return Err("merge_candidate_mismatch");
+        }
+        let prefix = format!("repos/{}", self.slug);
+        let base = &self.registration.baseline_sha;
+        let (candidate, head_commit, comparison) = tokio::try_join!(
+            json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{merge}"))),
+            json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{head}"))),
+            json::<Value>(access.request(
+                Method::GET,
+                &format!("{prefix}/compare/{base}...{head}?per_page=1")
+            )),
+        )?;
+        check_candidate(&candidate, &head_commit, base, head, merge)?;
+        // Mathesis checks the merge-base-to-head tree delta. Confirm that the
+        // admitted base is that merge base and that the checked tree would land.
+        if comparison["base_commit"]["sha"] != base.as_str()
+            || comparison["merge_base_commit"]["sha"] != base.as_str()
+        {
+            return Err("merge_head_behind_base");
+        }
+        let (main, current) =
+            tokio::try_join!(self.protected_main(access), self.fetch_pull(access, number))?;
+        if main != *base {
+            return Err("topic_main_mismatch");
+        }
+        topic.check(&current, self, number, head)?;
+        if current.test_merge_sha()? != merge {
+            return Err("merge_candidate_pending");
+        }
+        let url = format!(
+            "https://github.com/{}/actions/runs/{}/attempts/{}",
+            self.slug, self.run, self.attempt
+        );
+        let response = access
+            .proof_status(
+                &self.registration.installation_id,
+                self.repository,
+                &format!("{prefix}/statuses/{merge}"),
+                &url,
+            )
+            .await
+            .map_err(|error| {
+                if error.is_transport_unavailable()
+                    || error.http_status().is_some_and(temporary_status)
+                {
+                    "github_temporarily_unavailable"
+                } else {
+                    "merge_status_unavailable"
+                }
+            })?;
+        if response.status() != StatusCode::CREATED {
+            return Err(read_status(response.status(), "merge_status_unavailable"));
+        }
+        Ok(merge.to_owned())
     }
 
     fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<bool> {
@@ -384,6 +561,24 @@ impl Attempt<'_> {
         ];
         if identity.contains(&Some(false)) {
             return Err(SOURCE_MISMATCH);
+        }
+        if run.topic_workflow() {
+            if captured_source.is_some_and(|source| source != TOPIC_SOURCE)
+                || resource_path.is_some_and(|path| {
+                    path != format!("/{}/actions/workflows/paper-proof.yml", self.slug)
+                })
+            {
+                return Err(SOURCE_MISMATCH);
+            }
+            // The file URL describes the contributor head for this event.
+            // Execution provenance comes from the protected default branch.
+            return Ok(
+                match (identity.contains(&None) || resource_path.is_none(), current) {
+                    (true, _) => SourceBinding::CurrentPartial,
+                    (false, true) => SourceBinding::Exact(TOPIC_SOURCE),
+                    (false, false) => SourceBinding::Later,
+                },
+            );
         }
         // The required path and any file metadata must agree on one approved source.
         let source = [SOURCE, ORGANIZATION_SOURCE]
@@ -480,12 +675,21 @@ impl Attempt<'_> {
     }
 
     fn check_upload(&self, run: &Run, jobs: &Jobs) -> Verification<UploadWindow> {
-        if jobs.total_count > 1 || jobs.jobs.len() > jobs.total_count {
+        let stock = run.topic_workflow();
+        if jobs.jobs.len() > jobs.total_count || !stock && jobs.total_count > 1 {
             return Err(UPLOAD_UNAVAILABLE);
         }
-        let [job] = jobs.jobs.as_slice() else {
+        if jobs.jobs.len() < jobs.total_count {
             return Err(UPLOAD_PENDING);
-        };
+        }
+        let mut jobs = jobs
+            .jobs
+            .iter()
+            .filter(|job| !stock || job.name.as_deref() == Some("Paper contribution checks"));
+        let job = jobs.next().ok_or(UPLOAD_PENDING)?;
+        if jobs.next().is_some() {
+            return Err(UPLOAD_UNAVAILABLE);
+        }
         if job.run_id != self.run
             || job.run_attempt != self.attempt
             || job.head_sha != run.head_sha
@@ -496,16 +700,31 @@ impl Attempt<'_> {
         {
             return Err(UPLOAD_UNAVAILABLE);
         }
-        let mut steps = job
-            .steps
-            .as_deref()
-            .unwrap_or_default()
+        let steps = job.steps.as_deref().unwrap_or_default();
+        if stock {
+            let proof = steps
+                .iter()
+                .find(|step| step.name == "Check the exact proof in the offline sandbox")
+                .ok_or(UPLOAD_PENDING)?;
+            match proof.conclusion.as_deref() {
+                Some("success") => {}
+                None => return Err(UPLOAD_PENDING),
+                _ => return Err("stock_proof_step_not_successful"),
+            }
+        }
+        let (number, name) = if stock {
+            (19, "Preserve actual inputs and receipts")
+        } else {
+            (10, UPLOAD_STEP)
+        };
+        let upload_name = |step: &Step| step.name == name || stock && step.name == UPLOAD_STEP;
+        let mut upload = steps
             .iter()
-            .filter(|step| step.number == 10 || step.name == UPLOAD_STEP);
-        let step = steps.next().ok_or(UPLOAD_PENDING)?;
-        if steps.next().is_some()
-            || step.number != 10
-            || step.name != UPLOAD_STEP
+            .filter(|step| step.number == number || upload_name(step));
+        let step = upload.next().ok_or(UPLOAD_PENDING)?;
+        if upload.next().is_some()
+            || step.number != number
+            || !upload_name(step)
             || step
                 .conclusion
                 .as_deref()
@@ -546,6 +765,128 @@ impl Attempt<'_> {
         }
         Ok(result)
     }
+}
+
+#[derive(Deserialize)]
+struct MainActivity {
+    #[serde(rename = "ref")]
+    reference: String,
+    before: String,
+    after: String,
+    timestamp: String,
+}
+
+fn check_main_activity(
+    activity: &[MainActivity],
+    baseline: &str,
+    created: OffsetDateTime,
+) -> Verification<()> {
+    if activity.is_empty() {
+        return Err("main_activity_pending");
+    }
+    // GitHub returns ref updates newest first. Read only the history needed to
+    // establish which revision was current at the original event.
+    for row in activity {
+        let time = stamp(Some(&row.timestamp)).ok_or("main_activity_mismatch")?;
+        if row.reference != MAIN_REF || !sha(&row.before) || !sha(&row.after) || time == created {
+            return Err("main_activity_mismatch");
+        }
+        if time < created {
+            return if row.after == baseline {
+                Ok(())
+            } else {
+                Err("main_activity_mismatch")
+            };
+        }
+    }
+    Err("main_activity_mismatch")
+}
+
+async fn raw_workflow(
+    access: &ProofAccess<'_>,
+    prefix: &str,
+    baseline: &str,
+) -> Verification<Vec<u8>> {
+    let response = access
+        .raw(&format!("{prefix}/contents/{PROOF_WORKFLOW}"))
+        .query(&[("ref", baseline)])
+        .send()
+        .await
+        .map_err(|error| read_error(error, "topic_workflow_unavailable"))?;
+    if response.status() != StatusCode::OK {
+        return Err(read_status(response.status(), "topic_workflow_unavailable"));
+    }
+    bounded(response, MAX_JSON).await
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicProof {
+    pull_id: String,
+    head_repository: String,
+    head_branch: String,
+    author_id: String,
+}
+
+impl TopicProof {
+    fn check(
+        &self,
+        canonical: &CanonicalPull,
+        attempt: &Attempt<'_>,
+        number: u64,
+        head: &str,
+    ) -> Verification<()> {
+        let pull = &canonical.pull;
+        if canonical.state.as_deref() != Some("open")
+            || pull.number != number
+            || pull.id.to_string() != self.pull_id
+            || pull.base.repo.id != attempt.repository
+            || pull.base.branch != "main"
+            || pull.base.sha != attempt.registration.baseline_sha
+            || pull.head.repo.id.to_string() != self.head_repository
+            || pull.head.branch != self.head_branch
+            || pull.head.sha != head
+            || canonical.user.id.to_string() != self.author_id
+        {
+            return Err("merge_candidate_stale");
+        }
+        Ok(())
+    }
+}
+
+impl CanonicalPull {
+    fn test_merge_sha(&self) -> Verification<&str> {
+        // For an open mergeable PR, GitHub documents this as the test merge commit.
+        match self.mergeable {
+            Some(true) => self
+                .merge_commit_sha
+                .as_deref()
+                .filter(|sha_value| sha(sha_value))
+                .ok_or("merge_candidate_pending"),
+            Some(false) => Err("merge_candidate_conflicts"),
+            None => Err("merge_candidate_pending"),
+        }
+    }
+}
+
+fn check_candidate(
+    candidate: &Value,
+    head_commit: &Value,
+    base: &str,
+    head: &str,
+    merge: &str,
+) -> Verification<()> {
+    let tree = head_commit["tree"]["sha"].as_str().filter(|tree| sha(tree));
+    let parents = candidate["parents"].as_array().map(Vec::as_slice);
+    if candidate["sha"] != merge
+        || !matches!(parents, Some([first, second]) if first["sha"] == base && second["sha"] == head)
+        || head_commit["sha"] != head
+        || tree.is_none()
+        || candidate["tree"]["sha"].as_str() != tree
+    {
+        return Err("merge_candidate_mismatch");
+    }
+    Ok(())
 }
 
 async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite> {
@@ -650,6 +991,7 @@ struct Jobs {
 }
 #[derive(Deserialize)]
 struct Job {
+    name: Option<String>,
     run_id: u64,
     run_attempt: i64,
     head_sha: String,
@@ -703,7 +1045,10 @@ impl Artifacts {
         let mut original = None;
         for item in &self.artifacts {
             let created = stamp(Some(&item.created_at)).ok_or("artifact_binding_mismatch")?;
-            if created < upload.started || created > upload.completed {
+            if created < upload.started
+                || created > upload.completed
+                || run.topic_workflow() && !item.name.starts_with("paper-proof-")
+            {
                 continue;
             }
             in_window = true;
@@ -719,8 +1064,19 @@ impl Artifacts {
         }
     }
 
-    fn check_name(&self, artifact: &Artifact, number: u64, attempt: i64) -> Verification<()> {
-        let expected = format!("mathesis-proof-decision-{number}-{attempt}");
+    fn check_name(
+        &self,
+        artifact: &Artifact,
+        number: u64,
+        attempt: i64,
+        stock: bool,
+    ) -> Verification<()> {
+        let prefix = if stock {
+            "paper-proof"
+        } else {
+            "mathesis-proof-decision"
+        };
+        let expected = format!("{prefix}-{number}-{attempt}");
         if artifact.name != expected || !self.name_is_unique(&expected) {
             return Err("artifact_binding_mismatch");
         }

@@ -238,6 +238,17 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
     let sha256 = doc! {"bsonType": "string", "pattern": SHA256_PATTERN};
     // The verifier has always written exact attempt identity and these receipt
     // digests. A verdict or run URL alone is insufficient evidence.
+    // The stock workflow revision follows the immutable admitted base. Legacy
+    // citations carry one of the independently pinned policy revisions.
+    let mut expressions = vec![Bson::Document(doc! {
+        "$cond": [
+            {"$eq": ["$receiptEvidence.workflowKind", receipt::TOPIC_SOURCE]},
+            {"$eq": ["$receiptEvidence.workflowRevision", "$baselineSha"]},
+            true,
+        ],
+    })];
+    expressions.extend(filter.remove("$expr"));
+    filter.insert("$expr", doc! {"$and": expressions});
     filter.insert("$jsonSchema", doc! {
         "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
                      "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
@@ -259,8 +270,16 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
                 "bsonType": "object",
                 "required": ["workflowRevision", "checkerRevision", "checkSuiteNodeId",
                              "artifactId", "artifactDigest", "inputDigest", "kernelLogSha256"],
+                "anyOf": [
+                    {"not": {"required": ["workflowKind"]},
+                     "properties": {"workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS}}},
+                    {"required": ["workflowKind"],
+                     "properties": {
+                        "workflowKind": {"enum": [receipt::TOPIC_SOURCE]},
+                        "workflowRevision": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
+                     }},
+                ],
                 "properties": {
-                    "workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS},
                     "checkerRevision": {"enum": [receipt::CHECKER]},
                     "checkSuiteNodeId": {"bsonType": "string", "minLength": 1},
                     "artifactId": &ids,
@@ -408,7 +427,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     let repository_id = event.repository.0.id;
     let capture_source = event.action == "in_progress"
         && run.status == "in_progress"
-        && receipt::is_proof_workflow(run.path.as_deref(), run.event.as_deref());
+        && receipt::can_capture_source(run.path.as_deref(), run.event.as_deref());
     let completed = event.action == "completed"
         && run.status == "completed"
         && run.conclusion.as_deref() == Some("success");
@@ -661,15 +680,18 @@ pub(crate) async fn process_pending_with_timeout(
             return Ok(count);
         };
         let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
-        let verification = tokio::time::timeout(verification_timeout, process_saved(app, &saved))
-            .await
-            .unwrap_or_else(|_| {
-                eprintln!(
-                    "Proof completion verification timed out for {:?}",
-                    saved.get("_id")
-                );
-                Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
-            });
+        let verification = tokio::time::timeout(
+            verification_timeout,
+            process_saved(app, &saved, inbox, &claim),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            eprintln!(
+                "Proof completion verification timed out for {:?}",
+                saved.get("_id")
+            );
+            Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
+        });
         match verification {
             Ok(outcome) => {
                 let release = !retry_receipt(&saved, lease, outcome);
@@ -734,7 +756,12 @@ fn receipt_deadline_respects_retry_budget_and_expiry() {
     assert!(!retry_receipt(&saved, lease, outcome));
 }
 
-async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
+async fn process_saved(
+    app: &App,
+    saved: &Document,
+    inbox: &Collection<Document>,
+    claim: &Document,
+) -> Result<ReceiptStatus> {
     let id = |field| {
         saved
             .get_str(field)
@@ -746,7 +773,7 @@ async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
     let repository = id("repositoryId")?;
     let run = id("runId")?;
     let workflow = id("workflowId")?;
-    let attempt = saved
+    let number = saved
         .get_i64("runAttempt")
         .ok()
         .filter(|attempt| *attempt > 0)
@@ -759,12 +786,16 @@ async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
         slug: url.path().trim_start_matches('/'),
         repository,
         run,
-        attempt,
+        attempt: number,
     };
     if saved.get_str("_id").ok() != Some(attempt.key().as_str()) {
         return Err(CHANGED);
     }
-    process(app, &attempt, Some(workflow)).await
+    let mut outcome = process(app, &attempt, Some(workflow)).await?;
+    if outcome.merge_pending {
+        outcome.merge_pending = reconcile_merge_status(app, &attempt, inbox, claim, saved).await?;
+    }
+    Ok(outcome)
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -772,6 +803,8 @@ struct ReceiptStatus {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip)]
+    merge_pending: bool,
 }
 
 impl ReceiptStatus {
@@ -779,6 +812,7 @@ impl ReceiptStatus {
         Self {
             status: verdict.as_str(),
             reason: None,
+            merge_pending: false,
         }
     }
 
@@ -786,6 +820,7 @@ impl ReceiptStatus {
         Self {
             status: "unverified",
             reason: Some(reason),
+            merge_pending: false,
         }
     }
 }
@@ -961,11 +996,73 @@ async fn publish_receipt(
     {
         return Err(CHANGED);
     }
+    let merge_pending = citation.remove("topicProof").is_some();
     citation.insert("problemId", &attempt.registration.problem_id);
     app.store
         .insert_verified_proof(attempt.registration.proof_filter(), citation)
         .await?;
-    Ok(ReceiptStatus::verified(verdict))
+    Ok(ReceiptStatus {
+        merge_pending,
+        ..ReceiptStatus::verified(verdict)
+    })
+}
+
+async fn reconcile_merge_status(
+    app: &App,
+    attempt: &receipt::Attempt<'_>,
+    inbox: &Collection<Document>,
+    claim: &Document,
+    saved: &Document,
+) -> Result<bool> {
+    if saved.contains_key("mergeStatus") {
+        return Ok(false);
+    }
+    let Some(row) = receipt_storage(
+        inbox
+            .find_one_and_update(claim.clone(), doc! {"$inc": {"mergeClaims": 1}})
+            .projection(doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1}),
+    )
+    .await??
+    else {
+        return Ok(false);
+    };
+    let attempts = row.get_i32("mergeClaims").unwrap_or_default();
+    let citation = row
+        .get_document("verifiedReceipt")
+        .and_then(|receipt| receipt.get_document("citation"))
+        .map_err(|_| CHANGED)?;
+    let publish = async {
+        let access = app
+            .problem_provisioner
+            .proof_access(&attempt.registration.installation_id, attempt.repository)
+            .await
+            .map_err(|error| {
+                if error.is_transport_unavailable()
+                    || error.http_status().is_some_and(receipt::temporary_status)
+                {
+                    "installation_read_temporarily_unavailable"
+                } else {
+                    "installation_read_unavailable"
+                }
+            })?;
+        attempt.publish_merge_status(&access, citation).await
+    };
+    let outcome = if attempts < RECEIPT_MAX_CLAIMS {
+        tokio::time::timeout(Duration::from_secs(35), publish)
+            .await
+            .unwrap_or(Err("github_temporarily_unavailable"))
+    } else {
+        Err("merge_status_retry_exhausted")
+    };
+    let update = match outcome {
+        Ok(merge) => doc! {"mergeStatus": "success", "mergeCommitSha": merge},
+        Err(reason) if receipt::retryable(reason) && attempts < RECEIPT_MAX_RETRIES => {
+            return Ok(true)
+        }
+        Err(reason) => doc! {"mergeStatus": reason},
+    };
+    receipt_storage(inbox.update_one(claim.clone(), doc! {"$set": update})).await??;
+    Ok(false)
 }
 
 async fn save_receipt_status(
@@ -986,7 +1083,7 @@ async fn save_receipt_status(
         status.insert("receiptPublished", true);
         unset.insert("receiptReason", "");
     }
-    if release || outcome.reason.is_none() {
+    if !outcome.merge_pending && (release || outcome.reason.is_none()) {
         unset.insert("receiptDueAt", "");
     }
     let mut changes = doc! {"$set": status};
@@ -994,6 +1091,29 @@ async fn save_receipt_status(
         changes.insert("$unset", unset);
     }
     inbox.update_one(update, changes).await?;
+    Ok(())
+}
+
+async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) -> Result<()> {
+    let mut filter = attempt.inbox_binding();
+    filter.extend(doc! {
+        "_id": attempt.key(),
+        "verifiedReceipt.citation.topicProof": {"$exists": true},
+        "receiptDueAt": {"$exists": false},
+        "mergeStatus": {"$ne": "success"},
+    });
+    let inbox = app.store.proof_attempts().await?;
+    let update = doc! {
+        "$set": {"receiptDueAt": DateTime::now()},
+        "$unset": {"mergeStatus": "", "mergeClaims": ""},
+    };
+    if receipt_storage(inbox.update_one(filter, update))
+        .await??
+        .modified_count
+        == 1
+    {
+        app.proof_wakeup.notify_one();
+    }
     Ok(())
 }
 
@@ -1031,6 +1151,9 @@ async fn replay_attempt(
     let status = tokio::time::timeout(Duration::from_secs(35), process(&app, &attempt, None))
         .await
         .unwrap_or_else(|_| Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT)))?;
+    if status.merge_pending {
+        queue_archived_merge_replay(&app, &attempt).await?;
+    }
     Ok(Json(status))
 }
 

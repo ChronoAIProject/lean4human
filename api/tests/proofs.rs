@@ -273,7 +273,7 @@ async fn signed_proof_completion_is_acknowledged_before_verification_and_drained
                     body,
                     json!({
                         "repository_ids": [repository_id],
-                        "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                        "permissions": {"actions": "read", "checks": "read", "contents": "read", "pull_requests": "read"}
                     })
                 );
                 (

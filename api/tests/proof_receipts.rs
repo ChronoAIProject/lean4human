@@ -178,6 +178,44 @@ fn exact_source_and_pinned_receipt_are_required() {
 }
 
 #[test]
+fn topic_source_uses_attempt_and_workflow_path_independent_of_pr_head_link() {
+    let fixture = fork_fixture();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run = fixture["attempt"].clone();
+    run["path"] = json!(PROOF_WORKFLOW);
+    run["event"] = json!("pull_request_target");
+    let run: Run = serde_json::from_value(run).unwrap();
+    let mut source = fixture["source"]["data"]["node"].clone();
+    source["workflowRun"]["event"] = json!("pull_request_target");
+    source["workflowRun"]["workflow"]["resourcePath"] =
+        json!(format!("/{SLUG}/actions/workflows/paper-proof.yml"));
+    source["workflowRun"]["file"] = json!({
+        "path": PROOF_WORKFLOW, "repositoryName": SLUG,
+        "repositoryFileUrl": format!("https://github.com/{SLUG}/blob/{HEAD}/{PROOF_WORKFLOW}")
+    });
+    let source = serde_json::from_value(source).unwrap();
+    assert_eq!(attempt.check_source(&run, &source), Ok(TOPIC_SOURCE));
+    assert!(can_be_proof_workflow(
+        Some(PROOF_WORKFLOW),
+        Some("pull_request_target")
+    ));
+    assert!(!can_capture_source(
+        Some(PROOF_WORKFLOW),
+        Some("pull_request_target")
+    ));
+    assert!(!can_be_proof_workflow(
+        Some(PROOF_WORKFLOW),
+        Some("pull_request")
+    ));
+    assert!(!can_be_proof_workflow(Some(PROOF_WORKFLOW), Some("push")));
+    assert!(!can_be_proof_workflow(
+        Some(PATH),
+        Some("pull_request_target")
+    ));
+}
+
+#[test]
 fn rejects_conflicting_pull_associations_and_wrong_original_commits() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();
@@ -289,7 +327,7 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
     let original = duplicate_name.original(&fallback, &run, &upload).unwrap();
     assert_eq!(original.id, 123456);
     assert_eq!(
-        duplicate_name.check_name(original, 4, 1),
+        duplicate_name.check_name(original, 4, 1, false),
         Err("artifact_binding_mismatch")
     );
 
@@ -297,7 +335,7 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
     let wrong_name = artifacts(vec![candidate]);
     let original = wrong_name.original(&fallback, &run, &upload).unwrap();
     assert_eq!(
-        wrong_name.check_name(original, 4, 1),
+        wrong_name.check_name(original, 4, 1, false),
         Err("artifact_binding_mismatch")
     );
 }
@@ -1012,7 +1050,7 @@ async fn receipt_delivery(verdict: &str) {
                 async move {
                     assert_eq!(body, json!({
                         "repository_ids": [REPOSITORY],
-                        "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                        "permissions": {"actions": "read", "checks": "read", "contents": "read", "pull_requests": "read"}
                     }));
                     if let Some((requested, release)) = gate {
                         requested.notify_one();
@@ -1414,4 +1452,279 @@ async fn receipt_delivery(verdict: &str) {
     );
 
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archive() {
+    use axum::extract::Request as HttpRequest;
+
+    const MERGE: &str = "3333333333333333333333333333333333333333";
+    const TREE: &str = "4444444444444444444444444444444444444444";
+    let fixture = fork_fixture();
+    let bytes = archive(&fixture, "proved", b"original kernel result");
+    let mut run = fixture["attempt"].clone();
+    run["event"] = json!("pull_request_target");
+    run["path"] = json!(PROOF_WORKFLOW);
+    run["created_at"] = json!("2026-12-01T23:40:00Z");
+    let mut source = fixture["source"].clone();
+    let workflow = &mut source["data"]["node"]["workflowRun"];
+    workflow["event"] = json!("pull_request_target");
+    workflow["workflow"]["resourcePath"] =
+        json!(format!("/{SLUG}/actions/workflows/paper-proof.yml"));
+    workflow["file"]["repositoryFileUrl"] = json!(format!(
+        "https://github.com/{SLUG}/blob/{HEAD}/{PROOF_WORKFLOW}"
+    ));
+    let mut job = fixture["jobs"]["jobs"][0].clone();
+    job["name"] = json!("Paper contribution checks");
+    job["steps"][0]["name"] = json!("Preserve actual inputs and receipts");
+    job["steps"][0]["number"] = json!(19);
+    job["steps"].as_array_mut().unwrap().push(json!({
+        "number":17, "name":"Check the exact proof in the offline sandbox", "conclusion":"success"
+    }));
+    let mut other_job = job.clone();
+    other_job["name"] = json!("Additional check");
+    let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
+    artifact["name"] = json!("paper-proof-4-1");
+    let mut canonical = fixture["fork"]["pull"].clone();
+    canonical["base"]["sha"] = json!(BASE);
+    canonical["head"]["sha"] = json!(HEAD);
+    canonical["merge_commit_sha"] = json!(MERGE);
+    canonical["state"] = json!("open");
+    canonical["mergeable"] = json!(true);
+
+    for scenario in [
+        "retry",
+        "stale_base",
+        "stale_head",
+        "advanced_head",
+        "maintenance",
+        "late_activity",
+        "wrong_tree",
+        "wrong_ancestor",
+        "permission_repaired",
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let app = receipt_app(&receipt_settings(), &origin).await;
+        let posts = Arc::new(AtomicUsize::new(0));
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let stale = Arc::new(AtomicBool::new(false));
+        let provider = Router::new().fallback({
+            let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
+            let (run, source, job, other_job, artifact, bytes, canonical, registry) = (
+                run.clone(), source.clone(), job.clone(), other_job.clone(), artifact.clone(),
+                bytes.clone(), canonical.clone(), fixture["registry"].clone(),
+            );
+            let blob = format!("{origin}blob");
+            move |request: HttpRequest| async move {
+                let path = request.uri().path().to_owned();
+                let query = request.uri().query().map(str::to_owned);
+                let auth = request.headers().get("authorization").map(|value| value.to_str().unwrap().to_owned());
+                if path == "/app/installations/20/access_tokens" {
+                    let input: Value = serde_json::from_slice(&to_bytes(request.into_body(), 4096).await.unwrap()).unwrap();
+                    assert_eq!(input["repository_ids"], json!([REPOSITORY]));
+                    let token = if input["permissions"] == json!({"statuses": "write"}) {
+                        "status-token"
+                    } else {
+                        assert_eq!(input["permissions"], json!({"actions":"read","checks":"read","contents":"read","pull_requests":"read"}));
+                        "read-token"
+                    };
+                    return (StatusCode::CREATED, Json(json!({"token":token}))).into_response();
+                }
+                if path == "/blob" {
+                    assert!(auth.is_none());
+                    return bytes.into_response();
+                }
+                if path == format!("/repos/{SLUG}/statuses/{MERGE}") {
+                    assert_eq!(request.method(), "POST");
+                    assert_eq!(auth.as_deref(), Some("Bearer status-token"));
+                    let input: Value = serde_json::from_slice(&to_bytes(request.into_body(), 4096).await.unwrap()).unwrap();
+                    assert_eq!(input["state"], "success");
+                    assert_eq!(input["context"], provisioning::PROOF_GATE_CONTEXT);
+                    assert_eq!(input["target_url"], format!("https://github.com/{SLUG}/actions/runs/{RUN}/attempts/1"));
+                    let prior = posts.fetch_add(1, Ordering::Relaxed);
+                    if prior == 0 && scenario == "permission_repaired" { return StatusCode::FORBIDDEN.into_response(); }
+                    return if prior == 0 { StatusCode::BAD_GATEWAY } else { StatusCode::CREATED }.into_response();
+                }
+                assert_eq!(auth.as_deref(), Some("Bearer read-token"));
+                if path == "/graphql" {
+                    assert_eq!(request.method(), "POST");
+                    return Json(source).into_response();
+                }
+                assert_eq!(request.method(), "GET");
+                let prefix = format!("/repos/{SLUG}");
+                let relative = path.strip_prefix(&prefix).unwrap();
+                let json = match relative {
+                    "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
+                    "/branches/main" => json!({"name":"main","protected":true,
+                        "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { LATER_HEAD } else { BASE }}}),
+                    "/activity" => {
+                        assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"));
+                        json!([{"ref":MAIN_REF,"before":TREE,"after":BASE,"timestamp":
+                            if scenario == "late_activity" { "2026-12-01T23:41:00Z" } else { "2026-12-01T23:39:00Z" }}])
+                    }
+                    "/pulls/4" => {
+                        let mut pull = canonical;
+                        if stale.load(Ordering::Relaxed)
+                            && matches!(scenario, "stale_head" | "advanced_head")
+                        {
+                            pull["head"]["sha"] = json!(LATER_HEAD);
+                        }
+                        pull
+                    }
+                    path if path == format!("/git/commits/{MERGE}") => json!({"sha":MERGE,
+                        "tree":{"sha":if scenario == "wrong_tree" { LATER_HEAD } else { TREE }},
+                        "parents":[{"sha":BASE},{"sha":HEAD}]}),
+                    path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
+                    path if path == format!("/compare/{BASE}...{HEAD}") =>
+                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { BASE }}}),
+                    path if path == format!("/contents/{PROOF_WORKFLOW}") => {
+                        assert_eq!(query, Some(format!("ref={BASE}")));
+                        return include_bytes!("fixtures/mathesis/paper-proof.yml").as_slice().into_response();
+                    }
+                    "/contents/lean/targets.json" => registry,
+                    path if path == format!("/actions/runs/{RUN}/attempts/1") => run,
+                    path if path == format!("/actions/runs/{RUN}/attempts/1/jobs") => {
+                        let mut contribution = job;
+                        if scenario == "maintenance" {
+                            contribution["steps"][1]["conclusion"] = json!("skipped");
+                        }
+                        json!({"total_count":2,"jobs":[other_job,contribution]})
+                    }
+                    path if path == format!("/actions/runs/{RUN}/artifacts") => {
+                        if scenario == "maintenance" { json!({"total_count":0,"artifacts":[]}) }
+                        else { json!({"total_count":1,"artifacts":[artifact]}) }
+                    }
+                    path if path == format!("/actions/artifacts/{ARTIFACT}/zip") => {
+                        downloads.fetch_add(1, Ordering::Relaxed);
+                        return (StatusCode::FOUND, [("location", blob)]).into_response();
+                    }
+                    _ => panic!("Unexpected GitHub mock endpoint {relative}"),
+                };
+                Json(json).into_response()
+            }
+        });
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, provider)
+                .with_graceful_shutdown(async { shutdown.await.unwrap() })
+                .await
+                .unwrap();
+        });
+        app.store
+            .db
+            .collection("proofProblems")
+            .insert_one(registration_document())
+            .await
+            .unwrap();
+        let key = doc! {"_id": attempt(&registration()).key()};
+        let inbox = app.store.proof_attempts().await.unwrap();
+        if scenario == "advanced_head" {
+            stale.store(true, Ordering::Relaxed);
+        }
+        let mut event = completed_event(1);
+        event["workflow_run"]["path"] = json!(PROOF_WORKFLOW);
+        event["workflow_run"]["event"] = json!("pull_request_target");
+        let deliver = || async {
+            router(app.clone())
+                .oneshot(signed_request(&app, &event))
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(deliver().await, StatusCode::ACCEPTED);
+        assert_eq!(process_pending(&app).await.unwrap(), 1, "{scenario}");
+        let initial = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        match scenario {
+            "maintenance" | "late_activity" => {
+                let reason = if scenario == "maintenance" {
+                    "stock_proof_step_not_successful"
+                } else {
+                    "main_activity_mismatch"
+                };
+                assert_eq!(
+                    initial.get_str("receiptReason").unwrap(),
+                    reason,
+                    "{scenario}"
+                );
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+                assert!(!initial.contains_key("verifiedReceipt"));
+            }
+            "wrong_tree" | "wrong_ancestor" => {
+                assert!(initial.contains_key("verifiedReceipt"));
+                assert_eq!(
+                    initial.get_str("mergeStatus").unwrap(),
+                    if scenario == "wrong_ancestor" {
+                        "merge_head_behind_base"
+                    } else {
+                        "merge_candidate_mismatch"
+                    }
+                );
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+            }
+            "permission_repaired" => {
+                assert_eq!(
+                    initial.get_str("mergeStatus").unwrap(),
+                    "merge_status_unavailable"
+                );
+                let binding = registration();
+                let original = attempt(&binding);
+                queue_archived_merge_replay(&app, &original).await.unwrap();
+                queue_archived_merge_replay(&app, &original).await.unwrap();
+                assert_eq!(process_pending(&app).await.unwrap(), 1);
+                let repaired = inbox.find_one(key.clone()).await.unwrap().unwrap();
+                assert_eq!(repaired.get_str("mergeStatus").unwrap(), "success");
+                assert_eq!(posts.load(Ordering::Relaxed), 2);
+                assert_eq!(downloads.load(Ordering::Relaxed), 1);
+            }
+            "advanced_head" => {
+                assert!(initial.contains_key("verifiedReceipt"));
+                assert_eq!(
+                    initial.get_str("mergeStatus").unwrap(),
+                    "merge_candidate_stale"
+                );
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+                let history =
+                    receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+            }
+            _ => {
+                assert!(initial.contains_key("verifiedReceipt"));
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert!(!initial.contains_key("mergeStatus"));
+                assert_eq!(posts.load(Ordering::Relaxed), 1);
+                stale.store(true, Ordering::Relaxed);
+                inbox
+                    .update_one(key.clone(), doc! {"$set":{"receiptDueAt":DateTime::now()}})
+                    .await
+                    .unwrap();
+                assert_eq!(process_pending(&app).await.unwrap(), 1);
+                let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
+                let (expected, writes) = match scenario {
+                    "stale_base" => ("topic_main_mismatch", 1),
+                    "stale_head" => ("merge_candidate_stale", 1),
+                    _ => ("success", 2),
+                };
+                assert_eq!(saved.get_str("mergeStatus").unwrap(), expected);
+                if expected == "success" {
+                    assert_eq!(saved.get_str("mergeCommitSha").unwrap(), MERGE);
+                }
+                assert_eq!(saved.get_str("receiptStatus").unwrap(), "proved");
+                assert_eq!(posts.load(Ordering::Relaxed), writes);
+                assert_eq!(downloads.load(Ordering::Relaxed), 1);
+                assert_eq!(deliver().await, StatusCode::ACCEPTED);
+                assert_eq!(process_pending(&app).await.unwrap(), 0);
+                let history =
+                    receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+            }
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        app.store.db.drop().await.unwrap();
+    }
 }

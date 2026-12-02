@@ -22,15 +22,14 @@ const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
-const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
-const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
+pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
+pub(crate) const PROOF_WORKFLOW_DIGEST: &str =
+    "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030";
 // SHA-256 of the two workflows emitted by paper-init at CHECKER.
 const WORKFLOWS: [(&str, &str); 2] = [
-    (
-        PROOF_WORKFLOW,
-        "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
-    ),
+    (PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST),
     (
         PUBLISH_WORKFLOW,
         "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
@@ -116,7 +115,8 @@ pub(super) async fn read_after_publisher(
 pub(super) struct Target {
     id: String,
     digest: String,
-    baseline_sha: String,
+    pub(super) baseline_sha: String,
+    pub(super) proof_ruleset_id: Option<String>,
     source_path: String,
     proof_path: String,
     contribution_url: String,
@@ -679,6 +679,7 @@ pub(super) async fn read_ready(
         id: id.to_owned(),
         digest: target_hash,
         baseline_sha: head,
+        proof_ruleset_id: None,
         source_path: path,
         proof_path,
         contribution_url: contribution_url.into(),
