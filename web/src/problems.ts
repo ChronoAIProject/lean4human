@@ -1,5 +1,6 @@
-export type ProofStatus = 'unproved' | 'proved'
+export type ProofStatus = 'unproved' | 'proved' | 'disproved' | 'conflicting'
 export type StatusFilter = ProofStatus | 'all'
+export const statusFilters: StatusFilter[] = ['unproved', 'proved', 'disproved', 'conflicting', 'all']
 
 export type ProblemFilters = {
   status: StatusFilter
@@ -9,8 +10,10 @@ export type ProblemFilters = {
   after?: string
 }
 
-type Summary = {
-  number: string
+type Summary = (
+  { problemId: string; number?: string | null } |
+  { problemId?: null; number: string }
+) & {
   title: string
   status: ProofStatus
   subjects: string[]
@@ -23,7 +26,12 @@ export type ProblemPage = {
 }
 
 type Reference = { citation: string; locator?: string; url?: string }
-export type Proof = { proofSha: string; commitUrl: string; runUrl: string | null }
+export type Proof = {
+  proofSha: string
+  commitUrl: string
+  runUrl: string | null
+  pullRequestUrl: string | null
+}
 
 export type ProblemDetail = Summary & {
   statement: string
@@ -35,6 +43,8 @@ export type ProblemDetail = Summary & {
   target: { id: string; digest: string; baselineSha: string; sourcePath: string; proofPath: string }
   proofs: Proof[]
   nextProofBefore: string | null
+  disproofs: Proof[]
+  nextDisproofBefore: string | null
 }
 
 const endpoint = '/api/v1/problems'
@@ -43,8 +53,21 @@ export const maxSubjectFilters = 8
 export const maxSubjectBytes = 192
 const legacySubjectCharacters = 80
 
-function validNumber(value: string | null): string | undefined {
-  const number = value?.replace(/^0+/, '')
+export function validProblemId(value: string): boolean {
+  if (value.length > 100) return false
+  const parts = /^L4H-(\d{4})(\d{2})(\d{2})-([01]\d|2[0-3])([0-5]\d)([0-5]\d)-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.exec(value)
+  if (!parts || parts[0] !== value) return false
+  const [, year, month, day] = parts
+  if (year === '0000') return false
+  const iso = `${year}-${month}-${day}`
+  const utc = new Date(iso)
+  return Number.isFinite(utc.getTime()) && utc.toISOString().startsWith(iso)
+}
+
+function validIdentifier(value: string | null): string | undefined {
+  if (!value || value.length > 120) return undefined
+  if (validProblemId(value)) return value
+  const number = value.replace(/^L4H-/i, '').replace(/^0+/, '')
   if (!number || !/^[1-9][0-9]{0,18}$/.test(number)) return undefined
   if (number.length === maximumNumber.length && number > maximumNumber) return undefined
   return number
@@ -55,14 +78,14 @@ export function problemRoute(hash: string) {
   const params = new URLSearchParams(query)
   const status = params.get('status')
   const filters: ProblemFilters = {
-    status: status === 'all' || status === 'proved' ? status : 'unproved',
+    status: statusFilters.find(filter => filter === status) ?? 'unproved',
     q: (params.get('q') ?? '').trim(),
     subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxSubjectFilters),
-    before: validNumber(params.get('before')),
-    after: params.has('before') ? undefined : validNumber(params.get('after')),
+    before: validIdentifier(params.get('before')),
+    after: params.has('before') ? undefined : validIdentifier(params.get('after')),
   }
-  const rawNumber = path.startsWith('problems/') ? path.slice('problems/'.length) : undefined
-  return { rawNumber, number: validNumber(rawNumber ?? null), filters }
+  const rawIdentifier = path.startsWith('problems/') ? path.slice('problems/'.length) : undefined
+  return { rawIdentifier, identifier: validIdentifier(rawIdentifier ?? null), filters }
 }
 
 function filterQuery(filters: ProblemFilters) {
@@ -89,12 +112,12 @@ export function addSubjectFilter(filters: ProblemFilters, input: string) {
   return catalogHash({ ...filters, subjects: [...filters.subjects, subject] })
 }
 
-export function problemLabel(number: string) {
-  return 'L4H-' + number.padStart(6, '0')
+export function problemLabel(identifier: string) {
+  return /^[0-9]+$/.test(identifier) ? 'L4H-' + identifier.padStart(6, '0') : identifier
 }
 
-export function problemHash(number: string) {
-  return '#problems/' + number
+export function problemHash(identifier: string) {
+  return '#problems/' + encodeURIComponent(validIdentifier(identifier) ?? identifier)
 }
 
 export class CatalogError extends Error {
@@ -116,9 +139,11 @@ export function browseProblems(filters: ProblemFilters, signal: AbortSignal, req
   return get<ProblemPage>(endpoint + filterQuery(filters), signal, request)
 }
 
-export function readProblem(number: string, signal: AbortSignal, before?: string, request = fetch) {
-  const query = before ? '?' + new URLSearchParams({ proofBefore: before }) : ''
-  return get<ProblemDetail>(endpoint + '/' + encodeURIComponent(number) + query, signal, request)
+export function readProblem(
+  identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
+) {
+  const query = cursors ? '?' + new URLSearchParams(cursors) : ''
+  return get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + query, signal, request)
 }
 
 export function readSubjects(signal: AbortSignal, request = fetch) {

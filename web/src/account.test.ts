@@ -97,7 +97,8 @@ const proof = {
 
 test('contribution pages use the signed-in browser session and the returned cursor', async () => {
   const signal = new AbortController().signal
-  const data = { githubId, contributions: [proof], nextCursor: '9007199254740995:42' }
+  const problemId = 'L4H-20261202-120102-ABCD-ExactCase'
+  const data = { githubId, contributions: [proof, { ...proof, problemId, problemNumber: null }], nextCursor: '9007199254740995:42' }
   assert.deepEqual(await readContributions('Ada/甲', githubId, {
     cursor: '800:9', signal, request: async (url, init) => {
       assert.equal(url, '/api/v1/account/contributions?cursor=800%3A9')
@@ -122,6 +123,8 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
     { ...proof, commitUrl: 'https://github.com/example/problem/commit/' + 'a'.repeat(40) },
     { ...proof, pullRequestUrl: 'https://github.com/example/other/pull/42' },
     { ...proof, problemNumber: '../../other' },
+    { ...proof, problemId: 'l4h-20261202-120102-ABCD-ExactCase' },
+    { ...proof, problemNumber: null },
   ]) {
     await assert.rejects(read({ githubId, contributions: [contribution], nextCursor: null }), /Unexpected contribution/)
   }

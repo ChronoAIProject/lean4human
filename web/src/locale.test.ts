@@ -87,10 +87,29 @@ test('the catalog is the default and a decimal problem link survives a locale sw
   const detail = new URL('/en/' + problemHash(number), root)
   const translated = new URL(languageLocation(detail, 'zh'), detail)
   assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems' })
-  assert.equal(problemRoute(translated.hash).number, number)
+  assert.equal(problemRoute(translated.hash).identifier, number)
   assert.equal(problemLabel(number), 'L4H-' + number)
   assert.equal(problemLabel('1'), 'L4H-000001')
-  assert.equal(problemRoute('#problems/9223372036854775808').number, undefined)
+  assert.equal(problemRoute('#problems/9223372036854775808').identifier, undefined)
+  assert.equal(problemRoute('#problems/L4H-000001').identifier, '1')
+})
+
+test('canonical problem links and mixed page cursors preserve the exact long identifier', () => {
+  const identifier = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
+  assert.equal(problemRoute(problemHash(identifier)).identifier, identifier)
+  assert.equal(problemLabel(identifier), identifier)
+  const hash = catalogHash({ status: 'disproved', q: '', subjects: [], before: identifier })
+  assert.deepEqual(problemRoute(hash).filters, { status: 'disproved', q: '', subjects: [], before: identifier, after: undefined })
+  assert.equal(problemRoute(problemHash(identifier.toLowerCase())).identifier, undefined)
+  assert.equal(problemRoute(problemHash(identifier.replace('20261202', '20260230'))).identifier, undefined)
+  assert.equal(problemRoute(problemHash(identifier.replace('120102', '240102'))).identifier, undefined)
+  for (const size of [4, 6, 8, 10, 12, 14, 16]) {
+    const extended = identifier.replace('ABCD', 'A'.repeat(size))
+    assert.equal(problemRoute(problemHash(extended)).identifier, extended)
+  }
+  for (const suffix of ['ABC', 'ABCDE', 'abcd', 'GBCD', 'A'.repeat(18)]) {
+    assert.equal(problemRoute(problemHash(identifier.replace('ABCD', suffix))).identifier, undefined)
+  }
 })
 
 test('catalog search sends each subject once and leaves cursors as decimal strings', async () => {
