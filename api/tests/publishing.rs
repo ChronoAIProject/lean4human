@@ -937,7 +937,25 @@ async fn admin_publication(interrupt_creation: bool) {
         }
         assert_eq!(github_state.lock().await.target_read_tokens, 0);
 
-        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        let rejected = |input: Value| {
+            let restarted = restarted.clone();
+            let path = path.clone();
+            let h = h.clone();
+            let recovered = recovered.clone();
+            async move {
+                assert_eq!(deliver(&restarted, &input, secret).await, 202);
+                restarted
+                    .problem_provisioner
+                    .verify_pending_publishers()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
+                    recovered
+                );
+            }
+        };
+        rejected(event.clone()).await;
         {
             let mut provider = github_state.lock().await;
             provider.target.publish_elaboration();
@@ -945,39 +963,107 @@ async fn admin_publication(interrupt_creation: bool) {
         }
         let mut false_workflow = event.clone();
         false_workflow["workflow_run"]["workflow_id"] = json!(19);
-        assert_eq!(deliver(&restarted, &false_workflow, secret).await, 204);
+        rejected(false_workflow).await;
         let mut old_head = event.clone();
         old_head["workflow_run"]["head_sha"] = json!(BOUND);
-        assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
-        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        rejected(old_head.clone()).await;
+        rejected(event.clone()).await;
         {
             let mut provider = github_state.lock().await;
             provider.target.invalid_publisher = false;
             provider.target.invalid_asset = true;
         }
-        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        rejected(event.clone()).await;
         {
             let mut provider = github_state.lock().await;
             provider.target.invalid_asset = false;
             provider.target.unprotected = true;
         }
-        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        rejected(event.clone()).await;
+        let read_gate = Arc::new(github::Gate::default());
+        {
+            let mut provider = github_state.lock().await;
+            provider.target.unprotected = false;
+            provider.publisher_gate = Some(read_gate.clone());
+        }
+        let tokens = github_state.lock().await.target_read_tokens;
+        let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                deliver(&restarted, &event, secret),
+                deliver(&restarted, &event, secret),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!([first, second], [202, 202]);
+        let pending = || async {
+            restarted
+                .store
+                .problems()
+                .await
+                .unwrap()
+                .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+                .await
+                .unwrap()
+                .unwrap()
+        };
         assert_eq!(
-            expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
-            recovered
+            pending()
+                .await
+                .get_array("pendingPublisherRuns")
+                .unwrap()
+                .len(),
+            1
         );
-        github_state.lock().await.target.unprotected = false;
+        assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+        assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
 
-        let (first, second) = tokio::join!(
-            deliver(&restarted, &event, secret),
-            deliver(&restarted, &event, secret),
+        // Interrupt the consumer after acknowledgement, while its provider read is in flight.
+        let interrupted = restarted.clone();
+        let consumer = tokio::spawn(async move {
+            interrupted
+                .problem_provisioner
+                .run_pending_publishers()
+                .await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), read_gate.submitted.notified())
+            .await
+            .unwrap();
+        consumer.abort();
+        assert!(consumer.await.unwrap_err().is_cancelled());
+        read_gate.release.notify_one();
+        assert_eq!(
+            pending()
+                .await
+                .get_array("pendingPublisherRuns")
+                .unwrap()
+                .len(),
+            1
         );
-        let mut responses = [first, second];
-        responses.sort_unstable();
-        assert_eq!(responses, [202, 204]);
+        assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
+
+        // A restarted server recovers the signed event with no redelivery or admin action.
+        // The two provider reads alone take over eight seconds.
+        let replica = connect().await;
+        github_state.lock().await.publisher_read_delay = Duration::from_millis(4250);
+        let start = tokio::time::Instant::now();
+        replica
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_secs(8));
+        github_state.lock().await.publisher_read_delay = Duration::ZERO;
+        assert!(!pending().await.contains_key("pendingPublisherRuns"));
+        assert_eq!(pending().await.get_str("stage").unwrap(), "ready");
         let tokens = github_state.lock().await.target_read_tokens;
         assert_eq!(deliver(&restarted, &event, secret).await, 204);
         assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
         assert_eq!(github_state.lock().await.target_read_tokens, tokens);
         expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
     };
@@ -1075,6 +1161,11 @@ async fn admin_publication(interrupt_creation: bool) {
     }
     let second_event = publisher_completed(SECOND_REPOSITORY);
     assert_eq!(deliver(&restarted, &second_event, secret).await, 202);
+    restarted
+        .problem_provisioner
+        .verify_pending_publishers()
+        .await
+        .unwrap();
     let second_ready = expect(&restarted, M::GET, &second_path, &h, Value::Null, 200).await;
     assert_eq!(second_ready["stage"], "ready");
     assert_eq!(second_ready["problemId"], second_name);

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 use tokio::{
     sync::{Mutex, Notify},
@@ -84,6 +85,8 @@ impl Default for MockRepository {
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
     pub(crate) target_read_tokens: u32,
+    pub(crate) publisher_gate: Option<Arc<Gate>>,
+    pub(crate) publisher_read_delay: Duration,
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
@@ -150,6 +153,17 @@ pub(crate) async fn mock_github(
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
     let MockRepository { name, id } = mock.target.repository.clone();
+    // Delay two separate reads, each below the provider's eight-second request timeout.
+    if auth == "Bearer mock-target-read-token"
+        && (path == format!("/repos/lean4human/{name}")
+            || path == format!("/repositories/{id}/commits/main"))
+        && !mock.publisher_read_delay.is_zero()
+    {
+        let delay = mock.publisher_read_delay;
+        drop(mock);
+        tokio::time::sleep(delay).await;
+        mock = state.lock().await;
+    }
     match (method.as_str(), path.as_str()) {
         ("GET", "/app/installations/20") => {
             assert_app_jwt(&auth);
@@ -182,6 +196,11 @@ pub(crate) async fn mock_github(
             }
             if input == json!({"repository_ids":[id],"permissions":{"contents":"read"}}) {
                 mock.target_read_tokens += 1;
+                if let Some(gate) = mock.publisher_gate.take() {
+                    drop(mock);
+                    gate.submitted.notify_one();
+                    gate.release.notified().await;
+                }
                 return (
                     StatusCode::CREATED,
                     Json(json!({"token":"mock-target-read-token"})),

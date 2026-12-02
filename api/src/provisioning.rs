@@ -8,12 +8,14 @@ use github::{
     ORGANIZATION,
 };
 use mongodb::{
-    bson::{doc, oid::ObjectId, serialize_to_document},
-    options::{CollectionOptions, WriteConcern},
-    Collection, Database,
+    bson::{doc, oid::ObjectId, serialize_to_document, Document},
+    options::{CollectionOptions, IndexOptions, WriteConcern},
+    Collection, Database, IndexModel,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::sync::{Notify, OnceCell};
 use url::Url;
 
 pub use github::ConfigError;
@@ -23,6 +25,8 @@ const CREATION_PREFIX: &str = "Lean4Human publication ";
 pub struct ProblemProvisioner {
     problems: Collection<Publication>,
     github: Option<GitHub>,
+    publisher_wakeup: Notify,
+    pending_publisher_index: OnceCell<()>,
 }
 
 #[derive(Debug)]
@@ -151,6 +155,8 @@ impl ProblemProvisioner {
         Ok(Self {
             problems: db.collection_with_options("proofProblems", options),
             github: GitHub::new(settings)?,
+            publisher_wakeup: Notify::new(),
+            pending_publisher_index: OnceCell::new(),
         })
     }
 
@@ -202,26 +208,145 @@ impl ProblemProvisioner {
         }
     }
 
+    /// Persist the authenticated event against the exact publication checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
         installation_id: Option<u64>,
         run: PublisherRun<'_>,
     ) -> Result<bool, ResumeError> {
-        let Some(github) = &self.github else {
+        if !self.configured() {
             return Ok(false);
-        };
-        let mut filter = problem_ids::assigned_filter();
-        filter.extend(doc! {
-            "stage": {"$in": ["provisioning", "failed"]},
-            "provisioning.step": "awaiting_target",
-            "provisioning.workflowHookId": {"$type": "string"},
-            "repository.id": repository_id.to_string(),
-            "repository.publicationCommitSha": {"$type": "string"},
-        });
+        }
+        let mut filter = publisher_filter();
+        filter.insert("repository.id", repository_id.to_string());
         if let Some(installation_id) = installation_id {
             filter.insert("repository.installationId", installation_id.to_string());
         }
+        let Some(publisher) = self.publisher_attempt(filter).await? else {
+            return Ok(false);
+        };
+        let pending = serialize_to_document(&PendingPublisher {
+            name: publisher.attempt.name,
+            revision: publisher.attempt.status.revision,
+            repository_id: repository_id.to_string(),
+            installation_id: publisher.verified.installation_id,
+            publication_commit_sha: publisher
+                .verified
+                .publication_commit_sha
+                .ok_or(ResumeError::Database)?,
+            workflow_hook_id: publisher.hook_id,
+            run_id: run.id.to_string(),
+            run_attempt: run.attempt,
+            workflow_id: run.workflow.to_string(),
+            head: run.head.to_owned(),
+            event: run.event.to_owned(),
+        })
+        .map_err(|_| ResumeError::Database)?;
+        let result = self
+            .problems
+            .update_one(
+                publisher.attempt.filter,
+                doc! {"$addToSet": {"pendingPublisherRuns": pending}},
+            )
+            .await
+            .map_err(|_| ResumeError::Database)?;
+        if result.matched_count == 1 {
+            self.publisher_wakeup.notify_one();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// A single consumer per server. The durable events also survive a server restart.
+    pub(crate) async fn run_pending_publishers(&self) {
+        if !self.configured() {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if let Err(error) = self.verify_pending_publishers().await {
+                eprintln!("Publisher completion recovery failed: {error:?}");
+            }
+            // Wake immediately on local intake, and periodically recover work left by
+            // another replica or an unavailable database.
+            tokio::select! {
+                _ = self.publisher_wakeup.notified() => {},
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+            }
+        }
+    }
+
+    pub(crate) async fn verify_pending_publishers(&self) -> Result<(), ResumeError> {
+        let Some(github) = &self.github else {
+            return Ok(());
+        };
+        // Most publications have no pending event. Recover only indexed inbox entries.
+        self.pending_publisher_index
+            .get_or_try_init(|| async {
+                self.problems
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! {"pendingPublisherRuns.runId": 1})
+                            .options(IndexOptions::builder().sparse(true).build())
+                            .build(),
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ResumeError::Database)
+            })
+            .await?;
+        let mut pending = self
+            .problems
+            .clone_with_type::<PendingPublication>()
+            .find(doc! {"pendingPublisherRuns.runId": {"$exists": true}})
+            .projection(doc! {"pendingPublisherRuns": 1})
+            .await
+            .map_err(|_| ResumeError::Database)?;
+        while let Some(publication) = pending
+            .try_next()
+            .await
+            .map_err(|_| ResumeError::Database)?
+        {
+            for saved in publication.runs {
+                let snapshot: PendingPublisher =
+                    mongodb::bson::deserialize_from_document(saved.clone())
+                        .map_err(|_| ResumeError::Database)?;
+                let mut filter = publisher_filter();
+                filter.extend(doc! {
+                    "_id": publication.id,
+                    "provisioning.revision": snapshot.revision,
+                    "provisioning.workflowHookId": &snapshot.workflow_hook_id,
+                    "repository.id": &snapshot.repository_id,
+                    "repository.installationId": &snapshot.installation_id,
+                    "repository.publicationCommitSha": &snapshot.publication_commit_sha,
+                    "pendingPublisherRuns": &saved,
+                });
+                if let Some(publisher) = self
+                    .publisher_attempt(filter)
+                    .await?
+                    .filter(|publisher| publisher.attempt.name == snapshot.name)
+                {
+                    publisher.verify(github, &snapshot).await?;
+                }
+                // Keep the snapshot until the read finishes. Cancellation or a database
+                // failure before this write leaves it available for recovery.
+                self.problems
+                    .update_one(
+                        doc! {"_id": publication.id},
+                        doc! {"$pull": {"pendingPublisherRuns": saved}},
+                    )
+                    .await
+                    .map_err(|_| ResumeError::Database)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn publisher_attempt(
+        &self,
+        mut filter: Document,
+    ) -> Result<Option<PublisherAttempt<'_>>, ResumeError> {
         let mut matches = self
             .problems
             .find(filter.clone())
@@ -236,7 +361,7 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| ResumeError::Database)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if matches
             .try_next()
@@ -247,7 +372,7 @@ impl ProblemProvisioner {
             return Err(ResumeError::Database);
         }
         let Some(name) = publication.repository_name(&mut filter) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Publication {
             id,
@@ -257,19 +382,19 @@ impl ProblemProvisioner {
             ..
         } = publication
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let Checkpoint::AwaitingTarget {
             intent,
             workflow_hook_id: Some(hook_id),
         } = status.checkpoint.clone()
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if hook_id.parse::<u64>().ok().filter(|id| *id > 0).is_none()
             || frozen.lean_statement.trim().is_empty()
         {
-            return Ok(false);
+            return Ok(None);
         }
         filter.insert("_id", id);
         filter.insert("provisioning.revision", status.revision);
@@ -281,6 +406,7 @@ impl ProblemProvisioner {
             "repository.publicationCommitSha",
             verified.publication_commit_sha.as_deref(),
         );
+        filter.insert("provisioning.workflowHookId", hook_id.clone());
         let attempt = Attempt {
             service: self,
             name,
@@ -288,21 +414,96 @@ impl ProblemProvisioner {
             status,
             frozen: None,
         };
+        Ok(Some(PublisherAttempt {
+            attempt,
+            verified,
+            frozen,
+            intent,
+            hook_id,
+        }))
+    }
+}
+
+fn publisher_filter() -> Document {
+    let mut filter = problem_ids::assigned_filter();
+    filter.extend(doc! {
+        "stage": {"$in": ["provisioning", "failed"]},
+        "provisioning.step": "awaiting_target",
+        "provisioning.workflowHookId": {"$type": "string"},
+        "repository.publicationCommitSha": {"$type": "string"},
+    });
+    filter
+}
+
+#[derive(Deserialize)]
+struct PendingPublication {
+    #[serde(rename = "_id")]
+    id: ObjectId,
+    #[serde(rename = "pendingPublisherRuns")]
+    runs: Vec<Document>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingPublisher {
+    name: String,
+    revision: i64,
+    repository_id: String,
+    installation_id: String,
+    publication_commit_sha: String,
+    workflow_hook_id: String,
+    run_id: String,
+    run_attempt: i64,
+    workflow_id: String,
+    head: String,
+    event: String,
+}
+
+struct PublisherAttempt<'a> {
+    attempt: Attempt<'a>,
+    verified: VerifiedRepository,
+    frozen: Frozen,
+    intent: Intent,
+    hook_id: String,
+}
+
+impl PublisherAttempt<'_> {
+    async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
+        let repository_id = saved
+            .repository_id
+            .parse::<u64>()
+            .map_err(|_| ResumeError::Database)?;
+        let run = PublisherRun {
+            id: saved.run_id.parse().map_err(|_| ResumeError::Database)?,
+            attempt: saved.run_attempt,
+            workflow: saved
+                .workflow_id
+                .parse()
+                .map_err(|_| ResumeError::Database)?,
+            head: &saved.head,
+            event: &saved.event,
+        };
         // An incoming run can only read an already initialized publication.
         let read = async {
             let reader = github
-                .target_access(&verified.installation_id, repository_id)
+                .target_access(&self.verified.installation_id, repository_id)
                 .await?;
-            let repository = attempt.read_repository(&reader, &intent, &verified).await?;
-            let lean = target::lean_file(&frozen);
-            target::read_after_publisher(&reader, &repository, &verified, &run, &lean).await
+            let repository = self
+                .attempt
+                .read_repository(&reader, &self.intent, &self.verified)
+                .await?;
+            let lean = target::lean_file(&self.frozen);
+            target::read_after_publisher(&reader, &repository, &self.verified, &run, &lean).await
         };
         let Ok(Some(target)) = read.await else {
-            return Ok(false);
+            return Ok(());
         };
-        match attempt.mark_ready(intent, hook_id, target).await {
-            Ok(_) => Ok(true),
-            Err(ResumeError::Changed) => Ok(false),
+        match self
+            .attempt
+            .mark_ready(self.intent, self.hook_id, target)
+            .await
+        {
+            Ok(_) | Err(ResumeError::Changed) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -750,10 +951,14 @@ impl Attempt<'_> {
                 serialize_to_document(&target).map_err(|_| ResumeError::Database)?,
             );
         }
+        let mut update = doc! {"$set": fields};
+        if stage == "ready" {
+            update.insert("$unset", doc! {"pendingPublisherRuns": ""});
+        }
         let result = self
             .service
             .problems
-            .update_one(self.filter.clone(), doc! {"$set": fields})
+            .update_one(self.filter.clone(), update)
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {

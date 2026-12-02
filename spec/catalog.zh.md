@@ -161,7 +161,7 @@
 - 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
 - 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，新题使用正式题号原样建仓，旧题沿用已登记的仓名，并保留 `frozen` 供初始化使用。
 - 后台显示建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
-- 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。回调只能在证据通过后登记就绪。管理员仍可主动恢复。
+- 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户先持久保存签名完成事件并确认收件，随后独立核验证据，不受回调截止时间限制。服务重启后继续未完成的核验，证据通过后才登记就绪。管理员仍可主动恢复。
 
 ## 在公开题库查找 Lean 命题与已验证的证明
 

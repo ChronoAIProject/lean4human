@@ -402,7 +402,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         {
             return Ok(StatusCode::NO_CONTENT);
         }
-        let completed = app.problem_provisioner.publisher_completed(
+        let intake = app.problem_provisioner.publisher_completed(
             repository_id,
             event.installation.map(|installation| installation.0.id),
             provisioning::PublisherRun {
@@ -413,11 +413,12 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                 event: trigger,
             },
         );
-        let ready = tokio::time::timeout(Duration::from_secs(8), completed)
+        // The deadline applies to durable intake; provider validation runs independently.
+        let accepted = tokio::time::timeout(Duration::from_secs(8), intake)
             .await
             .map_err(|_| WEBHOOK_UNAVAILABLE)?
             .map_err(|_| WEBHOOK_UNAVAILABLE)?;
-        return Ok(if ready {
+        return Ok(if accepted {
             StatusCode::ACCEPTED
         } else {
             StatusCode::NO_CONTENT
