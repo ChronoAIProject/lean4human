@@ -131,6 +131,16 @@ fn exact_source_and_pinned_receipt_are_required() {
             .check_source(&run, &serde_json::from_value(changed).unwrap())
             .is_err());
     }
+    for (repository, expected) in [
+        (ORGANIZATION_SOURCE, true),
+        ("visitor/copied-policy", false),
+    ] {
+        let candidate = serde_json::to_string(source)
+            .unwrap()
+            .replace(SOURCE, repository);
+        let suite = serde_json::from_str(&candidate).unwrap();
+        assert_eq!(attempt.check_source(&run, &suite).is_ok(), expected);
+    }
     let pull = attempt.check_pull(&run).unwrap();
     let registry = || serde_json::from_value(fixture["registry"].clone()).unwrap();
     for verdict in ["proved", "disproved"] {
