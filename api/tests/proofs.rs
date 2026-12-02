@@ -4,6 +4,8 @@ use axum::{
     http::Request,
 };
 use mongodb::bson::oid::ObjectId;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{oneshot, watch, Notify};
 use tower::ServiceExt;
 
 const KEY: &str = "test-webhook-key";
@@ -18,6 +20,8 @@ const DISPROOF: &str = "3333333333333333333333333333333333333333";
 const CANONICAL_ID: &str = "L4H-20261202-150401-7A3C-EveryEvenIntegerAboveTwoIsASumOfTwoPrimes";
 const WORKFLOW: &str = include_str!("fixtures/proof-workflow.json");
 const PULL: &str = include_str!("fixtures/proof-pull.json");
+const RECEIPT_PROVIDER: &str = include_str!("fixtures/proof-receipt-provider.json");
+const RECEIPT_TARGET: &str = "detlefs-a008365";
 
 async fn app(settings: &Settings) -> App {
     Application::new(
@@ -212,6 +216,294 @@ fn ready_problem(number: i64) -> Document {
         },
         "target": { "id": "P", "digest": "sha256:fixture", "baselineSha": BASELINE }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_proof_completion_is_acknowledged_before_verification_and_drained_after_reopen() {
+    let mut settings = crate::provisioning::tests::settings();
+    settings.extend(mongo_settings());
+    let draft_id = ObjectId::new();
+    let (problem_id, problem_prefix) = crate::problem_ids::candidates(draft_id, "DetlefsA008365")
+        .next()
+        .unwrap();
+    let slug = format!("lean4human/{problem_id}");
+    let provider: Value = serde_json::from_str(&RECEIPT_PROVIDER.replace(
+        "the-omega-institute/lean4human-prover-example-a008365",
+        &slug,
+    ))
+    .unwrap();
+    let run = &provider["attempt"];
+    let run_id = run["id"].as_u64().unwrap();
+    let repository_id = run["repository"]["id"].as_u64().unwrap();
+    let baseline = run["pull_requests"][0]["base"]["sha"].as_str().unwrap();
+    let digest = provider["registry"]["targets"][RECEIPT_TARGET]["target_digest"]
+        .as_str()
+        .unwrap();
+    let run_path = format!("/repos/{slug}/actions/runs/{run_id}");
+    let mut build = run.clone();
+    build["id"] = json!(run_id + 1);
+    build["workflow_id"] = json!(run["workflow_id"].as_u64().unwrap() + 1);
+    build["path"] = json!(".github/workflows/build.yml");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let exact_attempt_requested = Arc::new(Notify::new());
+    let failed_attempt_requested = Arc::new(AtomicBool::new(false));
+    let failed_source_requested = Arc::new(AtomicBool::new(false));
+    let (release, released) = watch::channel(false);
+    let mut routes = Router::new()
+        .route(
+            "/app/installations/20/access_tokens",
+            post(move |Json(body): Json<Value>| async move {
+                assert_eq!(
+                    body,
+                    json!({
+                        "repository_ids": [repository_id],
+                        "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                    })
+                );
+                (
+                    StatusCode::CREATED,
+                    Json(json!({"token": "mock-read-token"})),
+                )
+            }),
+        )
+        .route(
+            &format!("{run_path}/attempts/1"),
+            get({
+                let response = run.clone();
+                let requested = exact_attempt_requested.clone();
+                move |headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer mock-read-token");
+                    requested.notify_one();
+                    let mut released = released;
+                    released.wait_for(|released| *released).await.unwrap();
+                    Json(response)
+                }
+            }),
+        )
+        .route(
+            &format!("{run_path}/attempts/2"),
+            get({
+                let mut response = run.clone();
+                response["run_attempt"] = json!(2);
+                response["conclusion"] = json!("failure");
+                response["check_suite_node_id"] = json!("failed-attempt-suite");
+                let requested = failed_attempt_requested.clone();
+                move || async move {
+                    requested.store(true, Ordering::Relaxed);
+                    Json(response)
+                }
+            }),
+        )
+        .route(
+            "/graphql",
+            post({
+                let suite = run["check_suite_node_id"].clone();
+                let response = provider["source"].clone();
+                let failed_source_requested = failed_source_requested.clone();
+                move |Json(body): Json<Value>| async move {
+                    if body["variables"]["suite"] == "failed-attempt-suite" {
+                        failed_source_requested.store(true, Ordering::Relaxed);
+                        return (StatusCode::NOT_FOUND, Json(Value::Null));
+                    }
+                    assert_eq!(body["variables"]["suite"], suite);
+                    (StatusCode::OK, Json(response))
+                }
+            }),
+        );
+    for (path, response) in [
+        (
+            format!("/repos/{slug}/actions/runs/{}/attempts/1", run_id + 1),
+            build.clone(),
+        ),
+        (
+            format!("{run_path}/attempts/1/jobs"),
+            provider["jobs"].clone(),
+        ),
+        (
+            format!("{run_path}/artifacts"),
+            json!({"total_count": 0, "artifacts": []}),
+        ),
+        (
+            format!("/repos/{slug}/contents/lean/targets.json"),
+            provider["registry"].clone(),
+        ),
+    ] {
+        routes = routes.route(&path, get(move || async move { Json(response) }));
+    }
+    let (stop, shutdown) = oneshot::channel();
+    let mock = tokio::spawn(async move {
+        axum::serve(listener, routes)
+            .with_graceful_shutdown(async { shutdown.await.unwrap() })
+            .await
+            .unwrap();
+    });
+
+    let open = || async {
+        let mut portal = app(&settings).await;
+        Arc::get_mut(&mut portal)
+            .unwrap()
+            .problem_provisioner
+            .set_test_origin(origin.clone());
+        portal
+    };
+    let portal = open().await;
+    portal
+        .store
+        .db
+        .collection::<Document>("proofProblems")
+        .insert_one(doc! {
+            "_id": draft_id,
+            "problemId": &problem_id,
+            "problemIdPrefix": problem_prefix,
+            "stage": "ready",
+            "repository": {
+                "id": repository_id.to_string(), "installationId": "20",
+                "url": format!("https://github.com/{slug}")
+            },
+            "target": {"id": RECEIPT_TARGET, "digest": digest, "baselineSha": baseline}
+        })
+        .await
+        .unwrap();
+    let event = json!({
+        "action": "completed", "installation": {"id": 20},
+        "repository": {"id": repository_id}, "workflow_run": run
+    });
+    let body = event.to_string();
+    let ack = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            biased;
+            _ = exact_attempt_requested.notified() => panic!("webhook requested GitHub verification before acknowledging"),
+            ack = status(&portal, webhook_request(&body, &body)) => ack,
+        }
+    })
+    .await
+    .expect("webhook acknowledgment while GitHub verification is gated");
+    assert_eq!(ack, StatusCode::ACCEPTED);
+    drop(portal);
+
+    let reopened = open().await;
+    let inbox = reopened.store.proof_attempts().await.unwrap();
+    let saved = || async {
+        inbox
+            .find_one(doc! {"runId": run_id.to_string(), "runAttempt": 1_i64})
+            .await
+            .unwrap()
+            .expect("the accepted signed attempt is durable")
+    };
+    let accepted = saved().await;
+    assert_eq!(accepted.get_str("problemId").unwrap(), problem_id);
+    let path = format!("/api/v1/problems/{problem_id}/proofs");
+    let unproved = json!({"status":"unproved","proofs":[],"nextCursor":null});
+    assert_eq!(
+        read(&reopened, &path).await,
+        (StatusCode::OK, unproved.clone())
+    );
+
+    let drain = crate::proofs::process_pending(&reopened);
+    tokio::pin!(drain);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = exact_attempt_requested.notified() => {},
+            _ = &mut drain => panic!("drain finished without looking up the exact accepted attempt"),
+        }
+    })
+    .await
+    .expect("reopened application requests the accepted attempt");
+    release.send(true).unwrap();
+    let processed = tokio::time::timeout(Duration::from_secs(15), drain)
+        .await
+        .expect("drain finishes after GitHub responds")
+        .unwrap();
+    assert_eq!(processed, 1);
+    let checked = saved().await;
+    // The verifier gets through the trusted run, workflow source and upload
+    // checks, then persists the result of the empty artifact listing.
+    assert_eq!(checked.get_str("receiptStatus").unwrap(), "unverified");
+    assert_eq!(
+        checked.get_str("receiptReason").unwrap(),
+        "artifact_unavailable"
+    );
+
+    let mut duplicate = webhook_request(&body, &body);
+    duplicate
+        .headers_mut()
+        .insert("x-github-delivery", "new-delivery".parse().unwrap());
+    assert_eq!(status(&reopened, duplicate).await, StatusCode::ACCEPTED);
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+    let redelivered = saved().await;
+
+    let mut unrelated = event.clone();
+    unrelated["repository"]["id"] = json!(42);
+    unrelated["workflow_run"]["repository"]["id"] = json!(42);
+    let unrelated = unrelated.to_string();
+    assert_eq!(
+        status(&reopened, webhook_request(&unrelated, &unrelated)).await,
+        StatusCode::NO_CONTENT
+    );
+    let mut rerun = event;
+    rerun["workflow_run"]["run_attempt"] = json!(2);
+    rerun["workflow_run"]["conclusion"] = json!("failure");
+    let failed = rerun.to_string();
+    assert_eq!(
+        status(&reopened, webhook_request(&failed, &failed)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+
+    // A successful-looking delivery cannot overrule GitHub's failed exact rerun.
+    rerun["workflow_run"]["conclusion"] = json!("success");
+    let false_success = rerun.to_string();
+    assert_eq!(
+        status(&reopened, webhook_request(&false_success, &false_success)).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        inbox.count_documents(doc! {}).await.unwrap(),
+        2,
+        "a separate signed attempt has its own inbox entry"
+    );
+    let ordinary_build = json!({
+        "action": "completed", "installation": {"id": 20},
+        "repository": {"id": repository_id}, "workflow_run": build
+    })
+    .to_string();
+    assert!(matches!(
+        status(&reopened, webhook_request(&ordinary_build, &ordinary_build)).await,
+        StatusCode::ACCEPTED | StatusCode::NO_CONTENT
+    ));
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        crate::proofs::process_pending(&reopened),
+    )
+    .await
+    .expect("drain checks the second attempt")
+    .unwrap();
+    assert!(failed_attempt_requested.load(Ordering::Relaxed));
+    assert!(!failed_source_requested.load(Ordering::Relaxed));
+    let rechecked = saved().await;
+    for field in ["_id", "receivedAt", "receiptStatus", "receiptReason"] {
+        assert_eq!(redelivered.get(field), checked.get(field), "{field}");
+        assert_eq!(rechecked.get(field), checked.get(field), "{field}");
+    }
+    assert_eq!(read(&reopened, &path).await, (StatusCode::OK, unproved));
+    assert_eq!(
+        reopened
+            .store
+            .proof_records()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+
+    reopened.store.db.drop().await.unwrap();
+    stop.send(()).unwrap();
+    mock.await.unwrap();
 }
 
 #[tokio::test]

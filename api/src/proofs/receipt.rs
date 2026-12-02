@@ -40,6 +40,10 @@ pub(super) fn is_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool
     path == Some(PATH) && event == Some("pull_request")
 }
 
+pub(super) fn can_be_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
+    matches!(path, None | Some(PATH)) && matches!(event, None | Some("pull_request"))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Run {
     pub workflow_id: u64,
@@ -170,7 +174,7 @@ impl Attempt<'_> {
             return Ok(StatusCode::NO_CONTENT);
         }
         let source = serialize_to_document(&suite).map_err(|_| BAD_REGISTRY)?;
-        store_attempt(app, self, signed_workflow).await?;
+        store_attempt(app, self, signed_workflow, false).await?;
         let mut filter = self.inbox_binding();
         filter.extend(doc! {
             "_id": self.key(),
