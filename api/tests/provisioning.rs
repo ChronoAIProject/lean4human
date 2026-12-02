@@ -15,8 +15,8 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub(crate) const NUMBER: i64 = 1_000_001;
-pub(crate) const NAME: &str = "problem-1000001";
+pub(crate) const NUMBER: i64 = 999_999;
+pub(crate) const NAME: &str = "problem-999999";
 pub(crate) const REPOSITORY: u64 = 9_007_199_254_740_993;
 const TEMPLATE_ID: u64 = 405;
 const TEMPLATE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -62,6 +62,21 @@ pub(crate) struct Gate {
     pub(crate) release: Notify,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MockRepository {
+    name: &'static str,
+    id: u64,
+}
+
+impl Default for MockRepository {
+    fn default() -> Self {
+        Self {
+            name: NAME,
+            id: REPOSITORY,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
@@ -84,10 +99,10 @@ pub(crate) struct Mock {
     gate: Option<Arc<Gate>>,
 }
 
-fn repository(id: u64, description: &str, public: bool) -> Value {
+fn repository(name: &str, id: u64, description: &str, public: bool) -> Value {
     json!({
         "id": id, "owner": {"login": "lean4human", "id": 42},
-        "full_name": format!("lean4human/{NAME}"), "private": !public,
+        "full_name": format!("lean4human/{name}"), "private": !public,
         "default_branch": "main", "description": description,
         "visibility": if public { "public" } else { "private" },
         "template_repository": {"id": TEMPLATE_ID}
@@ -128,6 +143,7 @@ pub(crate) async fn mock_github(
     assert_eq!(request.headers()["x-github-api-version"], "2022-11-28");
     let body = to_bytes(request.into_body(), 4096).await.unwrap();
     let mut mock = state.lock().await;
+    let MockRepository { name, id } = mock.target.repository;
     match (method.as_str(), path.as_str()) {
         ("GET", "/app/installations/20") => {
             assert_app_jwt(&auth);
@@ -148,7 +164,7 @@ pub(crate) async fn mock_github(
             if input["permissions"]["contents"] == "write" {
                 assert_eq!(
                     input,
-                    json!({"repository_ids":[REPOSITORY],"permissions":{"contents":"write"}})
+                    json!({"repository_ids":[id],"permissions":{"contents":"write"}})
                 );
                 assert!(mock.hook.is_some());
                 mock.target.tokens += 1;
@@ -158,7 +174,7 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
-            if input == json!({"repository_ids":[REPOSITORY],"permissions":{"contents":"read"}}) {
+            if input == json!({"repository_ids":[id],"permissions":{"contents":"read"}}) {
                 mock.target_read_tokens += 1;
                 return (
                     StatusCode::CREATED,
@@ -170,7 +186,7 @@ pub(crate) async fn mock_github(
                 assert_eq!(
                     input,
                     json!({
-                        "repository_ids": [REPOSITORY],
+                        "repository_ids": [id],
                         "permissions": {"repository_hooks": "write"}
                     })
                 );
@@ -211,7 +227,7 @@ pub(crate) async fn mock_github(
             assert!(auth.is_empty());
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
-        ("GET", p) if p == format!("/repos/lean4human/{NAME}") => {
+        ("GET", p) if p == format!("/repos/lean4human/{name}") => {
             assert!(matches!(
                 auth.as_str(),
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -229,7 +245,7 @@ pub(crate) async fn mock_github(
             assert_eq!(
                 input,
                 json!({
-                    "owner": "lean4human", "name": NAME, "private": false,
+                    "owner": "lean4human", "name": name, "private": false,
                     "include_all_branches": false, "description": description
                 })
             );
@@ -245,7 +261,7 @@ pub(crate) async fn mock_github(
                     .into_response();
             }
             assert!(mock.repository.is_none());
-            let repo = repository(REPOSITORY, description, true);
+            let repo = repository(name, id, description, true);
             mock.repository = Some(repo.clone());
             if mock.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -255,7 +271,7 @@ pub(crate) async fn mock_github(
             }
             (StatusCode::CREATED, Json(repo)).into_response()
         }
-        ("GET", p) if p == format!("/repositories/{REPOSITORY}/commits/main") => {
+        ("GET", p) if p == format!("/repositories/{id}/commits/main") => {
             assert!(matches!(
                 auth.as_str(),
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -275,7 +291,7 @@ pub(crate) async fn mock_github(
             };
             Json(commit(mock.target.head(), tree, parents)).into_response()
         }
-        ("GET", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+        ("GET", p) if p == format!("/repos/lean4human/{name}/hooks") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
             let mut hooks = vec![json!({
                 "id": 78, "name": "web", "active": true, "events": ["workflow_run"],
@@ -284,7 +300,7 @@ pub(crate) async fn mock_github(
             hooks.extend(mock.hook.clone());
             Json(hooks).into_response()
         }
-        ("POST", p) if p == format!("/repos/lean4human/{NAME}/hooks") => {
+        ("POST", p) if p == format!("/repos/lean4human/{name}/hooks") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
             let mut input: Value = serde_json::from_slice(&body).unwrap();
             let secret = input["config"].as_object_mut().unwrap().remove("secret");
@@ -316,7 +332,7 @@ pub(crate) async fn mock_github(
             }
             (StatusCode::CREATED, Json(input)).into_response()
         }
-        ("PATCH", p) if p == format!("/repos/lean4human/{NAME}/hooks/{HOOK_ID}/config") => {
+        ("PATCH", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}/config") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
             let mut input: Value = serde_json::from_slice(&body).unwrap();
             let secret = input.as_object_mut().unwrap().remove("secret");
@@ -332,6 +348,12 @@ pub(crate) async fn mock_github(
 }
 
 impl Mock {
+    pub(crate) fn for_repository(name: &'static str, id: u64) -> Self {
+        let mut mock = Self::default();
+        mock.target.repository = MockRepository { name, id };
+        mock
+    }
+
     pub(crate) fn interrupted_creation(gate: Arc<Gate>) -> Self {
         Self {
             gate: Some(gate),
@@ -619,7 +641,7 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
     {
         let mut mock = fixture.mock.lock().await;
         mock.template_disabled = false;
-        mock.repository = Some(repository(123, "existing repository", true));
+        mock.repository = Some(repository(NAME, 123, "existing repository", true));
     }
     assert_eq!(
         failure(&service.resume(fixture.id).await.unwrap()),
@@ -709,7 +731,8 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
         failure(&fixture.service().resume(fixture.id).await.unwrap()),
         FailureCode::CreationUnconfirmed
     );
-    fixture.mock.lock().await.repository = Some(repository(123, "different description", true));
+    fixture.mock.lock().await.repository =
+        Some(repository(NAME, 123, "different description", true));
     let result = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&result), FailureCode::RepositoryConflict);
     let saved = fixture.saved().await;
@@ -721,13 +744,13 @@ async fn uncertain_creation_will_not_adopt_an_unrelated_repository() {
         .unwrap()
         .get_str("description")
         .unwrap();
-    let mut wrong_owner = repository(123, marker, true);
+    let mut wrong_owner = repository(NAME, 123, marker, true);
     wrong_owner["owner"]["id"] = json!(43);
     fixture.mock.lock().await.repository = Some(wrong_owner);
     let result = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&result), FailureCode::RepositoryConflict);
 
-    let mut wrong_template = repository(123, marker, true);
+    let mut wrong_template = repository(NAME, 123, marker, true);
     wrong_template["template_repository"]["id"] = json!(TEMPLATE_ID + 1);
     fixture.mock.lock().await.repository = Some(wrong_template);
     let result = fixture.service().resume(fixture.id).await.unwrap();

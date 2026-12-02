@@ -23,11 +23,13 @@ const AUDIT: &str = "lean/preparation/example/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
+pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
 pub(super) const LEAN: &str =
     "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
+    pub(super) repository: MockRepository,
     pub(crate) tokens: usize,
     pub(crate) mutations: usize,
     pub(crate) lose_response: bool,
@@ -64,10 +66,10 @@ impl TargetMock {
         )
     }
 
-    pub(crate) fn admit(&mut self, lean: &str) {
-        let repo = format!("lean4human/{NAME}");
+    pub(crate) fn admit(&mut self, lean: &str, statement: &str) {
+        let name = self.repository.name;
+        let repo = format!("lean4human/{name}");
         let mut registry = registry(&repo);
-        let statement = "For every natural number n, n + 0 = n.";
         let scope = json!({
             "source_sha256": hash(statement), "target_digest": hash(lean),
             "preparer":"test-proposal-operation", "reviewer":"test-audit-operation",
@@ -106,6 +108,7 @@ impl TargetMock {
     }
 
     fn release_assets(&self) -> [Vec<u8>; 2] {
+        let name = self.repository.name;
         let elaboration = json!({
             "schema":"mathesis.target-elaboration.v1", "closed_prop_guard":true,
             "environment":registry(TEMPLATE)["environment"],
@@ -119,10 +122,10 @@ impl TargetMock {
         .to_string()
         .into_bytes();
         let admission = json!({
-            "schema":"mathesis.paper-elaboration-evidence.v1","repository":format!("lean4human/{NAME}"),
+            "schema":"mathesis.paper-elaboration-evidence.v1","repository":format!("lean4human/{name}"),
             "revision":ADMITTED,"harness_revision":CHECKER,"elaboration_sha256":hash(&elaboration),
             "execution":{"run_id":501,"run_attempt":2,"workflow_id":17,"artifact_digest":format!("sha256:{}",hash("original artifact")),
-                "run_url":format!("https://github.com/lean4human/{NAME}/actions/runs/501")},
+                "run_url":format!("https://github.com/lean4human/{name}/actions/runs/501")},
         }).to_string().into_bytes();
         [admission, elaboration]
     }
@@ -135,7 +138,8 @@ impl TargetMock {
         auth: &str,
         body: &[u8],
     ) -> Response {
-        let repo = format!("lean4human/{NAME}");
+        let MockRepository { name, id } = self.repository;
+        let repo = format!("lean4human/{name}");
         if method == "POST" && path == "/graphql" {
             assert_eq!(auth, "Bearer mock-target-contents-token");
             let request: Value = serde_json::from_slice(body).unwrap();
@@ -289,8 +293,8 @@ impl TargetMock {
             "actions/runs/502/attempts/1" => {
                 assert!(auth.is_empty());
                 json!({
-                    "id":502, "run_attempt":1, "workflow_id":18, "repository":{"id":REPOSITORY},
-                    "head_repository":{"id":REPOSITORY}, "head_sha":ADMITTED, "head_branch":"main",
+                    "id":502, "run_attempt":1, "workflow_id":18, "repository":{"id":id},
+                    "head_repository":{"id":id}, "head_sha":ADMITTED, "head_branch":"main",
                     "path":PUBLISHER, "event":"workflow_run", "status":"completed", "conclusion":"success",
                 })
             }
@@ -309,7 +313,7 @@ impl TargetMock {
             }
             "pulls/2" => json!({
                 "number":2,"merged":true,"merge_commit_sha":ADMITTED,"head":{"sha":ADMISSION_PR_HEAD},
-                "base":{"ref":"main","repo":{"id":REPOSITORY,"full_name":repo}},
+                "base":{"ref":"main","repo":{"id":id,"full_name":repo}},
                 "merged_by":{"login":"example-owner","id":77,"type":"User"},
             }),
             "pulls/2/files" => json!([REGISTRY, TARGET, PROPOSAL, AUDIT]
@@ -336,7 +340,7 @@ impl TargetMock {
                 return bytes.into_response();
             }
             "actions/runs/501/attempts/2" => json!({
-                "id":501,"run_attempt":2,"workflow_id":17,"repository":{"id":REPOSITORY},"head_repository":{"id":REPOSITORY},
+                "id":501,"run_attempt":2,"workflow_id":17,"repository":{"id":id},"head_repository":{"id":id},
                 "head_sha":ADMITTED,"head_branch":"main","html_url":format!("https://github.com/{repo}/actions/runs/501"),
                 "path":WORKFLOW,"event":"push","status":"completed","conclusion":"success",
             }),
@@ -349,7 +353,7 @@ impl TargetMock {
             }]}),
             "actions/runs/501/artifacts" => json!({"artifacts":[{
                 "name":"paper-proof-catalog-2","digest":format!("sha256:{}",hash("original artifact")),
-                "workflow_run":{"id":501,"head_sha":ADMITTED,"repository_id":REPOSITORY},
+                "workflow_run":{"id":501,"head_sha":ADMITTED,"repository_id":id},
             }]}),
             _ => panic!("unexpected GitHub target request {path}"),
         };
@@ -513,10 +517,10 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         .lock()
         .await
         .target
-        .admit("def wishpool_target_prop : Prop := True\n");
+        .admit("def wishpool_target_prop : Prop := True\n", STATEMENT);
     let status = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&status), FailureCode::TargetPropositionMismatch);
-    fixture.mock.lock().await.target.admit(LEAN);
+    fixture.mock.lock().await.target.admit(LEAN, STATEMENT);
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     {
