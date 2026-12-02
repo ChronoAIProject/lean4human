@@ -86,14 +86,18 @@
 
 维护者从自己的 fork 提交证明，PR 开放期间正式站已显示「已证明」。首次成功运行经管理员重放登记。同一 PR 后续提交了错误余数，CI 验证失败，原成功记录仍可查。恢复正确解答后，门户自动登记新提交 `703b4c28` 和 PR 作者 `loning`。两次成功提交各有独立凭据。[试点 PR](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/pull/2) · [自动登记的 CI 运行](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/actions/runs/46966300377) · [门户公开历史](https://lean4human-chronoai.apps.nyxid.ai/api/v1/problems/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/proofs)
 
+管理员发布页的两个复制按钮已用隔离 Chrome 验收。用正式站网页和管理员 API 的只读响应回放页面，剪贴板分别得到与 GitHub 仓名逐字一致的题号和可匿名打开的 HTTPS 永久链接。[编号与链接 #48](https://github.com/the-omega-institute/lean4human/issues/48)
+
+门户已合入凭据延迟时自动重试的修复。测试覆盖首次读到可信来源时制品尚未发布、之后同一 CI 再次运行，以及服务重启后凭本地归档恢复原提交。33 项 API 单测和 40 项数据库集成测试通过。[修复 PR #61](https://github.com/the-omega-institute/lean4human/pull/61) · [运行结果](https://github.com/the-omega-institute/lean4human/actions/runs/46974922559)
+
 ### 首版剩余验收
 
 | 使用方 | 可观察的完成条件 | 跟踪 |
 | --- | --- | --- |
 | 读者 | 在题库、详情和 API 查到同一份证明固定命题 P 的否定 ¬P 的可信回执及「已否证」结论。 | [两种终态 #47](https://github.com/the-omega-institute/lean4human/issues/47) |
 | 外部贡献者 | 从自己的 fork 提交解答，通过 CI 后再绑定 GitHub，在个人页查到该 PR 和成功提交。 | [完整验收 #11](https://github.com/the-omega-institute/lean4human/issues/11) |
-| 不同学科的管理员 | 用同一发布页发布两个不同学科的命题，分别填写实际 Lean 陈述和假设，在题库查到各题。核对复制的正式题号与同名仓和永久链接。 | [学科与检索 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [编号与链接 #48](https://github.com/the-omega-institute/lean4human/issues/48) |
-| 门户和模板维护者 | GitHub 延迟提供证明凭据时，门户能自动恢复。同一题仓首次收到解答文件时，模板文件检查也能识别允许的路径。 | [回执恢复 #9](https://github.com/the-omega-institute/lean4human/issues/9) · [模板文件检查 #21](https://github.com/the-omega-institute/lean4human-prover-template/issues/21) |
+| 不同学科的管理员 | 用同一发布页发布两个不同学科的命题，分别填写实际 Lean 陈述和假设，在公开题库查到各题。 | [学科与检索 #14](https://github.com/the-omega-institute/lean4human/issues/14) |
+| 模板维护者 | 首次收到解答文件时，题仓的文件检查能识别允许的路径。 | [模板文件检查 #21](https://github.com/the-omega-institute/lean4human-prover-template/issues/21) |
 
 各项的最新进度和原始验收证据维护在同一份[首版路线图](https://github.com/the-omega-institute/lean4human/issues/4)。
 
