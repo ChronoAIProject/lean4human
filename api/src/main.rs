@@ -164,6 +164,10 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let port = env.get("PORT").map_or(Ok(3001), |p| p.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     println!("Chrono API listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(app)).await?;
+    let publisher = app.clone();
+    tokio::select! {
+        result = axum::serve(listener, router(app)) => result?,
+        _ = publisher.problem_provisioner.run_pending_publishers() => unreachable!(),
+    }
     Ok(())
 }
