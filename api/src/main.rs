@@ -60,6 +60,7 @@ pub struct Application {
     http: reqwest::Client,
     github_webhook_key: Option<ring::hmac::Key>,
     github_repository_webhook_key: Option<ring::hmac::Key>,
+    proof_wakeup: tokio::sync::Notify,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
@@ -112,6 +113,7 @@ impl Application {
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             github_repository_webhook_key: repository_secret
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
+            proof_wakeup: tokio::sync::Notify::new(),
             browser,
             github,
             org_base,
@@ -164,10 +166,10 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let port = env.get("PORT").map_or(Ok(3001), |p| p.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     println!("Chrono API listening on {}", listener.local_addr()?);
-    let publisher = app.clone();
     tokio::select! {
-        result = axum::serve(listener, router(app)) => result?,
-        _ = publisher.problem_provisioner.run_pending_publishers() => unreachable!(),
+        result = axum::serve(listener, router(app.clone())) => result?,
+        _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
+        _ = proofs::run_pending(&app) => unreachable!(),
     }
     Ok(())
 }

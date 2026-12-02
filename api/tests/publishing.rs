@@ -188,7 +188,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     );
 
     let mut forged = fixture("Override");
-    forged["number"] = json!("L4H-000001");
+    forged["problemId"] = json!("L4H-20261201-235959-CDEF-Override");
     expect(&app, M::POST, PROBLEMS, &headers, forged, 400).await;
     let mut unsafe_reference = fixture("Reference");
     unsafe_reference["references"][0]["url"] = json!("javascript:alert(1)");
@@ -272,7 +272,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let midnight_publish = format!("{PROBLEMS}/{midnight_id}/publish");
     let first = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(first["stage"], "draft");
-    assert!(first["number"].is_null());
+    assert!(first.get("number").is_none());
     assert!(first["problemId"].is_null());
     assert_eq!(
         first["problemIdPreview"],
@@ -308,7 +308,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         M::POST,
         &first_publish,
         &headers,
-        json!({"revision": 2, "number": "L4H-000001"}),
+        json!({"revision": 2, "number": 1}),
         400,
     )
     .await;
@@ -338,7 +338,6 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "L4H-20261202-000000-CDEF-displacement"
     );
     for row in [&published, &different, &midnight] {
-        assert!(row["number"].is_null());
         assert!(row["problemIdPreview"].is_null());
     }
     let published = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
@@ -439,7 +438,6 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(edited["problemId"], published["problemId"]);
-    assert!(edited["number"].is_null());
     assert_eq!(edited["revision"], 3);
     assert_eq!(edited["content"]["source"], revised["content"]["source"]);
     assert_eq!(
@@ -518,49 +516,50 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     *role.lock().unwrap() = Some("admin");
     let visible = expect(&restarted, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
     let visible = visible["problems"].as_array().unwrap();
-    assert!(visible
+    let summary = visible
         .iter()
-        .any(|row| row["problemId"] == first_name && row["number"].is_null()));
-    let legacy = ObjectId::new();
-    restarted.store.problems().await.unwrap().insert_one(doc! {
-        "_id": legacy, "number": 1_i64, "stage": "ready", "title": "Legacy",
-        "statement": "Example", "source": "A book, page 3", "assumptions": "", "leanStatement": "True",
-        "repository": {"id": "12", "url": "https://github.com/lean4human/problem-000001"}, "target": &target,
-    }).await.unwrap();
-    let legacy_path = format!("{PROBLEMS}/{legacy}");
-    let read = expect(&restarted, M::GET, &legacy_path, &headers, Value::Null, 200).await;
-    assert_eq!(read["number"], "L4H-000001");
-    assert!(read["problemId"].is_null());
-    assert_eq!(
-        expect(
-            &restarted,
-            M::POST,
-            &format!("{legacy_path}/recover"),
-            &headers,
-            Value::Null,
-            200
-        )
-        .await,
-        read
-    );
-    assert_eq!(read["content"]["subjects"], json!([]));
-    assert_eq!(read["content"]["references"], json!([]));
-    let public_legacy = expect(
+        .find(|row| row["problemId"] == first_name)
+        .unwrap();
+    assert!(summary.get("number").is_none());
+    let public = expect(
         &restarted,
         M::GET,
-        "/api/v1/problems/1",
+        &format!("/api/v1/problems/{first_name}"),
         &anonymous,
         Value::Null,
         200,
     )
     .await;
-    assert_eq!(public_legacy["source"], "A book, page 3");
-    assert_eq!(public_legacy["references"], json!([]));
-    let corrected = expect(&restarted, M::PATCH, &format!("{legacy_path}/metadata"), &headers, json!({
-        "revision": 0, "title": "Legacy", "subjects": ["Mathematics"], "references": [{"citation": "A book", "locator": "page 3"}]
-    }), 200).await;
-    assert_eq!(corrected["number"], "L4H-000001");
-    assert_eq!(corrected["content"]["source"], "A book, page 3");
+    assert_eq!(public["problemId"], first_name);
+    assert_eq!(public["source"], revised["content"]["source"]);
+    assert_eq!(public["references"], edited["content"]["references"]);
+    let midnight_path = format!("{PROBLEMS}/{midnight_id}");
+    restarted
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .update_one(
+            doc! {"_id": midnight_id},
+            doc! {"$unset": {"problemId": ""}},
+        )
+        .await
+        .unwrap();
+    expect(
+        &restarted,
+        M::POST,
+        &format!("{midnight_path}/recover"),
+        &headers,
+        Value::Null,
+        404,
+    )
+    .await;
+    let visible = expect(&restarted, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
+    assert!(visible["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["id"] != midnight_id.to_hex()));
     restarted.store.problems().await.unwrap().update_one(doc! {"_id": second_id}, doc! {"$set": {
         "stage": "failed",
         "provisioning": {"step": "preparing", "error": {"code": "template_not_enabled", "httpStatus": 422}},
@@ -782,7 +781,6 @@ async fn admin_publication(interrupt_creation: bool) {
     };
     assert_eq!(published["id"], draft["id"]);
     assert_eq!(published["problemId"], name);
-    assert!(published["number"].is_null());
     drop(app);
 
     let restarted = connect().await;
@@ -1007,16 +1005,17 @@ async fn admin_publication(interrupt_creation: bool) {
                 .unwrap()
                 .unwrap()
         };
+        let acknowledged = pending().await;
+        let inbox = acknowledged.get_array("pendingPublisherRuns").unwrap();
+        assert_eq!(inbox.len(), 1);
+        let snapshot = inbox[0].as_document().unwrap();
+        assert_eq!(snapshot.get_str("name").unwrap(), name);
         assert_eq!(
-            pending()
-                .await
-                .get_array("pendingPublisherRuns")
-                .unwrap()
-                .len(),
-            1
+            snapshot.get_str("repositoryId").unwrap(),
+            github::REPOSITORY.to_string()
         );
         assert_eq!(github_state.lock().await.target_read_tokens, tokens);
-        assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
+        assert_eq!(acknowledged.get_str("stage").unwrap(), "provisioning");
 
         // Interrupt the consumer after acknowledgement, while its provider read is in flight.
         let interrupted = restarted.clone();
@@ -1097,7 +1096,7 @@ async fn admin_publication(interrupt_creation: bool) {
     assert_eq!(provider.target.tokens, 1);
     drop(provider);
 
-    const SECOND_REPOSITORY: u64 = github::REPOSITORY + 1;
+    const SECOND_REPOSITORY: u64 = i64::MAX as u64 + 1;
 
     let second_statement = "For every natural number n, 0 + n = n.";
     let second_lean =
@@ -1144,7 +1143,6 @@ async fn admin_publication(interrupt_creation: bool) {
         publish_revision(&restarted, &h, &format!("{second_path}/publish"), 1, 200).await;
     assert_eq!(second_published["problemId"], second_name);
     assert_ne!(second_published["problemId"], name);
-    assert!(second_published["number"].is_null());
     assert_eq!(second_published["provisioning"]["step"], "awaiting_target");
     assert_eq!(
         second_published["repository"]["url"],
@@ -1175,6 +1173,20 @@ async fn admin_publication(interrupt_creation: bool) {
     assert_eq!(
         second_ready["content"]["references"],
         second_content["references"]
+    );
+    let second_public = expect(
+        &restarted,
+        M::GET,
+        &format!("/api/v1/problems/{second_name}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second_public["problemId"], second_name);
+    assert_eq!(
+        second_public["repository"]["id"],
+        SECOND_REPOSITORY.to_string()
     );
     assert_eq!(
         expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,

@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
 const SLUG: &str = "the-omega-institute/lean4human-prover-example-a008365";
+const PROBLEM_ID: &str = "L4H-20261202-120102-ABCD-DetlefsSequence";
 const REPOSITORY: u64 = 1479996813;
 const RUN: u64 = 46772912669;
 const WORKFLOW: u64 = 437662047;
@@ -23,15 +24,16 @@ const HEAD: &str = "e8dfe6f879e5d286109d14677ed9c1c301467740";
 const TARGET: &str = "detlefs-a008365";
 const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
-fn registration() -> Registration {
-    Registration {
-        identity: ProblemIdentity::LegacyNumber(1),
-        installation_id: "20".into(),
-        repository_id: REPOSITORY.to_string(),
-        target_id: TARGET.into(),
-        target_digest: DIGEST.into(),
-        baseline_sha: BASE.into(),
+fn registration_document() -> Document {
+    doc! {
+        "problemId": PROBLEM_ID, "stage": "ready",
+        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE},
+        "repository": {"id": REPOSITORY.to_string(), "installationId": "20", "url": format!("https://github.com/{SLUG}")}
     }
+}
+
+fn registration() -> Registration {
+    Registration::read(&registration_document()).unwrap()
 }
 
 fn attempt(registration: &Registration) -> Attempt<'_> {
@@ -78,7 +80,7 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
         }]
     });
     let receipt = json!({
-        "schema": SCHEMA, "identity": identity, "target": TARGET, "kind": "open-question",
+        "schema": SCHEMA, "identity": identity, "target": TARGET, "kind": target["kind"],
         "source": target["source"], "input_digest": DIGEST,
         "receipt": {"verdict": verdict, "target_digest": DIGEST, "solution_digest": DIGEST, "toolchain": "fixture-toolchain"},
         "comparison": {
@@ -304,7 +306,7 @@ async fn delayed_first_success_requires_its_own_captured_source_after_second_att
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn verified_disproof_is_public_after_a_failed_rerun_and_legacy_inbox_replay() {
+async fn verified_disproof_is_public_after_a_failed_rerun_and_inbox_replay() {
     receipt_delivery(true, "disproved").await;
 }
 
@@ -339,13 +341,28 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let available = Arc::new(AtomicBool::new(false));
     let canonical_author_available = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
+    let delay_token = Arc::new(AtomicBool::new(false));
+    let token_requested = Arc::new(tokio::sync::Notify::new());
+    let release_token = Arc::new(tokio::sync::Notify::new());
     let routes = Router::new()
-        .route("/app/installations/20/access_tokens", post(|Json(body): Json<Value>| async move {
-            assert_eq!(body, json!({
-                "repository_ids": [REPOSITORY],
-                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
-            }));
-            (StatusCode::CREATED, Json(json!({"token": "mock-read-token"})))
+        .route("/app/installations/20/access_tokens", post({
+            let delay = delay_token.clone();
+            let requested = token_requested.clone();
+            let release = release_token.clone();
+            move |Json(body): Json<Value>| {
+                let gate = delay.swap(false, Ordering::AcqRel).then(|| (requested.clone(), release.clone()));
+                async move {
+                    assert_eq!(body, json!({
+                        "repository_ids": [REPOSITORY],
+                        "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                    }));
+                    if let Some((requested, release)) = gate {
+                        requested.notify_one();
+                        release.notified().await;
+                    }
+                    (StatusCode::CREATED, Json(json!({"token": "mock-read-token"})))
+                }
+            }
         }))
         .route("/graphql", post({
             let response = fixture["source"].clone();
@@ -439,15 +456,10 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap();
     });
     let binding = registration();
-    let registration_doc = doc! {
-        "number": 1_i64, "stage": "ready",
-        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE},
-        "repository": {"id": REPOSITORY.to_string(), "installationId": "20", "url": format!("https://github.com/{SLUG}")}
-    };
     app.store
         .db
         .collection("proofProblems")
-        .insert_one(registration_doc)
+        .insert_one(registration_document())
         .await
         .unwrap();
     let completed = json!({
@@ -471,11 +483,15 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
                 .unwrap(),
         )
     };
-    let send = || send_event(&completed);
+    let deliver_and_verify = || async {
+        let response = send_event(&completed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        crate::proofs::process_pending(&app).await.unwrap();
+    };
     let history = || async {
         let response = router(app.clone())
             .oneshot(
-                Request::get("/api/v1/problems/1/proofs")
+                Request::get(format!("/api/v1/problems/{PROBLEM_ID}/proofs"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -544,7 +560,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             send_event(&progress).await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
-        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        deliver_and_verify().await;
         assert_eq!(pending_reason().await, "workflow_source_unavailable");
         let mut conflicting = source.clone();
         conflicting
@@ -557,19 +573,19 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
             .await
             .unwrap();
-        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        deliver_and_verify().await;
         assert_eq!(pending_reason().await, "workflow_source_mismatch");
         inbox
             .update_one(key.clone(), doc! {"$set": {"workflowSource": source}})
             .await
             .unwrap();
-        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        deliver_and_verify().await;
         assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
     } else {
-        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        deliver_and_verify().await;
         assert_eq!(pending_reason().await, "workflow_source_unavailable");
         available.store(true, Ordering::Release);
-        assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+        deliver_and_verify().await;
         assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
     }
 
@@ -582,8 +598,35 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap();
         assert_eq!(history().await["status"], "unproved");
     }
-    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
-    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+    // The HTTP response precedes provider I/O. A fresh application can finish
+    // the accepted attempt from MongoDB even when the installation API is slow.
+    delay_token.store(true, Ordering::Release);
+    tokio::select! {
+        response = send_event(&completed) => assert_eq!(response.unwrap().status(), StatusCode::ACCEPTED),
+        _ = token_requested.notified() => panic!("webhook waited for GitHub before acknowledging"),
+    }
+    assert_eq!(history().await["status"], "unproved");
+    let mut reopened = Application::new(
+        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        &settings,
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut reopened)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(origin.parse().unwrap());
+    let verify = crate::proofs::process_pending(&reopened);
+    let unblock = async {
+        tokio::time::timeout(Duration::from_secs(5), token_requested.notified())
+            .await
+            .expect("reopened application did not resume the receipt");
+        assert_eq!(history().await["status"], "unproved");
+        release_token.notify_one();
+    };
+    let (processed, ()) = tokio::join!(verify, unblock);
+    assert_eq!(processed.unwrap(), 1);
+    deliver_and_verify().await;
     let public = history().await;
     assert_eq!(public["status"], verdict);
     assert_eq!(public["proofs"][0]["verdict"], verdict);

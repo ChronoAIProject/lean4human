@@ -437,27 +437,30 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     );
     let first_id = "9007199254740993";
     let alternate_id = "777";
+    let first_problem_id = "L4H-20261202-120103-ABCD-FirstStatement";
     let problem_id = "L4H-20261202-120102-ABCD-ProvesItsStatement";
+    let draft_id = "L4H-20261202-120101-ABCD-DraftStatement";
     let baseline = "a".repeat(40);
     let positive = "b".repeat(40);
-    let problem = |number: i64, stage, repository, slug| {
+    let problem = |id: &str, stage, repository, slug| {
         doc! {
-            "number": number, "stage": stage, "title": format!("Problem {number}"),
+            "problemId": id, "stage": stage, "title": "Proof problem",
             "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
             "target": {"id": "statement", "digest": "pinned", "baselineSha": &baseline,
                 "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
         }
     };
-    let mut canonical = problem(84, "ready", "101", "second");
-    canonical.remove("number");
-    canonical.insert("problemId", problem_id);
+    let mut retired = problem(first_problem_id, "ready", "103", "retired");
+    retired.remove("problemId");
+    retired.insert("number", 86_i64);
     app.store
         .db
         .collection("proofProblems")
         .insert_many([
-            problem(82, "ready", "100", "first"),
-            canonical,
-            problem(85, "draft", "102", "draft"),
+            problem(first_problem_id, "ready", "100", "first"),
+            problem(problem_id, "ready", "101", "second"),
+            problem(draft_id, "draft", "102", "draft"),
+            retired,
         ])
         .await
         .unwrap();
@@ -496,6 +499,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
             proof("100", "52", alternate_id, "12", 1, &"f".repeat(40)),
             proof("101", "42", first_id, "13", 1, &"b".repeat(40)),
             proof("102", "42", first_id, "14", 1, &"c".repeat(40)),
+            proof("103", "42", first_id, "14", 1, &"c".repeat(40)),
             proof("100", "93", first_id, "15", 1, "failed-check"),
             wrong_baseline,
             wrong_target,
@@ -549,7 +553,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(
         rows[18],
         json!({
-            "problemId":null, "problemNumber":"82", "problemTitle":"Problem 82", "repositoryId":"100",
+            "problemId":first_problem_id, "problemTitle":"Proof problem", "repositoryId":"100",
             "pullRequestNumber":"42", "proofSha": positive,
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -558,7 +562,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     );
     assert_eq!(rows[19]["repositoryId"], "101");
     assert_eq!(rows[19]["problemId"], problem_id);
-    assert_eq!(rows[19]["problemNumber"], Value::Null);
+    assert!(rows[19].get("problemNumber").is_none());
     assert_eq!(rows[19]["pullRequestNumber"], "42");
 
     records

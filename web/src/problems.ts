@@ -12,10 +12,8 @@ export type ProblemFilters = {
   after?: string
 }
 
-type Summary = (
-  { problemId: string; number?: string | null } |
-  { problemId?: null; number: string }
-) & {
+type Summary = {
+  problemId: string
   title: string
   status: ProofStatus
   subjects: string[]
@@ -50,7 +48,6 @@ export type ProblemDetail = Summary & {
 }
 
 const endpoint = '/api/v1/problems'
-const maximumNumber = '9223372036854775807'
 export const maxSubjectFilters = 8
 export const maxSubjectBytes = 192
 const legacySubjectCharacters = 80
@@ -66,13 +63,8 @@ export function validProblemId(value: string): boolean {
   return Number.isFinite(utc.getTime()) && utc.toISOString().startsWith(iso)
 }
 
-function validIdentifier(value: string | null): string | undefined {
-  if (!value || value.length > 120) return undefined
-  if (validProblemId(value)) return value
-  const number = value.replace(/^L4H-/i, '').replace(/^0+/, '')
-  if (!number || !/^[1-9][0-9]{0,18}$/.test(number)) return undefined
-  if (number.length === maximumNumber.length && number > maximumNumber) return undefined
-  return number
+function canonicalId(value: string | null | undefined): string | undefined {
+  return value && validProblemId(value) ? value : undefined
 }
 
 export function problemRoute(url: URL) {
@@ -82,11 +74,11 @@ export function problemRoute(url: URL) {
     status: statusFilters.find(filter => filter === status) ?? 'unproved',
     q: (params.get('q') ?? '').trim(),
     subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxSubjectFilters),
-    before: validIdentifier(params.get('before')),
-    after: params.has('before') ? undefined : validIdentifier(params.get('after')),
+    before: canonicalId(params.get('before')),
+    after: params.has('before') ? undefined : canonicalId(params.get('after')),
   }
   const rawIdentifier = url.pathname.split('/').slice(3).join('/') || undefined
-  return { rawIdentifier, identifier: validIdentifier(rawIdentifier ?? null), filters }
+  return { rawIdentifier, identifier: canonicalId(rawIdentifier), filters }
 }
 
 function filterQuery(filters: ProblemFilters) {
@@ -113,12 +105,8 @@ export function addSubjectFilter(locale: Locale, filters: ProblemFilters, input:
   return catalogHref(locale, { ...filters, subjects: [...filters.subjects, subject] })
 }
 
-export function problemLabel(identifier: string) {
-  return /^[0-9]+$/.test(identifier) ? 'L4H-' + identifier.padStart(6, '0') : identifier
-}
-
 export function problemHref(locale: Locale, identifier: string) {
-  return pageHref(locale, 'problems') + '/' + encodeURIComponent(validIdentifier(identifier) ?? identifier)
+  return pageHref(locale, 'problems') + '/' + encodeURIComponent(identifier)
 }
 
 export class CatalogError extends Error {

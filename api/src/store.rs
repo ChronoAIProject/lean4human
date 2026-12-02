@@ -11,6 +11,7 @@ use mongodb::{
 use tokio::sync::OnceCell;
 
 const PROBLEMS: &str = "proofProblems";
+pub(crate) const PROOF_DUE_INDEX: &str = "proof_receipt_due";
 const ID_UNAVAILABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "problem_id_unavailable");
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
@@ -53,20 +54,6 @@ impl Store {
         self.problems
             .get_or_try_init(|| async {
                 let problems = self.durable_collection(PROBLEMS);
-                problems
-                    .create_index(
-                        IndexModel::builder()
-                            .keys(doc! {"number": 1})
-                            .options(
-                                IndexOptions::builder()
-                                    .name("proof_problem_number".to_owned())
-                                    .unique(true)
-                                    .partial_filter_expression(doc! {"number": {"$exists": true}})
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    .await?;
                 // A case-folded name match always shares the same immutable prefix.
                 // Keep the full ID indexed for exact public lookup.
                 let indexes = [
@@ -174,12 +161,21 @@ impl Store {
         self.proof_attempts
             .get_or_try_init(|| async {
                 let coll = self.durable_collection("proofWorkflowAttempts");
-                coll.create_index(
+                coll.create_indexes([
                     IndexModel::builder()
                         .keys(doc! {"expiresAt": 1})
                         .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
                         .build(),
-                )
+                    IndexModel::builder()
+                        .keys(doc! {"receiptDueAt": 1})
+                        .options(
+                            IndexOptions::builder()
+                                .name(PROOF_DUE_INDEX.to_owned())
+                                .sparse(true)
+                                .build(),
+                        )
+                        .build(),
+                ])
                 .await?;
                 Ok(coll)
             })

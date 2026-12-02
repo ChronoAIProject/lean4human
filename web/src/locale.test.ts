@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemLabel, problemRoute } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemRoute } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -34,7 +34,7 @@ test('published bookmarks and a legacy OAuth return resolve to the canonical pat
   for (const [before, after] of [
     ['/?auth=cancelled&source=a%2Fb#account', '/zh/account?auth=cancelled&source=a%2Fb'],
     ['/zh#settings', '/zh/studio#settings'],
-    ['/zh/#problems/000001', '/zh/problems/000001'],
+    ['/zh/#problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo', '/zh/problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'],
     ['/zh/#publishing', '/zh/publishing'],
     ['/zh/#overview', '/zh/overview'],
     ['/zh/#studio', '/zh/studio'],
@@ -96,24 +96,24 @@ function catalogRoute(href: string) {
   return problemRoute(new URL(href, 'https://app.test'))
 }
 
-test('the catalog is the default and a decimal problem link survives a locale switch', () => {
+test('the catalog is the default and a canonical problem link survives a locale switch', () => {
   const root = new URL('https://app.test/')
   assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'problems', suffix: '/problems' })
-  const number = '9007199254740993'
-  const detail = new URL(problemHref('en', number), root)
+  const problemId = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
+  const detail = new URL(problemHref('en', problemId), root)
   const translated = new URL(languageLocation(detail, 'zh'), detail)
-  assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems', suffix: '/problems/' + number })
-  assert.equal(problemRoute(translated).identifier, number)
-  assert.equal(problemLabel(number), 'L4H-' + number)
-  assert.equal(problemLabel('1'), 'L4H-000001')
-  assert.equal(catalogRoute('/en/problems/9223372036854775808').identifier, undefined)
-  assert.equal(catalogRoute('/en/problems/L4H-000001').identifier, '1')
+  assert.deepEqual(resolveRoute(translated, 'en'), { locale: 'zh', page: 'problems', suffix: '/problems/' + problemId })
+  assert.equal(problemRoute(translated).identifier, problemId)
+  for (const oldId of ['1', 'L4H-000001', '9007199254740993']) {
+    assert.equal(catalogRoute('/en/problems/' + oldId).identifier, undefined)
+    assert.equal(catalogRoute('/en/problems?before=' + oldId).filters.before, undefined)
+    assert.equal(catalogRoute('/en/problems?after=' + oldId).filters.after, undefined)
+  }
 })
 
-test('canonical problem links and mixed page cursors preserve the exact long identifier', () => {
+test('canonical problem links and page cursors preserve the exact long identifier', () => {
   const identifier = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
   assert.equal(catalogRoute(problemHref('en', identifier)).identifier, identifier)
-  assert.equal(problemLabel(identifier), identifier)
   const hash = catalogHref('en', { status: 'disproved', q: '', subjects: [], before: identifier })
   assert.deepEqual(catalogRoute(hash).filters, { status: 'disproved', q: '', subjects: [], before: identifier, after: undefined })
   assert.equal(catalogRoute(problemHref('en', identifier.toLowerCase())).identifier, undefined)
@@ -129,8 +129,8 @@ test('canonical problem links and mixed page cursors preserve the exact long ide
   }
 })
 
-test('catalog search sends each subject once and leaves cursors as decimal strings', async () => {
-  const hash = '#problems?status=all&q=%239007199254740993&subject=Physics&subject=Statistics&subject=Physics&before=9007199254740993'
+test('catalog search sends each subject once and preserves the exact search identifier and page cursor', async () => {
+  const hash = '#problems?status=all&q=L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo&subject=Physics&subject=Statistics&subject=Physics&before=L4H-20261202-120103-FEDCBA-AnotherStatement'
   const link = new URL('https://app.test/en/' + hash)
   const localized = new URL(languageLocation(link, 'zh'), link)
   assert.equal(resolveRoute(localized, 'en').page, 'problems')
@@ -138,7 +138,7 @@ test('catalog search sends each subject once and leaves cursors as decimal strin
   assert.equal(localized.hash, '')
   const controller = new AbortController()
   const request: typeof fetch = async (url, options) => {
-    assert.equal(url, '/api/v1/problems?status=all&q=%239007199254740993&subject=Physics&subject=Statistics&before=9007199254740993')
+    assert.equal(url, '/api/v1/problems?status=all&q=L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo&subject=Physics&subject=Statistics&before=L4H-20261202-120103-FEDCBA-AnotherStatement')
     assert.equal(options?.signal, controller.signal)
     return Response.json({ problems: [], nextBefore: null, previousAfter: null })
   }

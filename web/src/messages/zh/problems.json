@@ -13,7 +13,7 @@
   "add": "添加",
   "remove": "移除「{subject}」筛选",
   "search": "搜索",
-  "searchHint": "按题号或标题搜索",
+  "searchHint": "按命题标识或标题搜索",
   "loading": "正在加载题目…",
   "unavailable": "题库暂时无法访问。",
   "invalid": "搜索条件无效。",

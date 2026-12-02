@@ -937,12 +937,18 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let empty = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
     assert_eq!(empty["problems"], json!([]));
     let problems = app.store.db.collection("proofProblems");
-    let large = 9_007_199_254_740_993_i64;
+    let proved = "L4H-20261202-120103-ABCD-Preservation";
+    let open_id = "L4H-20261202-120102-ABCD-UntypedSubject";
+    let older_id = "L4H-20261202-120101-ABCD-EarlierResult";
+    let draft = "L4H-20261202-120104-ABCD-Private";
+    let failed = "L4H-20261202-120105-ABCD-Failed";
+    let queued = "L4H-20261202-120106-ABCD-Queued";
+    let provisioning = "L4H-20261202-120107-ABCD-Initializing";
     let baseline = "a".repeat(40);
     let proof_sha = "b".repeat(64);
-    let make_problem = |number: i64, stage: &str, title: &str, digest: &str| {
+    let make_problem = |id: &str, stage: &str, title: &str, digest: &str| {
         doc! {
-            "number": number, "stage": stage, "title": title, "statement": "Let A be …",
+            "problemId": id, "stage": stage, "title": title, "statement": "Let A be …",
             "source": "Research note", "assumptions": "A is finite",
             "leanStatement": "theorem problem : True := by sorry",
             "repository": {"id": "9007199254740997", "installationId": "9007199254740999", "url": "https://github.com/example/problem", "privateField": "internal"},
@@ -951,23 +957,23 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             "internal": "never public"
         }
     };
-    let mut first = make_problem(large, "ready", "Preservation [v2]", "verified");
+    let mut first = make_problem(proved, "ready", "Preservation [v2]", "verified");
     first.insert("subjects", vec!["Computing", "Physics"]);
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2"},
         doc! {"citation": "Research notes", "locator": "page 7"},
     ]);
-    let mut second = make_problem(2, "ready", "Untyped subject", "unverified");
+    let mut second = make_problem(open_id, "ready", "Untyped subject", "unverified");
     second.insert("subjects", vec!["Physics"]);
     problems
         .insert_many([
             first,
             second,
-            make_problem(1, "ready", "Earlier result", "older"),
-            make_problem(3, "draft", "Private", "never"),
-            make_problem(4, "failed", "Failed", "never"),
-            make_problem(5, "queued", "Queued", "never"),
-            make_problem(6, "provisioning", "Initializing", "never"),
+            make_problem(older_id, "ready", "Earlier result", "older"),
+            make_problem(draft, "draft", "Private", "never"),
+            make_problem(failed, "failed", "Failed", "never"),
+            make_problem(queued, "queued", "Queued", "never"),
+            make_problem(provisioning, "provisioning", "Initializing", "never"),
         ])
         .await
         .unwrap();
@@ -1029,39 +1035,29 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         200,
     )
     .await;
-    assert_eq!(open["problems"][0]["number"], "2");
-    let prefixed = expect(
-        &app,
-        M::GET,
-        "/api/v1/problems?q=L4H-000002",
-        &headers,
-        Value::Null,
-        200,
-    )
-    .await;
-    assert_eq!(prefixed["problems"][0]["number"], "2");
-    assert_eq!(open["nextBefore"], "2");
+    assert_eq!(open["problems"][0]["problemId"], open_id);
+    assert_eq!(open["nextBefore"], open_id);
     let older = expect(
         &app,
         M::GET,
-        "/api/v1/problems?limit=1&before=2",
+        &format!("{list}?limit=1&before={open_id}"),
         &headers,
         Value::Null,
         200,
     )
     .await;
-    assert_eq!(older["problems"][0]["number"], "1");
-    assert_eq!(older["previousAfter"], "1");
+    assert_eq!(older["problems"][0]["problemId"], older_id);
+    assert_eq!(older["previousAfter"], older_id);
     let back = expect(
         &app,
         M::GET,
-        "/api/v1/problems?limit=1&after=1",
+        &format!("{list}?limit=1&after={older_id}"),
         &headers,
         Value::Null,
         200,
     )
     .await;
-    assert_eq!(back["problems"][0]["number"], "2");
+    assert_eq!(back["problems"][0]["problemId"], open_id);
     let filtered = expect(
         &app,
         M::GET,
@@ -1072,7 +1068,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     )
     .await;
     assert_eq!(filtered["problems"].as_array().unwrap().len(), 2);
-    assert_eq!(filtered["problems"][0]["number"], large.to_string());
+    assert_eq!(filtered["problems"][0]["problemId"], proved);
     let subjects = expect(
         &app,
         M::GET,
@@ -1083,7 +1079,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     )
     .await;
     assert_eq!(subjects["subjects"], json!(["Computing", "Physics"]));
-    for q in ["%5Bv2%5D".to_owned(), format!("%230{large}")] {
+    for q in ["%5Bv2%5D", proved] {
         let found = expect(
             &app,
             M::GET,
@@ -1094,12 +1090,12 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         )
         .await;
         assert_eq!(found["problems"].as_array().unwrap().len(), 1);
-        assert_eq!(found["problems"][0]["number"], large.to_string());
+        assert_eq!(found["problems"][0]["problemId"], proved);
     }
-    let path = format!("/api/v1/problems/{large}");
+    let path = format!("{list}/{proved}");
     problems
         .update_one(
-            doc! {"number": large},
+            doc! {"problemId": proved},
             doc! {"$set":{"title":"Revised title"}},
         )
         .await
@@ -1139,8 +1135,11 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         detail["proofs"][1]["runUrl"],
         "https://github.com/example/problem/actions/runs/123"
     );
-    for path in ["/api/v1/problems/2", "/api/v1/problems/2/proofs"] {
-        let problem = expect(&app, M::GET, path, &headers, Value::Null, 200).await;
+    for path in [
+        format!("{list}/{open_id}"),
+        format!("{list}/{open_id}/proofs"),
+    ] {
+        let problem = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
         assert_eq!(problem["status"], "unproved");
         assert_eq!(problem["proofs"], json!([]));
     }
@@ -1155,11 +1154,17 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert!(detail["repository"].get("privateField").is_none());
     assert!(detail["repository"].get("installationId").is_none());
 
-    for number in [3, 4, 5, 6, 999] {
+    for id in [
+        draft,
+        failed,
+        queued,
+        provisioning,
+        "L4H-20261202-120108-ABCD-Missing",
+    ] {
         let missing = expect(
             &app,
             M::GET,
-            &format!("/api/v1/problems/{number}"),
+            &format!("{list}/{id}"),
             &headers,
             Value::Null,
             404,
@@ -1182,7 +1187,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evidence() {
+async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     use mongodb::bson::doc;
 
     let app = mongo_app().await;
@@ -1230,14 +1235,15 @@ async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evi
             "proofSha": proof_sha, "runId": "300", "runAttempt": 2_i64, "pullRequestNumber": "15"
         }
     };
-    let mut wrong_target = evidence("1", "disproved", "c".repeat(40));
+    let mut wrong_target = evidence("2", "disproved", "c".repeat(40));
     wrong_target.insert("targetDigest", "stale");
-    let mut missing_attempt = evidence("1", "disproved", "d".repeat(40));
+    let mut missing_attempt = evidence("2", "disproved", "d".repeat(40));
     missing_attempt.remove("runAttempt");
     app.store
         .db
         .collection("proofRecords")
         .insert_many([
+            evidence("1", "proved", "f".repeat(40)),
             evidence("2", "disproved", "b".repeat(40)),
             evidence("3", "disproved", "b".repeat(40)),
             evidence("3", "proved", "e".repeat(40)),
@@ -1256,14 +1262,13 @@ async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evi
     assert_eq!(first["nextBefore"], extended);
     let second = browse(format!("{all}&limit=1&before={extended}")).await;
     assert_eq!(second["problems"][0]["problemId"], canonical);
-    assert_eq!(second["problems"][0]["number"], Value::Null);
+    assert!(second["problems"][0].get("number").is_none());
+    assert!(first["problems"][0].get("number").is_none());
     assert_eq!(second["problems"][0]["status"], "disproved");
-    let last = browse(format!("{all}&limit=1&before={canonical}")).await;
-    assert_eq!(last["problems"][0]["number"], "1");
-    assert_eq!(last["problems"][0]["status"], "unproved");
-    assert_eq!(last["nextBefore"], Value::Null);
-    let back = browse(format!("{all}&limit=1&after=1")).await;
-    assert_eq!(back["problems"], second["problems"]);
+    assert_eq!(second["nextBefore"], Value::Null);
+    assert_eq!(second["previousAfter"], canonical);
+    let beyond = browse(format!("{all}&limit=1&before={canonical}")).await;
+    assert_eq!(beyond["problems"], json!([]));
     let back = browse(format!("{all}&limit=1&after={canonical}")).await;
     assert_eq!(back["problems"], first["problems"]);
     for (status, expected) in [("disproved", canonical), ("conflicting", extended)] {
@@ -1273,10 +1278,13 @@ async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evi
     }
     let found = browse(format!("{all}&q={canonical}")).await;
     assert_eq!(found["problems"], second["problems"]);
-    let found = browse(format!("{all}&q=L4H-{:06}", i64::MAX)).await;
-    assert_eq!(found["problems"], first["problems"]);
+    for query in ["1", "L4H-000001", "L4H-9223372036854775807"] {
+        let found = browse(format!("{all}&q={query}")).await;
+        assert_eq!(found["problems"], json!([]));
+    }
     let detail = browse(format!("{list}/{canonical}")).await;
     assert_eq!(detail["problemId"], canonical);
+    assert!(detail.get("number").is_none());
     assert_eq!(detail["status"], "disproved");
     assert_eq!(detail["statement"], "The frozen statement");
     assert_eq!(detail["leanStatement"], "False");
@@ -1305,13 +1313,32 @@ async fn catalog_pages_across_canonical_ids_and_legacy_aliases_with_verified_evi
     let empty_disproof_page = browse(format!("{list}/{canonical}?disproofBefore={baseline}")).await;
     assert_eq!(empty_disproof_page["status"], "disproved");
     assert_eq!(empty_disproof_page["disproofs"], json!([]));
-    let old = browse(format!("{list}/L4H-000001")).await;
-    assert_eq!(old["number"], "1");
-    let alias = browse(format!("{list}/L4H-{}?proofBefore={baseline}", i64::MAX)).await;
-    assert_eq!(alias["problemId"], extended);
-    assert_eq!(alias["status"], "conflicting");
-    assert_eq!(alias["proofs"], json!([]));
-    for identifier in [pending.to_owned(), canonical.to_ascii_lowercase()] {
+    let empty_proof_page = browse(format!("{list}/{extended}?proofBefore={baseline}")).await;
+    assert_eq!(empty_proof_page["status"], "conflicting");
+    assert_eq!(empty_proof_page["proofs"], json!([]));
+    for identifier in ["1", "L4H-000001"] {
+        for path in [
+            format!("{list}/{identifier}"),
+            format!("{list}/{identifier}/proofs"),
+        ] {
+            expect(&app, M::GET, &path, &headers, Value::Null, 404).await;
+        }
+        for cursor in ["before", "after"] {
+            expect(
+                &app,
+                M::GET,
+                &format!("{all}&{cursor}={identifier}"),
+                &headers,
+                Value::Null,
+                400,
+            )
+            .await;
+        }
+    }
+    for identifier in [
+        pending.to_owned(),
+        canonical.replace("Preserves", "preserves"),
+    ] {
         expect(
             &app,
             M::GET,
