@@ -7,10 +7,11 @@ use mongodb::bson::oid::ObjectId;
 use std::{
     io::Write,
     sync::{
-        atomic::{AtomicBool, AtomicI64, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        Arc, Mutex,
     },
 };
+use tokio::{sync::Semaphore, time::Instant};
 use tower::ServiceExt;
 
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
@@ -20,6 +21,7 @@ const REPOSITORY: u64 = 1479996813;
 const RUN: u64 = 46772912669;
 const LATER_RUN: u64 = RUN + 1;
 const WORKFLOW: u64 = 437662047;
+const ARTIFACT: u64 = 123456;
 const BASE: &str = "075a0befad859168dcd795fdf7769f2f05bdd6c3";
 const HEAD: &str = "e8dfe6f879e5d286109d14677ed9c1c301467740";
 const LATER_HEAD: &str = "a8dfe6f879e5d286109d14677ed9c1c301467740";
@@ -302,23 +304,75 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
-    receipt_delivery(false, "proved").await;
+async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
+    retry_delivery(ReceiptScenario::TemporaryFailures).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_completion_stops_after_five_followups() {
+    retry_delivery(ReceiptScenario::DeadlineBudget).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn elapsed_worker_deadline_cannot_schedule_past_inbox_expiry() {
+    retry_delivery(ReceiptScenario::DeadlineExpiry).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn completion_captures_source_and_archived_receipt_resumes_offline() {
+    retry_delivery(ReceiptScenario::ArchivedRecovery).await;
+}
+
+#[test]
+fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
+    let lease = DateTime::from_millis(RECEIPT_LEASE_MS);
+    let mut saved = doc! {"expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1)};
+    let unavailable = read_status(StatusCode::SERVICE_UNAVAILABLE, "github_unavailable");
+    let retry =
+        |saved: &Document, reason| retry_receipt(saved, lease, ReceiptStatus::pending(reason));
+    for reason in [
+        unavailable,
+        "artifact_unavailable",
+        "artifact_upload_pending",
+        "workflow_source_pending",
+    ] {
+        assert!(retry(&saved, reason), "{reason}");
+    }
+    for reason in [
+        read_status(StatusCode::FORBIDDEN, "github_unavailable"),
+        read_status(StatusCode::GONE, "artifact_download_failed"),
+        "workflow_source_unavailable",
+        "artifact_binding_mismatch",
+        "artifact_digest_mismatch",
+        "canonical_pull_request_mismatch",
+    ] {
+        assert!(!retry(&saved, reason), "{reason}");
+    }
+    saved.insert("receiptClaims", RECEIPT_MAX_RETRIES - 1);
+    assert!(retry(&saved, unavailable));
+    saved.insert("receiptClaims", RECEIPT_MAX_RETRIES);
+    assert!(!retry(&saved, unavailable));
+    saved.remove("receiptClaims");
+    saved.insert("expiresAt", lease);
+    assert!(!retry(&saved, unavailable));
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn delayed_first_success_requires_its_own_captured_source_after_second_attempt_fails() {
-    receipt_delivery(true, "proved").await;
+    receipt_delivery("proved").await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn verified_disproof_is_public_after_a_failed_rerun_and_inbox_replay() {
-    receipt_delivery(true, "disproved").await;
+    receipt_delivery("disproved").await;
 }
 
-async fn receipt_delivery(delayed: bool, verdict: &str) {
+fn receipt_settings() -> Settings {
     let mut settings = crate::provisioning::tests::settings();
     settings.insert("GITHUB_WEBHOOK_SECRET".into(), "test-proof-app-hook".into());
     settings.insert("MONGODB_URI".into(), env::var("TEST_MONGODB_URI").unwrap());
@@ -326,6 +380,573 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         "MONGODB_DATABASE".into(),
         format!("proof_receipt_test_{}", ObjectId::new()),
     );
+    settings
+}
+
+fn completed_event(run_attempt: i64) -> Value {
+    json!({
+        "action": "completed", "installation": {"id": 20}, "repository": {"id": REPOSITORY},
+        "workflow_run": {"id": RUN, "run_attempt": run_attempt, "workflow_id": WORKFLOW,
+            "repository": {"id": REPOSITORY}, "status": "completed", "conclusion": "success",
+            "path": PATH, "event": "pull_request"}
+    })
+}
+
+fn progress_event(run_attempt: i64) -> Value {
+    let mut event = completed_event(run_attempt);
+    event["action"] = json!("in_progress");
+    event["workflow_run"]["status"] = json!("in_progress");
+    event["workflow_run"]["conclusion"] = Value::Null;
+    event
+}
+
+fn signed_request(app: &App, event: &Value) -> Request<Body> {
+    let body = event.to_string();
+    let signature = hmac::sign(app.github_webhook_key.as_ref().unwrap(), body.as_bytes());
+    let signature: String = signature
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Request::post("/api/github/webhook")
+        .header("x-github-event", "workflow_run")
+        .header("x-hub-signature-256", format!("sha256={signature}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn artifact_metadata(mut item: Value, bytes: &[u8]) -> Value {
+    item["size_in_bytes"] = json!(bytes.len());
+    item["digest"] = json!(format!("sha256:{}", hash(bytes)));
+    item
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderState {
+    InstallationUnavailable,
+    GraphqlUnavailable,
+    GraphqlGated,
+    MissingFile,
+    ExactFile,
+    EarlierArtifact,
+    CurrentArtifact,
+    LaterSourceWithArtifact,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptScenario {
+    TemporaryFailures,
+    DeadlineBudget,
+    DeadlineExpiry,
+    ArchivedRecovery,
+}
+
+async fn receipt_app(settings: &Settings, origin: &str) -> App {
+    let mut app = Application::new(
+        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        settings,
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(origin.parse().unwrap());
+    app
+}
+
+async fn receipt_get(app: &App, path: &str) -> axum::response::Response {
+    router(app.clone())
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn receipt_json(app: &App, path: &str) -> Value {
+    let response = receipt_get(app, path).await;
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap()
+}
+
+async fn retry_delivery(scenario: ReceiptScenario) {
+    use ProviderState::*;
+
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let mut run = fixture["attempt"].clone();
+    run["run_attempt"] = json!(2);
+    let mut source = fixture["source"].clone();
+    source["data"]["node"]["workflowRun"]["runAttempt"] = json!(2);
+    let mut jobs = fixture["jobs"].clone();
+    jobs["jobs"][0]["run_attempt"] = json!(2);
+    let upload = &mut jobs["jobs"][0]["steps"][0];
+    upload["started_at"] = json!("2026-12-01T23:49:11Z");
+    upload["completed_at"] = json!("2026-12-01T23:49:13Z");
+    let bytes = archive(&fixture, "proved", b"original kernel result");
+    let artifact_digest = format!("sha256:{}", hash(&bytes));
+    let earlier = artifact_metadata(fixture["artifact"].clone(), &bytes);
+    let mut current = earlier.clone();
+    current["id"] = json!(ARTIFACT + 1);
+    current["name"] = json!("mathesis-proof-decision-4-2");
+    current["created_at"] = json!("2026-12-01T23:49:12Z");
+
+    let settings = receipt_settings();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let app = receipt_app(&settings, &origin).await;
+
+    let provider = Arc::new(Mutex::new(match scenario {
+        ReceiptScenario::TemporaryFailures => InstallationUnavailable,
+        ReceiptScenario::DeadlineBudget | ReceiptScenario::DeadlineExpiry => GraphqlGated,
+        ReceiptScenario::ArchivedRecovery => ExactFile,
+    }));
+    let graphql_gate = Arc::new(Semaphore::new(0));
+    let installation_calls = Arc::new(AtomicUsize::new(0));
+    let graphql_calls = Arc::new(AtomicUsize::new(0));
+    let archive_requests = Arc::new(AtomicUsize::new(0));
+    let set_provider = |state| *provider.lock().unwrap() = state;
+    let routes = Router::new()
+        .route(
+            "/app/installations/20/access_tokens",
+            post({
+                let provider = provider.clone();
+                let installation_calls = installation_calls.clone();
+                move || async move {
+                    installation_calls.fetch_add(1, Ordering::Relaxed);
+                    if *provider.lock().unwrap() == InstallationUnavailable {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"token": "mock-read-token"})),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/graphql",
+            post({
+                let provider = provider.clone();
+                let graphql_gate = graphql_gate.clone();
+                let graphql_calls = graphql_calls.clone();
+                let mut missing_file = source.clone();
+                missing_file["data"]["node"]["workflowRun"]["file"] = Value::Null;
+                let mut later_source = source.clone();
+                later_source["data"]["node"]["workflowRun"]["runAttempt"] = json!(3);
+                later_source["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
+                    json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
+                let suite_id = run["check_suite_node_id"].clone();
+                move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["authorization"], "Bearer mock-read-token");
+                    assert_eq!(body["variables"]["suite"], suite_id);
+                    let state = *provider.lock().unwrap();
+                    graphql_calls.fetch_add(1, Ordering::Relaxed);
+                    match state {
+                        GraphqlUnavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        GraphqlGated => {
+                            assert!(graphql_gate.acquire().await.is_err());
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        }
+                        ExactFile => Json(source).into_response(),
+                        LaterSourceWithArtifact => Json(later_source).into_response(),
+                        _ => Json(missing_file).into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/actions/runs/{RUN}"),
+            get({
+                let run = run.clone();
+                move || async move { Json(run) }
+            }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/2"),
+            get(move || async move { Json(run) }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/2/jobs"),
+            get(move || async move { Json(jobs) }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"),
+            get({
+                let provider = provider.clone();
+                move || async move {
+                    let artifacts = match *provider.lock().unwrap() {
+                        EarlierArtifact => vec![earlier],
+                        CurrentArtifact | LaterSourceWithArtifact => vec![earlier, current],
+                        _ => vec![],
+                    };
+                    Json(json!({"total_count": artifacts.len(), "artifacts": artifacts}))
+                }
+            }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/contents/lean/targets.json"),
+            get({
+                let registry = fixture["registry"].clone();
+                move |Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(query["ref"], BASE);
+                    Json(registry)
+                }
+            }),
+        )
+        .route(
+            &format!("/repos/{SLUG}/actions/artifacts/{{id}}/zip"),
+            get({
+                let archive_requests = archive_requests.clone();
+                let blob = format!("{origin}blob");
+                move |axum::extract::Path(id): axum::extract::Path<u64>| async move {
+                    archive_requests.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(id, ARTIFACT + 1, "earlier attempt's archive was selected");
+                    (StatusCode::FOUND, [("location", blob)])
+                }
+            }),
+        )
+        .route("/blob", get(move || async move { bytes }));
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, routes)
+            .with_graceful_shutdown(async { shutdown.await.unwrap() })
+            .await
+            .unwrap();
+    });
+
+    let mut problem = registration_document();
+    if scenario == ReceiptScenario::ArchivedRecovery {
+        problem.insert("number", 1_i64);
+    }
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_one(problem)
+        .await
+        .unwrap();
+    let binding = registration();
+    let key = doc! {"_id": Attempt { attempt: 2, ..attempt(&binding) }.key()};
+    let inbox = app.store.proof_attempts().await.unwrap();
+    let proofs = app.store.proof_records().await.unwrap();
+    let read_attempt = || async { inbox.find_one(key.clone()).await.unwrap().unwrap() };
+    let deliver = async |event: &Value| {
+        router(app.clone())
+            .oneshot(signed_request(&app, event))
+            .await
+            .unwrap()
+            .status()
+    };
+    let work = || crate::proofs::process_pending(&app);
+    let timed_work = || async {
+        let deadline = Duration::from_secs(2);
+        let started = Instant::now();
+        let calls = graphql_calls.load(Ordering::Relaxed);
+        assert_eq!(
+            crate::proofs::process_pending_with_timeout(&app, deadline)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(started.elapsed() >= deadline);
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), calls + 1);
+    };
+    let unverified = async |reason: &str, scheduled: i32| {
+        let saved = read_attempt().await;
+        assert_eq!(saved.get_str("receiptStatus").unwrap(), "unverified");
+        assert_eq!(saved.get_str("receiptReason").unwrap(), reason);
+        assert_eq!(
+            saved.get_i32("receiptClaims").unwrap_or_default(),
+            scheduled
+        );
+        assert!(!saved.contains_key("verifiedReceipt"));
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
+        saved
+    };
+    let release_backoff = async |saved: &Document| {
+        let due = *saved.get_datetime("receiptDueAt").unwrap();
+        assert!(due > DateTime::now());
+        assert!(due < *saved.get_datetime("expiresAt").unwrap());
+        assert_eq!(work().await.unwrap(), 0);
+        let mut lease = key.clone();
+        lease.insert("receiptDueAt", due);
+        let advanced = inbox
+            .update_one(lease, doc! {"$set": {"receiptDueAt": DateTime::now()}})
+            .await
+            .unwrap();
+        assert_eq!(advanced.modified_count, 1);
+    };
+
+    let completed = completed_event(2);
+    assert_eq!(deliver(&completed).await, StatusCode::ACCEPTED);
+    assert_eq!(graphql_calls.load(Ordering::Relaxed), 0);
+    let detail_path = format!("/api/v1/problems/{PROBLEM_ID}");
+    let history_path = format!("{detail_path}/proofs");
+    let unproved = json!({"status": "unproved", "proofs": [], "nextCursor": null});
+    if scenario == ReceiptScenario::DeadlineBudget {
+        for followups in 0..=5 {
+            timed_work().await;
+            assert_eq!(graphql_calls.load(Ordering::Relaxed), followups + 1);
+            let saved = unverified("verification_timed_out", followups as i32 + 1).await;
+            if followups < 5 {
+                release_backoff(&saved).await;
+            } else {
+                assert!(!saved.contains_key("receiptDueAt"));
+            }
+        }
+        assert_eq!(work().await.unwrap(), 0);
+        assert_eq!(installation_calls.load(Ordering::Relaxed), 6);
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 6);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+    } else if scenario == ReceiptScenario::DeadlineExpiry {
+        // Intake is still valid, but the next lease would extend past expiry.
+        let expires =
+            DateTime::from_millis(DateTime::now().timestamp_millis() + RECEIPT_LEASE_MS / 2);
+        assert_eq!(
+            inbox
+                .update_one(key.clone(), doc! {"$set": {"expiresAt": expires}})
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        timed_work().await;
+        let saved = unverified("verification_timed_out", 1).await;
+        assert!(!saved.contains_key("receiptDueAt"));
+        assert_eq!(*saved.get_datetime("expiresAt").unwrap(), expires);
+
+        // A stale due row may still exist before the TTL monitor removes it.
+        let past = DateTime::from_millis(DateTime::now().timestamp_millis() - 1);
+        assert_eq!(
+            inbox
+                .update_one(
+                    key.clone(),
+                    doc! {"$set": {"expiresAt": past, "receiptDueAt": past}}
+                )
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        assert_eq!(work().await.unwrap(), 0);
+        assert_eq!(installation_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+    } else if scenario == ReceiptScenario::ArchivedRecovery {
+        assert_eq!(work().await.unwrap(), 1);
+        let pending = unverified("artifact_unavailable", 1).await;
+        let captured = pending.get_document("workflowSource").unwrap();
+        let workflow = captured.get_document("workflowRun").unwrap();
+        assert_eq!(workflow.get_i64("runAttempt").unwrap(), 2);
+        assert_eq!(workflow.get_i64("databaseId").unwrap(), RUN as i64);
+        assert_eq!(
+            workflow
+                .get_document("file")
+                .unwrap()
+                .get_str("repositoryFileUrl")
+                .unwrap(),
+            format!("https://github.com/{SOURCE}/blob/{REVISION}/{PATH}")
+        );
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+        release_backoff(&pending).await;
+
+        // Reject the public insert after the worker verifies and saves the archive.
+        let publication_validation = async |level: &str| {
+            app.store
+                .db
+                .run_command(doc! {
+                    "collMod": proofs.name(), "validator": {"verdict": {"$ne": "proved"}},
+                    "validationLevel": level
+                })
+                .await
+                .unwrap();
+        };
+        publication_validation("strict").await;
+        set_provider(LaterSourceWithArtifact);
+        let error = work().await.unwrap_err();
+        assert_eq!(error.1, "database_unavailable");
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+        let saved = read_attempt().await;
+        assert_eq!(saved.get_document("workflowSource").unwrap(), captured);
+        assert_eq!(
+            saved.get_str("repositoryId").unwrap(),
+            REPOSITORY.to_string()
+        );
+        assert_ne!(saved.get_bool("receiptPublished").ok(), Some(true));
+        assert!(!saved.contains_key("expiresAt"));
+        let archived = saved.get_document("verifiedReceipt").unwrap();
+        let evidence = archived
+            .get_document("citation")
+            .unwrap()
+            .get_document("receiptEvidence")
+            .unwrap();
+        assert_eq!(
+            evidence.get_str("artifactId").unwrap(),
+            (ARTIFACT + 1).to_string()
+        );
+        assert_eq!(evidence.get_str("artifactDigest").unwrap(), artifact_digest);
+        assert_eq!(
+            format!(
+                "sha256:{}",
+                hash(archived.get_binary_generic("archive").unwrap())
+            ),
+            artifact_digest
+        );
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(receipt_json(&app, &history_path).await, unproved);
+        assert_eq!(work().await.unwrap(), 0);
+        publication_validation("off").await;
+
+        // Advance the persisted lease as if it elapsed while the service was down.
+        assert_eq!(
+            inbox
+                .update_one(
+                    key.clone(),
+                    doc! {"$set": {
+                        "receiptDueAt": DateTime::now(), "receiptClaims": RECEIPT_MAX_CLAIMS
+                    }}
+                )
+                .await
+                .unwrap()
+                .modified_count,
+            1
+        );
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        drop(app);
+
+        let restarted = receipt_app(&settings, &origin).await;
+        assert_eq!(crate::proofs::process_pending(&restarted).await.unwrap(), 1);
+        assert_eq!(crate::proofs::process_pending(&restarted).await.unwrap(), 0);
+        let published = restarted
+            .store
+            .proof_attempts()
+            .await
+            .unwrap()
+            .find_one(key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(published.get_bool("receiptPublished").unwrap());
+        assert!(!published.contains_key("receiptDueAt"));
+        assert_eq!(published.get_document("verifiedReceipt").unwrap(), archived);
+
+        let repo_url = format!("https://github.com/{SLUG}");
+        let detail = receipt_json(&restarted, &detail_path).await;
+        assert_eq!(detail["problemId"], PROBLEM_ID);
+        assert_eq!(detail["status"], "proved");
+        assert_eq!(detail["repository"]["id"], REPOSITORY.to_string());
+        assert_eq!(detail["repository"]["url"], repo_url);
+        let history = receipt_json(&restarted, &history_path).await;
+        assert_eq!(history["status"], "proved");
+        assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+        let proof = &history["proofs"][0];
+        assert_eq!(proof["verdict"], "proved");
+        assert_eq!(proof["proofSha"], HEAD);
+        assert_eq!(proof["proofUrl"], format!("{repo_url}/commit/{HEAD}"));
+        assert_eq!(proof["runId"], RUN.to_string());
+        assert_eq!(proof["runAttempt"], 2);
+        assert_eq!(
+            proof["runUrl"],
+            format!("{repo_url}/actions/runs/{RUN}/attempts/2")
+        );
+        assert_eq!(proof["pullRequestNumber"], "4");
+        assert_eq!(
+            proof["author"],
+            json!({"githubId": "234", "login": "fixture-author"})
+        );
+        for path in ["/api/v1/problems/1", "/api/v1/problems/1/proofs"] {
+            assert_eq!(
+                receipt_get(&restarted, path).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        restarted.store.db.drop().await.unwrap();
+        return;
+    } else {
+        for (index, (reason, next)) in [
+            (
+                "installation_read_temporarily_unavailable",
+                GraphqlUnavailable,
+            ),
+            ("github_temporarily_unavailable", MissingFile),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(work().await.unwrap(), 1);
+            release_backoff(&unverified(reason, index as i32 + 1).await).await;
+            set_provider(next);
+        }
+        assert_eq!(work().await.unwrap(), 1);
+        let pending_file = unverified("workflow_source_pending", 3).await;
+        assert!(!pending_file.contains_key("workflowSource"));
+        release_backoff(&pending_file).await;
+
+        set_provider(ExactFile);
+        assert_eq!(deliver(&progress_event(2)).await, StatusCode::ACCEPTED);
+        let capture = read_attempt().await;
+        let workflow = capture
+            .get_document("workflowSource")
+            .unwrap()
+            .get_document("workflowRun")
+            .unwrap();
+        assert_eq!(workflow.get_i64("runAttempt").unwrap(), 2);
+        assert_eq!(
+            workflow
+                .get_document("file")
+                .unwrap()
+                .get_str("repositoryFileUrl")
+                .unwrap(),
+            fixture["source"]["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"]
+                .as_str()
+                .unwrap()
+        );
+
+        // The same null live file now has a verified capture for this attempt.
+        set_provider(MissingFile);
+        assert_eq!(work().await.unwrap(), 1);
+        release_backoff(&unverified("artifact_unavailable", 4).await).await;
+        set_provider(EarlierArtifact);
+        assert_eq!(work().await.unwrap(), 1);
+        release_backoff(&unverified("artifact_unavailable", 5).await).await;
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 0);
+
+        set_provider(CurrentArtifact);
+        assert_eq!(work().await.unwrap(), 1);
+        let published = read_attempt().await;
+        let citation = published
+            .get_document("verifiedReceipt")
+            .unwrap()
+            .get_document("citation")
+            .unwrap();
+        assert_eq!(citation.get_i64("runAttempt").unwrap(), 2);
+        assert_eq!(citation.get_str("verdict").unwrap(), "proved");
+        let evidence = citation.get_document("receiptEvidence").unwrap();
+        assert_eq!(
+            evidence.get_str("artifactId").unwrap(),
+            (ARTIFACT + 1).to_string()
+        );
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
+        let history = receipt_json(&app, &history_path).await;
+        assert_eq!(history["status"], "proved");
+        assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+        assert_eq!(history["proofs"][0]["runAttempt"], 2);
+        assert!(!published.contains_key("receiptDueAt"));
+        assert_eq!(work().await.unwrap(), 0);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+    }
+    graphql_gate.close();
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    app.store.db.drop().await.unwrap();
+}
+
+async fn receipt_delivery(verdict: &str) {
+    let settings = receipt_settings();
     let mut app = Application::new(
         json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
         &settings,
@@ -362,14 +983,9 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         identity,
     );
     let archive = archive(&fixture, verdict, b"original kernel result");
-    let metadata = |fixture: &Value, bytes: &[u8]| {
-        let mut item = fixture["artifact"].clone();
-        item["size_in_bytes"] = json!(bytes.len());
-        item["digest"] = json!(format!("sha256:{}", hash(bytes)));
-        json!({"total_count": 1, "artifacts": [item]})
-    };
-    let later_metadata = metadata(&later, &later_archive);
-    let metadata = metadata(&fixture, &archive);
+    let listing = |fixture: &Value, bytes: &[u8]| json!({"total_count": 1, "artifacts": [artifact_metadata(fixture["artifact"].clone(), bytes)]});
+    let later_metadata = listing(&later, &later_archive);
+    let metadata = listing(&fixture, &archive);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -380,8 +996,8 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let (stop, shutdown) = tokio::sync::oneshot::channel();
     let blob = format!("{origin}blob");
     let later_blob = format!("{origin}later-blob");
-    let available = Arc::new(AtomicBool::new(false));
     let canonical_author_available = Arc::new(AtomicBool::new(false));
+    let wrong_archive = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
     let delay_token = Arc::new(AtomicBool::new(false));
     let token_requested = Arc::new(tokio::sync::Notify::new());
@@ -409,7 +1025,6 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         .route("/graphql", post({
             let response = fixture["source"].clone();
             let later_source = later["source"].clone();
-            let available = available.clone();
             let current_attempt = current_attempt.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
                 assert_eq!(headers["authorization"], "Bearer mock-read-token");
@@ -419,9 +1034,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
                         let mut response = response.clone();
                         let attempt = current_attempt.load(Ordering::Acquire);
                         response["data"]["node"]["workflowRun"]["runAttempt"] = json!(attempt);
-                        if !available.load(Ordering::Acquire) {
-                            response["data"]["node"]["workflowRun"]["file"] = Value::Null;
-                        } else if attempt == 2 {
+                        if attempt == 2 {
                             response["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
                                 json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
                         }
@@ -460,11 +1073,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/1/jobs"), get({
             let response = fixture["jobs"].clone();
-            let available = available.clone();
-            move || async move {
-                assert!(available.load(Ordering::Acquire));
-                Json(response)
-            }
+            move || async move { Json(response) }
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"), get(move || async move {
             Json(metadata)
@@ -488,7 +1097,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
                 Json(response)
             }
         }))
-        .route(&format!("/repos/{SLUG}/actions/artifacts/123456/zip"), get(move || async move {
+        .route(&format!("/repos/{SLUG}/actions/artifacts/{ARTIFACT}/zip"), get(move || async move {
             (StatusCode::FOUND, [("location", blob)])
         }))
         .route(&format!("/repos/{SLUG}/actions/artifacts/{LATER_ARTIFACT}/zip"), get(move || async move {
@@ -506,9 +1115,16 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
                 Json(response)
             }
         }))
-        .route("/blob", get(move |headers: HeaderMap| async move {
-            assert!(!headers.contains_key("authorization"));
-            archive
+        .route("/blob", get({
+            let wrong_archive = wrong_archive.clone();
+            move |headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                let mut bytes = archive;
+                if wrong_archive.load(Ordering::Acquire) {
+                    bytes[0] ^= 1;
+                }
+                bytes
+            }
         }))
         .route("/later-blob", get(move |headers: HeaderMap| async move {
             assert!(!headers.contains_key("authorization"));
@@ -529,27 +1145,8 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         .insert_one(registration_document())
         .await
         .unwrap();
-    let completed = json!({
-        "action": "completed", "installation": {"id": 20}, "repository": {"id": REPOSITORY},
-        "workflow_run": {"id": RUN, "run_attempt": 1, "workflow_id": WORKFLOW, "repository": {"id": REPOSITORY},
-            "status": "completed", "conclusion": "success", "path": PATH, "event": "pull_request"}
-    });
-    let send_event = |event: &Value| {
-        let body = event.to_string();
-        let signature = hmac::sign(app.github_webhook_key.as_ref().unwrap(), body.as_bytes());
-        let signature: String = signature
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        router(app.clone()).oneshot(
-            Request::post("/api/github/webhook")
-                .header("x-github-event", "workflow_run")
-                .header("x-hub-signature-256", format!("sha256={signature}"))
-                .body(Body::from(body))
-                .unwrap(),
-        )
-    };
+    let completed = completed_event(1);
+    let send_event = |event: &Value| router(app.clone()).oneshot(signed_request(&app, event));
     let deliver_and_verify = || async {
         let response = send_event(&completed).await.unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
@@ -590,93 +1187,86 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     check_verdict("unproved").await;
     let inbox = app.store.proof_attempts().await.unwrap();
     let key = doc! {"_id": attempt(&binding).key()};
-    let pending_reason = || async {
-        assert_eq!(history().await["status"], "unproved");
-        inbox
-            .find_one(key.clone())
-            .await
-            .unwrap()
-            .unwrap()
-            .get_str("receiptReason")
-            .unwrap()
-            .to_owned()
+    let assert_uncredited = async |reason: &str| {
+        let terminal = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        assert_eq!(terminal.get_str("receiptStatus").unwrap(), "unverified");
+        assert_eq!(terminal.get_str("receiptReason").unwrap(), reason);
+        assert!(!terminal.contains_key("receiptDueAt"));
+        assert!(!terminal.contains_key("verifiedReceipt"));
+        assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 0);
+        let public = history().await;
+        assert_eq!(public["status"], "unproved");
+        assert_eq!(public["proofs"], json!([]));
     };
-    if delayed {
-        available.store(true, Ordering::Release);
-        let mut progress = completed.clone();
-        progress["action"] = json!("in_progress");
-        progress["workflow_run"]["status"] = json!("in_progress");
-        progress["workflow_run"]["conclusion"] = Value::Null;
-        let mut unrelated = progress.clone();
-        unrelated["workflow_run"]["path"] = json!(".github/workflows/build.yml");
-        assert_eq!(
-            send_event(&unrelated).await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
-        assert!(inbox.find_one(key.clone()).await.unwrap().is_none());
-        assert_eq!(
-            send_event(&progress).await.unwrap().status(),
-            StatusCode::ACCEPTED
-        );
-        let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
-        let source = saved.get_document("workflowSource").unwrap().clone();
-        assert!(!saved.contains_key("receiptStatus"));
-        assert_eq!(history().await["status"], "unproved");
+    let progress = progress_event(1);
+    let mut unrelated = progress.clone();
+    unrelated["workflow_run"]["path"] = json!(".github/workflows/build.yml");
+    assert_eq!(
+        send_event(&unrelated).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(inbox.find_one(key.clone()).await.unwrap().is_none());
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
+    let source = saved.get_document("workflowSource").unwrap().clone();
+    assert!(!saved.contains_key("receiptStatus"));
+    assert_eq!(history().await["status"], "unproved");
 
-        current_attempt.store(2, Ordering::Release);
-        let mut failed = completed.clone();
-        failed["workflow_run"]["run_attempt"] = json!(2);
-        failed["workflow_run"]["conclusion"] = json!("failure");
-        assert_eq!(
-            send_event(&failed).await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
-        let mut second_attempt = attempt(&binding);
-        second_attempt.attempt = 2;
-        assert_eq!(
-            process(&app, &second_attempt, None).await.unwrap().reason,
-            Some("run_not_successful")
-        );
-        assert_eq!(history().await["status"], "unproved");
+    current_attempt.store(2, Ordering::Release);
+    let mut failed = completed.clone();
+    failed["workflow_run"]["run_attempt"] = json!(2);
+    failed["workflow_run"]["conclusion"] = json!("failure");
+    assert_eq!(
+        send_event(&failed).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let mut second_attempt = attempt(&binding);
+    second_attempt.attempt = 2;
+    assert_eq!(
+        process(&app, &second_attempt, None).await.unwrap().reason,
+        Some("run_not_successful")
+    );
+    assert_eq!(history().await["status"], "unproved");
 
-        inbox
-            .update_one(key.clone(), doc! {"$unset": {"workflowSource": ""}})
-            .await
-            .unwrap();
-        assert_eq!(
-            send_event(&progress).await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "workflow_source_unavailable");
-        let mut conflicting = source.clone();
-        conflicting
-            .get_document_mut("workflowRun")
-            .unwrap()
-            .get_document_mut("file")
-            .unwrap()
-            .insert("repositoryFileUrl", "invalid");
-        inbox
-            .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
-            .await
-            .unwrap();
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "workflow_source_mismatch");
-        inbox
-            .update_one(key.clone(), doc! {"$set": {"workflowSource": source}})
-            .await
-            .unwrap();
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
-    } else {
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "workflow_source_unavailable");
-        available.store(true, Ordering::Release);
-        deliver_and_verify().await;
-        assert_eq!(pending_reason().await, "canonical_pull_request_mismatch");
-    }
+    inbox
+        .update_one(key.clone(), doc! {"$unset": {"workflowSource": ""}})
+        .await
+        .unwrap();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    deliver_and_verify().await;
+    assert_uncredited("workflow_source_unavailable").await;
+    let mut conflicting = source.clone();
+    conflicting
+        .get_document_mut("workflowRun")
+        .unwrap()
+        .get_document_mut("file")
+        .unwrap()
+        .insert("repositoryFileUrl", "invalid");
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
+        .await
+        .unwrap();
+    deliver_and_verify().await;
+    assert_uncredited("workflow_source_mismatch").await;
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"workflowSource": source}})
+        .await
+        .unwrap();
+    deliver_and_verify().await;
+    assert_uncredited("canonical_pull_request_mismatch").await;
 
     canonical_author_available.store(true, Ordering::Release);
+    wrong_archive.store(true, Ordering::Release);
+    deliver_and_verify().await;
+    assert_uncredited("artifact_digest_mismatch").await;
+    wrong_archive.store(false, Ordering::Release);
+
     if verdict == "disproved" {
         // Old deployments cached a verified negative receipt without a public record.
         inbox
@@ -713,7 +1303,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     };
     let (processed, ()) = tokio::join!(verify, unblock);
     assert_eq!(processed.unwrap(), 1);
-    deliver_and_verify().await;
+    check_verdict(verdict).await;
     let public = history().await;
     assert_eq!(public["status"], verdict);
     assert_eq!(public["proofs"][0]["verdict"], verdict);
@@ -736,6 +1326,8 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap(),
         1
     );
+    deliver_and_verify().await;
+    assert_eq!(history().await, public);
 
     let mut failed = completed.clone();
     failed["workflow_run"]["run_attempt"] = json!(2);
@@ -799,7 +1391,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     let outcome = publish_receipt(&app, &duplicate, duplicate_citation)
         .await
         .unwrap();
-    save_receipt_status(inbox, duplicate_key.clone(), outcome)
+    save_receipt_status(inbox, duplicate_key.clone(), outcome, false)
         .await
         .unwrap();
     assert_eq!(history().await, settled);
@@ -816,7 +1408,10 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         .unwrap();
     let unverified = process(&app, &duplicate, None).await.unwrap();
     assert_eq!(unverified.status, "unverified");
-    assert_eq!(unverified.reason, Some("installation_read_unavailable"));
+    assert_eq!(
+        unverified.reason,
+        Some("installation_read_temporarily_unavailable")
+    );
 
     app.store.db.drop().await.unwrap();
 }
