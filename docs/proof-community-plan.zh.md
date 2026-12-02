@@ -2,7 +2,7 @@
 
 管理员发布一道有明确数学含义的 Lean 命题，系统分配永久题号，并在 `lean4human` 组织下准备一个可直接提交证明的公开仓库。任何人都能在题库里找到它，用自己的 GitHub 账号提交 PR。CI 验证命题或其否定后，网站展示「已证明」或「已否证」及原始运行，并按 PR 作者的 GitHub 身份关联贡献。
 
-首版用一条已知反例走通发布和建仓。生产服务已发放旧版题号 `L4H-000001`；该仓标记为集成测试。新题仓名的格式与引用方式见下节。[开发路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [测试仓](https://github.com/lean4human/problem-000001)
+生产集成试点用已知的自然数恒等式验证发号、模板建仓及重送。[开发路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [试点仓](https://github.com/lean4human/L4H-20261202-155852-F922-AddingZeroPreservesEveryNat)
 
 ## 参与者会看到什么
 
@@ -13,8 +13,6 @@
 | 账户 | 参与者 | 使用现有 NyxID 登录，选择「绑定 GitHub」，授权后看到自己的 GitHub 用户名，以及哪些 PR 的哪次提交通过了证明验证。允许先做题后绑定。 |
 | 管理员发布页 | 指定发布组织的现任 NyxID 管理员 | 填标题、数学陈述和来源，录入带必要 imports、定义、量词的 Lean 目标，保存草稿、预览、发布。发布后看到题号、建仓进度和具体失败步骤。 |
 | 证明记录 | 所有读者 | 已证明题链接到通过验证的确切提交、对应 PR 和 CI 运行，标明 GitHub 提交者、命题版本和验证时间。 |
-
-首个生产试点按正 64 位整数递增发号，显示时在 `L4H-` 后补足六位，仓库使用 `problem-` 加相同数字。生产试点从这个序列分配了 1。已有号码和仓库仍能作为引用入口。[旧版编号及跨越六位的实测](https://github.com/the-omega-institute/lean4human/issues/5#issuecomment-7333118806)
 
 ## 一题一仓，如何编号和引用
 
