@@ -237,7 +237,9 @@ function ProblemArticle({ number, locale }: { number?: string; locale: Locale })
       <aside className="problem-sidebar">
         <section>
           <h2>{t.participate}</h2>
-          <a className="catalog-primary" href={problem.repository.proofUrl}>{t.proofFile}<ArrowUpRight size={16} aria-hidden="true" /></a>
+          <a className="catalog-primary" href={problem.repository.contributionUrl ?? problem.repository.proofUrl}>
+            {problem.repository.contributionUrl ? t.contributeProof : t.proofFile}<ArrowUpRight size={16} aria-hidden="true" />
+          </a>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
         </section>

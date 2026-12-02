@@ -1,0 +1,692 @@
+use super::github::{decode, valid_sha, Failure, FailureCode, Repository, Session, TEMPLATE};
+use super::VerifiedRepository;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::{RequestBuilder, StatusCode};
+use ring::digest::{digest, SHA256};
+use serde::Serialize;
+use serde_json::{json, Value};
+use url::Url;
+
+const REGISTRY: &str = "lean/targets.json";
+const ANSWERS: [&str; 2] = [
+    ".chrono-harness/template-answers.yml",
+    "lean/engineering/.chrono-harness/template-answers.yml",
+];
+const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
+// SHA-256 of the two workflows emitted by paper-init at CHECKER.
+const WORKFLOWS: [(&str, &str); 2] = [
+    (
+        PROOF_WORKFLOW,
+        "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
+    ),
+    (
+        ".github/workflows/paper-publish.yml",
+        "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
+    ),
+];
+const WORKSPACE: FailureCode = FailureCode::TargetWorkspaceConflict;
+const ADMISSION: FailureCode = FailureCode::TargetAdmissionConflict;
+const READ: FailureCode = FailureCode::TargetReadUnavailable;
+const MAX_RECORD: usize = 512 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Target {
+    id: String,
+    digest: String,
+    baseline_sha: String,
+    source_path: String,
+    proof_path: String,
+    contribution_url: String,
+    admission_pull_request: u64,
+    elaboration_run_id: u64,
+    elaboration_run_attempt: u64,
+}
+
+pub(super) async fn initialize_or_read(
+    session: &Session<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    frozen_lean: &str,
+) -> Result<Option<Target>, Failure> {
+    if repository.default_branch != verified.default_branch
+        || repository.default_branch != "main"
+        || !valid_sha(&verified.initial_commit_sha)
+    {
+        return Err(WORKSPACE.into());
+    }
+    let initial = &verified.initial_commit_sha;
+    let initial_bytes = file(session, repository, REGISTRY, initial).await?;
+    let mut rebound = workspace_registry(&initial_bytes, TEMPLATE, &repository.default_branch)?;
+    let empty = rebound["targets"]
+        .as_object()
+        .is_some_and(|rows| rows.is_empty());
+    require(
+        empty && rebound.get("primary").is_none() && rebound["auto_merge"] == false,
+        WORKSPACE,
+    )?;
+    rebound["repository"] = json!(repository.full_name);
+    let mut head = session.initial_commit(repository).await?.sha;
+    if head == *initial {
+        for directory in ["lean/targets", "lean/preparation", "lean/proofs"] {
+            let response = session
+                .target_read(repository, &format!("contents/{directory}"))
+                .query(&[("ref", initial)])
+                .send()
+                .await
+                .map_err(|_| READ)?;
+            if response.status() != StatusCode::NOT_FOUND {
+                let _: Value = decode(response, StatusCode::OK, READ).await?;
+                return Err(WORKSPACE.into());
+            }
+        }
+        let mut contents = serde_json::to_vec_pretty(&rebound).map_err(|_| WORKSPACE)?;
+        contents.push(b'\n');
+        let mut additions = vec![addition(REGISTRY, contents)];
+        for path in ANSWERS {
+            let original = file(session, repository, path, initial).await?;
+            additions.push(addition(
+                path,
+                rebind_answers(&original, &repository.full_name)?,
+            ));
+        }
+        session
+            .commit_target_identity(repository, initial, additions)
+            .await?;
+        head = session.initial_commit(repository).await?.sha;
+        require(
+            head != *initial,
+            FailureCode::TargetInitializationUnconfirmed,
+        )?;
+    }
+    let registry = workspace_registry(
+        &file(session, repository, REGISTRY, &head).await?,
+        &repository.full_name,
+        &repository.default_branch,
+    )?;
+    // A successful write response alone does not confirm the workspace at the branch.
+    require(
+        ancestor(session, repository, initial, &head).await?,
+        WORKSPACE,
+    )?;
+    for path in ANSWERS {
+        let original = file(session, repository, path, initial).await?;
+        require(
+            file(session, repository, path, &head).await?
+                == rebind_answers(&original, &repository.full_name)?,
+            WORKSPACE,
+        )?;
+    }
+    require(
+        registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
+        WORKSPACE,
+    )?;
+    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
+    let Some((id, entry)) = rows.iter().next() else {
+        require(registry.get("primary").is_none(), WORKSPACE)?;
+        return Ok(None);
+    };
+    require(rows.len() == 1, WORKSPACE)?;
+    require(
+        component(id) && registry.get("primary").is_none_or(|primary| primary == id),
+        WORKSPACE,
+    )?;
+    match entry["state"].as_str() {
+        Some("preparing") => return Ok(None),
+        Some("ready") => {}
+        _ => return Err(ADMISSION.into()),
+    }
+    require(entry["kind"] == "open-question", ADMISSION)?;
+    let path = format!("lean/targets/{id}/Target.lean");
+    let lean = file(session, repository, &path, &head).await?;
+    require(
+        lean == frozen_lean.as_bytes(),
+        FailureCode::TargetPropositionMismatch,
+    )?;
+    let target_hash = sha256(&lean);
+    require(entry["target_digest"] == target_hash, ADMISSION)?;
+
+    let Some(run) = read_elaboration(
+        session,
+        repository,
+        &head,
+        id,
+        &target_hash,
+        &registry["environment"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let pull = read_owner_admission(session, repository, &head, id, &registry, &lean).await?;
+    let branch = provider_json(session.target_read(repository, "branches/main")).await?;
+    require(
+        branch["protected"] == true && branch["commit"]["sha"] == head,
+        ADMISSION,
+    )?;
+    let proof_path = format!("lean/proofs/{id}/Solution.lean");
+    let root = crate::problems::repository_url(&verified.url).ok_or(WORKSPACE)?;
+    let mut contribution_url = Url::parse(
+        &crate::problems::github_link(&root, ["new", &repository.default_branch])
+            .map_err(|_| WORKSPACE)?,
+    )
+    .map_err(|_| WORKSPACE)?;
+    contribution_url
+        .query_pairs_mut()
+        .append_pair("filename", &proof_path);
+
+    Ok(Some(Target {
+        id: id.clone(),
+        digest: target_hash,
+        baseline_sha: head,
+        source_path: path,
+        proof_path,
+        contribution_url: contribution_url.into(),
+        admission_pull_request: pull,
+        elaboration_run_id: run.0,
+        elaboration_run_attempt: run.1,
+    }))
+}
+
+fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Value, Failure> {
+    let registry: Value = serde_json::from_slice(bytes).map_err(|_| WORKSPACE)?;
+    let keys = registry.as_object().ok_or(WORKSPACE)?.keys();
+    require(
+        keys.into_iter().all(|key| {
+            matches!(
+                key.as_str(),
+                "schema"
+                    | "repository"
+                    | "branch"
+                    | "harness_revision"
+                    | "auto_merge"
+                    | "environment"
+                    | "primary"
+                    | "targets"
+            )
+        }) && registry["schema"] == "mathesis.paper-targets.v1"
+            && registry["repository"] == repository
+            && registry["branch"] == branch
+            && registry["harness_revision"] == CHECKER
+            && registry["environment"].is_object(),
+        WORKSPACE,
+    )?;
+    Ok(registry)
+}
+
+fn rebind_answers(bytes: &[u8], repo: &str) -> Result<Vec<u8>, Failure> {
+    let text = std::str::from_utf8(bytes).map_err(|_| WORKSPACE)?;
+    let mut result = String::with_capacity(text.len());
+    let mut count = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(value) = line.strip_prefix("repository: ") {
+            let value = value.trim_end_matches(['\r', '\n']);
+            let quoted = value.starts_with('"') && value.ends_with('"');
+            if value.trim_matches('"') != TEMPLATE || (!quoted && value != TEMPLATE) {
+                return Err(WORKSPACE.into());
+            }
+            result.push_str("repository: ");
+            if quoted {
+                result.push('"');
+            }
+            result.push_str(repo);
+            if quoted {
+                result.push('"');
+            }
+            result.push_str(&line["repository: ".len() + value.len()..]);
+            count += 1;
+        } else {
+            result.push_str(line);
+        }
+    }
+    require(count == 1, WORKSPACE)?;
+    Ok(result.into_bytes())
+}
+
+fn addition(path: &str, bytes: Vec<u8>) -> Value {
+    json!({"path":path,"contents":STANDARD.encode(bytes)})
+}
+
+async fn read_owner_admission(
+    session: &Session<'_>,
+    repo: &Repository,
+    head: &str,
+    id: &str,
+    registry: &Value,
+    lean: &[u8],
+) -> Result<u64, Failure> {
+    let entry = &registry["targets"][id];
+    let mut scope = entry["review"].as_object().cloned().ok_or(ADMISSION)?;
+    let evidence = scope.remove("evidence").ok_or(ADMISSION)?;
+    let number = positive(&evidence["owner_pull_request"])?;
+    let pr_path = format!("pulls/{number}");
+    let pr = public_json(session, repo, &pr_path).await?;
+    let actor = pr["merged_by"]["login"]
+        .as_str()
+        .filter(|name| component(name))
+        .ok_or(ADMISSION)?;
+    let actor_id = positive(&pr["merged_by"]["id"])?;
+    let merge = commit_sha(&pr["merge_commit_sha"])?;
+    let pr_head = commit_sha(&pr["head"]["sha"])?;
+    require(
+        pr["merged"] == true
+            && pr["number"] == number
+            && pr["base"]["repo"]["id"] == repo.id
+            && pr["base"]["repo"]["full_name"] == repo.full_name
+            && pr["base"]["ref"] == repo.default_branch
+            && pr["merged_by"]["type"] == "User"
+            && ancestor(session, repo, merge, head).await?,
+        ADMISSION,
+    )?;
+    let permission =
+        provider_json(session.target_read(repo, &format!("collaborators/{actor}/permission")))
+            .await?;
+    require(
+        permission["user"]["id"] == actor_id
+            && permission["user"]["login"] == actor
+            && (matches!(
+                permission["permission"].as_str(),
+                Some("admin" | "maintain")
+            ) || permission["permission"] == "write" && permission["role_name"] == "maintain"),
+        ADMISSION,
+    )?;
+    let original = workspace_registry(
+        &file(session, repo, REGISTRY, pr_head).await?,
+        &repo.full_name,
+        &repo.default_branch,
+    )?;
+    require(
+        ["kind", "state", "source", "target_digest", "review"]
+            .iter()
+            .all(|key| original["targets"][id][*key] == entry[*key])
+            && original["environment"] == registry["environment"],
+        ADMISSION,
+    )?;
+
+    let proposal_path = format!("lean/preparation/{id}/proposal.json");
+    let audit_path = format!("lean/preparation/{id}/audit.json");
+    let files = public_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
+    let files = files.as_array().ok_or(ADMISSION)?;
+    for path in [
+        REGISTRY,
+        &proposal_path,
+        &audit_path,
+        &format!("lean/targets/{id}/Target.lean"),
+    ] {
+        require(
+            files.iter().any(|row| {
+                row["filename"] == path
+                    && matches!(row["status"].as_str(), Some("added" | "modified"))
+            }),
+            ADMISSION,
+        )?;
+    }
+    let mut packets = Vec::new();
+    for (path, key) in [
+        (&proposal_path, "proposal_sha256"),
+        (&audit_path, "audit_sha256"),
+    ] {
+        let bytes = file(session, repo, path, pr_head).await?;
+        require(
+            evidence[key] == sha256(&bytes) && bytes == file(session, repo, path, head).await?,
+            ADMISSION,
+        )?;
+        let record: Value = serde_json::from_slice(&bytes).map_err(|_| ADMISSION)?;
+        packets.push(record);
+    }
+    let proposal = &packets[0];
+    let audit = &packets[1];
+    let canonical_proposal = format!(
+        "{}\n",
+        serde_json::to_string_pretty(proposal).map_err(|_| ADMISSION)?
+    );
+    let source = &entry["source"];
+    let source_sha = commit_sha(&source["revision"])?;
+    let source_path = source["path"]
+        .as_str()
+        .filter(|path| path.split('/').all(component))
+        .ok_or(ADMISSION)?;
+    let source_hash = sha256(&file(session, repo, source_path, source_sha).await?);
+    let producer = scope
+        .get("preparer")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ADMISSION)?;
+    let reviewer = scope
+        .get("reviewer")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ADMISSION)?;
+    require(
+        ancestor(session, repo, source_sha, head).await?
+            && source["sha256"] == source_hash
+            && scope["source_sha256"] == source_hash
+            && scope["target_digest"] == entry["target_digest"]
+            && proposal["schema"] == "mathesis.paper-target-proposal.v1"
+            && proposal["repository"] == repo.full_name
+            && proposal["target_id"] == id
+            && proposal["source"] == *source
+            && proposal["source_digest"] == source_hash
+            && proposal["kind"] == entry["kind"]
+            && proposal["environment"] == registry["environment"]
+            && proposal["target"]["state"] == "preparing"
+            && proposal["target"]["target_digest"] == entry["target_digest"]
+            && proposal["target"]["lean"]
+                .as_str()
+                .is_some_and(|text| text.as_bytes() == lean)
+            && proposal["producer_operation"] == producer
+            && audit["schema"] == "mathesis.paper-target-audit.v1"
+            && audit["repository"] == repo.full_name
+            && audit["target_id"] == id
+            && audit["source_digest"] == source_hash
+            && audit["proposal_digest"] == sha256(canonical_proposal.as_bytes())
+            && proposal["review_scope"] == json!(scope)
+            && audit["reviewer_operation"] == reviewer
+            && reviewer != producer
+            && audit["disposition"] == "supported"
+            && audit["omitted_source_clauses"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+        ADMISSION,
+    )?;
+    Ok(number)
+}
+
+async fn read_elaboration(
+    session: &Session<'_>,
+    repo: &Repository,
+    head: &str,
+    target: &str,
+    target_hash: &str,
+    environment: &Value,
+) -> Result<Option<(u64, u64)>, Failure> {
+    let tag = format!("paper-elaboration-{head}");
+    let response = session
+        .public_repository_read(repo, &format!("releases/tags/{tag}"))
+        .send()
+        .await
+        .map_err(|_| READ)?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let release: Value = decode(response, StatusCode::OK, READ).await?;
+    require(
+        release["tag_name"] == tag
+            && release["target_commitish"] == head
+            && release["draft"] == false
+            && actions_bot(&release["author"]),
+        ADMISSION,
+    )?;
+    let admission = asset(session, repo, &release, "admission.json").await?;
+    let elaboration = asset(session, repo, &release, "elaboration.json").await?;
+    let record: Value = serde_json::from_slice(&admission).map_err(|_| ADMISSION)?;
+    let execution = &record["execution"];
+    let run_id = positive(&execution["run_id"])?;
+    let attempt = positive(&execution["run_attempt"])?;
+    let workflow = positive(&execution["workflow_id"])?;
+    let detail: Value = serde_json::from_slice(&elaboration).map_err(|_| ADMISSION)?;
+    let run_url = format!(
+        "https://github.com/{}/actions/runs/{run_id}",
+        repo.full_name
+    );
+    require(
+        record["schema"] == "mathesis.paper-elaboration-evidence.v1"
+            && record["repository"] == repo.full_name
+            && record["revision"] == head
+            && record["harness_revision"] == CHECKER
+            && record["elaboration_sha256"] == sha256(&elaboration)
+            && execution["run_url"] == run_url
+            && execution["artifact_digest"]
+                .as_str()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .is_some_and(sha256_string)
+            && detail["schema"] == "mathesis.target-elaboration.v1"
+            && detail["closed_prop_guard"] == true
+            && detail["environment"] == *environment
+            && detail["targets"] == json!({target: target_hash}),
+        ADMISSION,
+    )?;
+    for (path, expected_hash) in WORKFLOWS {
+        require(
+            sha256(&file(session, repo, path, head).await?) == expected_hash,
+            ADMISSION,
+        )?;
+    }
+    for environment_file in ["lake-manifest.json", "lakefile.toml", "lean-toolchain"] {
+        let path = format!("lean/environment/{environment_file}");
+        require(
+            detail["environment_files"][environment_file]
+                == sha256(&file(session, repo, &path, head).await?),
+            ADMISSION,
+        )?;
+    }
+    let run_path = format!("actions/runs/{run_id}/attempts/{attempt}");
+    let run = public_json(session, repo, &run_path).await?;
+    require(
+        run["id"] == run_id
+            && run["run_attempt"] == attempt
+            && run["workflow_id"] == workflow
+            && run["repository"]["id"] == repo.id
+            && run["head_repository"]["id"] == repo.id
+            && run["head_sha"] == head
+            && run["head_branch"] == repo.default_branch
+            && run["html_url"] == run_url
+            && run["path"] == PROOF_WORKFLOW
+            && run["status"] == "completed"
+            && run["conclusion"] == "success"
+            && matches!(run["event"].as_str(), Some("push" | "workflow_dispatch")),
+        ADMISSION,
+    )?;
+    let jobs = public_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
+    require(
+        jobs["jobs"].as_array().is_some_and(|rows| {
+            rows.iter().any(|job| {
+                job["name"] == "Paper contribution checks"
+                    && job["conclusion"] == "success"
+                    && job["steps"].as_array().is_some_and(|steps| {
+                        [
+                            "Extract target statements for maintenance validation",
+                            "Preserve actual inputs and receipts",
+                        ]
+                        .into_iter()
+                        .all(|name| {
+                            steps
+                                .iter()
+                                .any(|step| step["name"] == name && step["conclusion"] == "success")
+                        })
+                    })
+            })
+        }),
+        ADMISSION,
+    )?;
+    // The publisher preserves the original bytes beyond GitHub's artifact retention.
+    // Check the provider's artifact binding whenever the original is still listed.
+    let artifacts = public_json(
+        session,
+        repo,
+        &format!("actions/runs/{run_id}/artifacts?per_page=100"),
+    )
+    .await?;
+    let artifacts = artifacts["artifacts"].as_array().ok_or(ADMISSION)?;
+    let artifact_name = format!("paper-proof-catalog-{attempt}");
+    let mut matching = artifacts.iter().filter(|row| row["name"] == artifact_name);
+    if let Some(artifact) = matching.next() {
+        require(
+            matching.next().is_none()
+                && artifact["digest"] == execution["artifact_digest"]
+                && artifact["workflow_run"]["id"] == run_id
+                && artifact["workflow_run"]["head_sha"] == head
+                && artifact["workflow_run"]["repository_id"] == repo.id,
+            ADMISSION,
+        )?;
+    }
+    Ok(Some((run_id, attempt)))
+}
+
+async fn asset(
+    session: &Session<'_>,
+    repo: &Repository,
+    release: &Value,
+    name: &str,
+) -> Result<Vec<u8>, Failure> {
+    let rows = release["assets"].as_array().ok_or(ADMISSION)?;
+    let mut matching = rows.iter().filter(|asset| asset["name"] == name);
+    let asset = matching.next().ok_or(ADMISSION)?;
+    let id = positive(&asset["id"])?;
+    let size = positive(&asset["size"])?;
+    require(
+        matching.next().is_none() && actions_bot(&asset["uploader"]) && size <= MAX_RECORD as u64,
+        ADMISSION,
+    )?;
+    let response = session
+        .public_repository_read(repo, &format!("releases/assets/{id}"))
+        .headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/octet-stream"),
+        )]))
+        .send()
+        .await
+        .map_err(|_| READ)?;
+    let response = if response.status() == StatusCode::FOUND {
+        let url = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|raw| Url::parse(raw).ok())
+            .filter(|url| {
+                url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            .ok_or(ADMISSION)?;
+        session.public_request(url).send().await.map_err(|_| READ)?
+    } else {
+        response
+    };
+    let bytes = read_bytes(response, size as usize).await?;
+    require(
+        bytes.len() == size as usize && asset["digest"] == format!("sha256:{}", sha256(&bytes)),
+        ADMISSION,
+    )?;
+    Ok(bytes)
+}
+
+fn actions_bot(value: &Value) -> bool {
+    value["id"] == 41898282 && value["login"] == "github-actions[bot]" && value["type"] == "Bot"
+}
+
+async fn public_json(
+    session: &Session<'_>,
+    repo: &Repository,
+    path: &str,
+) -> Result<Value, Failure> {
+    provider_json(session.public_repository_read(repo, path)).await
+}
+
+async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {
+    decode(
+        request.send().await.map_err(|_| READ)?,
+        StatusCode::OK,
+        READ,
+    )
+    .await
+}
+
+async fn ancestor(
+    session: &Session<'_>,
+    repo: &Repository,
+    from: &str,
+    to: &str,
+) -> Result<bool, Failure> {
+    if from == to {
+        return Ok(true);
+    }
+    let path = format!("compare/{from}...{to}?per_page=1");
+    let comparison = provider_json(session.target_read(repo, &path)).await?;
+    Ok(comparison["merge_base_commit"]["sha"] == from)
+}
+
+async fn file(
+    session: &Session<'_>,
+    repo: &Repository,
+    path: &str,
+    revision: &str,
+) -> Result<Vec<u8>, Failure> {
+    let record = provider_json(
+        session
+            .target_read(repo, &format!("contents/{path}"))
+            .query(&[("ref", revision)]),
+    )
+    .await?;
+    require(
+        record["type"] == "file" && record["path"] == path && record["encoding"] == "base64",
+        READ,
+    )?;
+    let content = record["content"]
+        .as_str()
+        .filter(|value| value.len() <= 1_500_000)
+        .ok_or(READ)?;
+    let bytes = STANDARD
+        .decode(content.replace('\n', ""))
+        .map_err(|_| READ)?;
+    require(record["size"] == bytes.len(), READ)?;
+    Ok(bytes)
+}
+
+async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Failure> {
+    if response.status() != StatusCode::OK {
+        return decode(response, StatusCode::OK, READ).await;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| READ)? {
+        require(bytes.len() + chunk.len() <= limit, ADMISSION)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sha256_string(input: &str) -> bool {
+    input.len() == 64
+        && input
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn component(input: &str) -> bool {
+    !input.is_empty()
+        && !matches!(input, "." | "..")
+        && input
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+fn positive(field: &Value) -> Result<u64, Failure> {
+    field
+        .as_u64()
+        .filter(|number| *number > 0)
+        .ok_or_else(|| ADMISSION.into())
+}
+
+fn commit_sha(field: &Value) -> Result<&str, Failure> {
+    field
+        .as_str()
+        .filter(|value| valid_sha(value))
+        .ok_or_else(|| ADMISSION.into())
+}
+
+fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
+    if valid {
+        Ok(())
+    } else {
+        Err(failure.into())
+    }
+}

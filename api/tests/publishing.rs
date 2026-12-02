@@ -730,6 +730,47 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
     assert_eq!(partial["id"], recovered["id"]);
     assert_eq!(partial["number"], recovered["number"]);
     assert_eq!(partial["repository"], recovered["repository"]);
+    restarted
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .update_one(
+            doc! {"_id": ObjectId::parse_str(id).unwrap()},
+            doc! {"$set": {"provisioning.step": "awaiting_target"}},
+        )
+        .await
+        .unwrap();
+    {
+        let mut github = github_state.lock().await;
+        github
+            .target
+            .admit(draft["content"]["leanStatement"].as_str().unwrap());
+        github.target.publish_elaboration();
+    }
+    let ready = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+    assert_eq!(ready["stage"], "ready");
+    assert_eq!(ready["id"], id);
+    assert_eq!(ready["number"], recovered["number"]);
+    let detail = expect(&restarted, M::GET, &public, &anon, Value::Null, 200).await;
+    assert_eq!(detail["status"], "unproved");
+    assert_eq!(detail["leanStatement"], draft["content"]["leanStatement"]);
+    assert_eq!(detail["repository"]["contributionUrl"], format!(
+        "https://github.com/lean4human/{}/new/main?filename=lean%2Fproofs%2Fexample%2FSolution.lean",
+        github::NAME
+    ));
+    assert_eq!(
+        detail["repository"]["sourceUrl"],
+        format!(
+            "https://github.com/lean4human/{}/blob/{}/lean/targets/example/Target.lean",
+            github::NAME,
+            detail["target"]["baselineSha"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await,
+        ready
+    );
     assert_eq!(github_state.lock().await.generate_calls, 1);
     restarted.store.db.drop().await.unwrap();
 }

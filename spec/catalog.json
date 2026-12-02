@@ -107,7 +107,9 @@
         "Before generation, verify that the installation covers newly created repositories and grants Repository creation write and Contents read. Mint a token scoped to those permissions and Metadata read. Verify the public template and save its default-branch commit and tree alongside a creation identifier.",
         "After an ambiguous generation response, check the public repository identity and creation identifier, and verify the template ID whenever GitHub supplies it. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
         "Record the positive repository and App installation IDs as decimal strings and save the initial commit only when its tree matches the pinned template tree. A successfully checked repository stays in provisioning until the template's initialized target has been verified.",
-        "Before handing over to target initialization, configure an active JSON workflow_run webhook on the verified repository using a token restricted to that repository ID and Webhooks write. Deliver to the configured HTTPS portal at /api/github/webhook using the repository signing secret. Save the hook ID and recover an ambiguous response using the same publication's hook. An unrelated hook stays untouched. Public proof status requires a verified proved receipt."
+        "Before handing over to target initialization, configure an active JSON workflow_run webhook on the verified repository using a token restricted to that repository ID and Webhooks write. Deliver to the configured HTTPS portal at /api/github/webhook using the repository signing secret. Save the hook ID and recover an ambiguous response using the same publication's hook. An unrelated hook stays untouched. Public proof status requires a verified proved receipt.",
+        "After repository and webhook verification, bind the empty Mathesis registry and the two harness answer files in one GitHub commit. Use Contents write on only the verified repository ID and compare against the original branch head. Recover by reading the saved repository and its branch. Leave conflicting or populated workspaces untouched.",
+        "Keep an empty or preparing registry and a target awaiting its matching default-branch elaboration outside the public catalog. Adopt only a single admitted open question whose Target.lean bytes match the frozen Lean file. Bind the original source and audit packets, the owner maintenance PR and the pinned Mathesis elaboration to the exact repository and commit before persisting the target and ready stage together."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/6",
@@ -155,7 +157,7 @@
         "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
-        "Show the recorded provisioning step, verified repository links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready only after the template initializer has produced a validated target and the portal has read it back."
+        "Show the recorded provisioning step, verified repository links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the frozen Lean file."
       ],
       "requires": ["app/nyxid-account", "app/numbered-repository-provisioning"],
       "evidence": [
@@ -179,7 +181,7 @@
       "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by decimal problem number.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
-        "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the source and proof paths pinned to the baseline.",
+        "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline. Adopted targets link to creation of the solution file on the registered default branch.",
         "Report a proof only for a positive record that matches the registered installation and repository and the pinned target ID, digest and baseline SHA. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
       ],
       "evidence": [
