@@ -13,8 +13,8 @@
         "content": { "application/json": { "schema": { "type": "object" } } }
       },
       "responses": {
-        "202": { "description": "The target became ready, or the proof attempt or its verified source was durably recorded." },
-        "204": { "description": "The signed delivery required no change or lacked verifiable evidence." },
+        "202": { "description": "The publisher completion, proof attempt or verified proof source was durably recorded. Publisher target verification continues after acknowledgement." },
+        "204": { "description": "The signed delivery did not match an eligible event or required no change." },
         "400": { "description": "The signed workflow event was malformed or internally inconsistent." },
         "401": { "description": "The request signature was missing or invalid." },
         "413": { "description": "The request exceeds GitHub's webhook payload limit." },
