@@ -11,6 +11,7 @@ use mongodb::{
 use tokio::sync::OnceCell;
 
 const PROBLEMS: &str = "proofProblems";
+pub(crate) const PROOF_DUE_INDEX: &str = "proof_receipt_due";
 const ID_UNAVAILABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "problem_id_unavailable");
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
@@ -160,12 +161,21 @@ impl Store {
         self.proof_attempts
             .get_or_try_init(|| async {
                 let coll = self.durable_collection("proofWorkflowAttempts");
-                coll.create_index(
+                coll.create_indexes([
                     IndexModel::builder()
                         .keys(doc! {"expiresAt": 1})
                         .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
                         .build(),
-                )
+                    IndexModel::builder()
+                        .keys(doc! {"receiptDueAt": 1})
+                        .options(
+                            IndexOptions::builder()
+                                .name(PROOF_DUE_INDEX.to_owned())
+                                .sparse(true)
+                                .build(),
+                        )
+                        .build(),
+                ])
                 .await?;
                 Ok(coll)
             })

@@ -5,7 +5,10 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, serialize_to_document, DateTime, Document};
-use mongodb::{options::Collation, Collection};
+use mongodb::{
+    options::{Collation, Hint, ReturnDocument},
+    Collection,
+};
 use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,9 @@ mod receipt;
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
 const MAX_WORKFLOW_DEPTH: usize = 64;
 const INBOX_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
+const RECEIPT_BATCH_SIZE: usize = 8;
+const RECEIPT_LEASE_MS: i64 = 120_000;
+const RECEIPT_TIMEOUT: Duration = Duration::from_secs(75);
 const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
@@ -419,26 +425,16 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         });
     }
 
-    let problems = app.store.db.collection::<Document>("proofProblems");
-    let mut query = problems::ready();
-    query.insert("repository.id", repository_id.to_string());
-    let mut matches = problems.find(query).limit(2).await?;
-    let Some(problem) = matches.try_next().await? else {
+    let Some(problem) = ready_repository(&app, repository_id).await? else {
         return Ok(StatusCode::NO_CONTENT);
     };
-    if matches.try_next().await?.is_some() {
-        return Err(BAD_REGISTRY);
-    }
     let registration = Registration::read(&problem)?;
     if let Some(Object(installation)) = event.installation.as_ref() {
         if registration.installation_id != installation.id.to_string() {
             return Ok(StatusCode::NO_CONTENT);
         }
     }
-    let repository = problem
-        .get_document("repository")
-        .map_err(|_| BAD_REGISTRY)?;
-    let url = problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
+    let url = registered_repository_url(&problem)?;
     let attempt = receipt::Attempt {
         registration: &registration,
         slug: url.path().trim_start_matches('/'),
@@ -457,37 +453,198 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
             "workflow_source_capture_timed_out",
         )));
     }
-    store_attempt(&app, &attempt, run.workflow_id).await?;
-    if app.problem_provisioner.configured() {
-        // Leave time to acknowledge a GitHub delivery after saving its identity.
-        // A timeout leaves that identity available for redelivery and publisher replay.
-        let _ = tokio::time::timeout(
-            Duration::from_secs(6),
-            process(&app, &attempt, Some(run.workflow_id)),
-        )
-        .await;
-    }
+    // The signed payload can rule out unrelated workflows. The verifier
+    // still checks the exact run and its source using the installation API.
+    let queue = receipt::can_be_proof_workflow(run.path.as_deref(), run.event.as_deref());
+    store_attempt(&app, &attempt, run.workflow_id, queue).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn store_attempt(app: &App, attempt: &receipt::Attempt<'_>, workflow: u64) -> Result<()> {
+async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
+    let problems = app.store.db.collection::<Document>("proofProblems");
+    let mut query = problems::ready();
+    query.insert("repository.id", repository.to_string());
+    let mut rows = problems.find(query).limit(2).await?;
+    let first = rows.try_next().await?;
+    if first.is_some() && rows.try_next().await?.is_some() {
+        return Err(BAD_REGISTRY);
+    }
+    Ok(first)
+}
+
+fn registered_repository_url(problem: &Document) -> Result<url::Url> {
+    let repository = problem
+        .get_document("repository")
+        .map_err(|_| BAD_REGISTRY)?;
+    problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)
+}
+
+async fn store_attempt(
+    app: &App,
+    attempt: &receipt::Attempt<'_>,
+    workflow: u64,
+    queue: bool,
+) -> Result<()> {
     let received = DateTime::now();
-    let mut snapshot = attempt.inbox_binding();
+    let binding = attempt.inbox_binding();
+    let mut snapshot = binding.clone();
     snapshot.extend(doc! {
         "workflowId": workflow.to_string(),
         "receivedAt": received,
         "expiresAt": DateTime::from_millis(received.timestamp_millis() + INBOX_RETENTION_MS)
     });
-    app.store
-        .proof_attempts()
-        .await?
-        .update_one(
-            doc! { "_id": attempt.key() },
-            doc! { "$setOnInsert": snapshot },
-        )
+    if queue {
+        snapshot.insert("receiptDueAt", received);
+    }
+    let inbox = app.store.proof_attempts().await?;
+    let key = doc! {"_id": attempt.key()};
+    let stored = inbox
+        .update_one(key.clone(), doc! {"$setOnInsert": snapshot})
         .upsert(true)
         .await?;
+    if !queue {
+        return Ok(());
+    }
+    if stored.upserted_id.is_some() {
+        app.proof_wakeup.notify_one();
+        return Ok(());
+    }
+    // An in-progress delivery or earlier replay may have created the row.
+    // Redelivery can retry an unverified outcome once the worker releases it.
+    let mut registered = key;
+    registered.extend(binding);
+    registered.extend(doc! {
+        "workflowId": workflow.to_string(),
+        "expiresAt": {"$gt": received},
+    });
+    let mut available = registered.clone();
+    available.extend(doc! {
+        "receiptDueAt": {"$exists": false},
+        "receiptStatus": {"$ne": "proved"},
+        "receiptPublished": {"$ne": true},
+    });
+    let queued = inbox
+        .update_one(available, doc! {"$set": {"receiptDueAt": received}})
+        .await?;
+    if queued.modified_count == 1 {
+        app.proof_wakeup.notify_one();
+        return Ok(());
+    }
+    // A concurrent intake or worker may already have queued or checked it.
+    // Read the durable state before acknowledging a write that changed nothing.
+    registered.insert(
+        "$or",
+        [
+            doc! {"receiptDueAt": {"$exists": true}},
+            doc! {"receiptStatus": {"$in": ["proved", "unverified"]}},
+            doc! {"receiptPublished": true},
+        ],
+    );
+    if inbox
+        .find_one(registered)
+        .projection(doc! {"_id": 1})
+        .await?
+        .is_none()
+    {
+        return Err(CHANGED);
+    }
     Ok(())
+}
+
+pub(crate) async fn run_pending(app: &App) {
+    if !app.problem_provisioner.configured() {
+        std::future::pending::<()>().await;
+    }
+    loop {
+        match process_pending(app).await {
+            Ok(RECEIPT_BATCH_SIZE) => continue,
+            Ok(_) => {}
+            Err(error) => eprintln!("Proof completion recovery failed: {error:?}"),
+        }
+        tokio::select! {
+            _ = app.proof_wakeup.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+        }
+    }
+}
+
+/// Process one bounded batch of due, signed completions.
+pub(crate) async fn process_pending(app: &App) -> Result<usize> {
+    if !app.problem_provisioner.configured() {
+        return Ok(0);
+    }
+    let inbox = app.store.proof_attempts().await?;
+    let cutoff = DateTime::now();
+    for count in 0..RECEIPT_BATCH_SIZE {
+        let now = DateTime::now();
+        let deadline = tokio::time::Instant::now() + RECEIPT_TIMEOUT;
+        // The due time also serves as the lease. A replica can reclaim it
+        // after expiry if verification or cleanup was interrupted.
+        let lease = DateTime::from_millis(now.timestamp_millis() + RECEIPT_LEASE_MS);
+        let Some(saved) = inbox
+            .find_one_and_update(
+                doc! {"receiptDueAt": {"$lte": cutoff}, "expiresAt": {"$gt": now}},
+                doc! {"$set": {"receiptDueAt": lease}},
+            )
+            .hint(Hint::Name(store::PROOF_DUE_INDEX.to_owned()))
+            .sort(doc! {"receiptDueAt": 1})
+            .return_document(ReturnDocument::After)
+            .await?
+        else {
+            return Ok(count);
+        };
+        let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
+        let verification = tokio::time::timeout_at(deadline, process_saved(app, &saved)).await;
+        match verification {
+            Ok(Ok(outcome)) => save_receipt_status(inbox, claim.clone(), outcome).await?,
+            Ok(Err(error)) if error.0 == CHANGED.0 => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                eprintln!(
+                    "Proof completion verification timed out for {:?}",
+                    saved.get("_id")
+                );
+                continue;
+            }
+        }
+        inbox
+            .update_one(claim, doc! {"$unset": {"receiptDueAt": ""}})
+            .await?;
+    }
+    Ok(RECEIPT_BATCH_SIZE)
+}
+
+async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
+    let id = |field| {
+        saved
+            .get_str(field)
+            .ok()
+            .filter(|id| decimal(id))
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or(CHANGED)
+    };
+    let repository = id("repositoryId")?;
+    let run = id("runId")?;
+    let workflow = id("workflowId")?;
+    let attempt = saved
+        .get_i64("runAttempt")
+        .ok()
+        .filter(|attempt| *attempt > 0)
+        .ok_or(CHANGED)?;
+    let problem = ready_repository(app, repository).await?.ok_or(CHANGED)?;
+    let registration = Registration::read(&problem).map_err(|_| CHANGED)?;
+    let url = registered_repository_url(&problem).map_err(|_| CHANGED)?;
+    let attempt = receipt::Attempt {
+        registration: &registration,
+        slug: url.path().trim_start_matches('/'),
+        repository,
+        run,
+        attempt,
+    };
+    if saved.get_str("_id").ok() != Some(attempt.key().as_str()) {
+        return Err(CHANGED);
+    }
+    process(app, &attempt, Some(workflow)).await
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -556,7 +713,7 @@ async fn process(
     // Publisher replay can recover a missed delivery. Persist only after the
     // installation API supplies the exact successful attempt's identity.
     if signed_workflow.is_none() {
-        store_attempt(app, attempt, run.workflow_id).await?;
+        store_attempt(app, attempt, run.workflow_id, false).await?;
     }
     let Some(saved) = inbox.find_one(key.clone()).await? else {
         return Ok(ReceiptStatus::pending("inbox_attempt_unavailable"));
@@ -577,7 +734,20 @@ async fn process(
         }
         Err(reason) => ReceiptStatus::pending(reason),
     };
-    let mut update = key;
+    if signed_workflow.is_none() {
+        let mut update = key;
+        update.extend(binding);
+        update.insert("workflowId", run.workflow_id.to_string());
+        save_receipt_status(inbox, update, outcome).await?;
+    }
+    Ok(outcome)
+}
+
+async fn save_receipt_status(
+    inbox: &Collection<Document>,
+    mut update: Document,
+    outcome: ReceiptStatus,
+) -> Result<()> {
     update.insert("receiptStatus", doc! {"$ne": "proved"});
     update.insert("receiptPublished", doc! {"$ne": true});
     let mut status = doc! {"receiptStatus": outcome.status};
@@ -591,7 +761,7 @@ async fn process(
         changes.insert("$unset", doc! {"receiptReason": ""});
     }
     inbox.update_one(update, changes).await?;
-    Ok(outcome)
+    Ok(())
 }
 
 async fn replay_attempt(
@@ -614,10 +784,7 @@ async fn replay_attempt(
         .await?
         .ok_or(MISSING)?;
     let registration = Registration::read(&problem)?;
-    let repository = problem
-        .get_document("repository")
-        .map_err(|_| BAD_REGISTRY)?;
-    let url = problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
+    let url = registered_repository_url(&problem)?;
     let attempt = receipt::Attempt {
         registration: &registration,
         slug: url.path().trim_start_matches('/'),
