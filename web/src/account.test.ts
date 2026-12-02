@@ -88,7 +88,7 @@ test('the GitHub account client accepts only confirmed status and GitHub authori
 const githubId = '9007199254740993'
 const sha = 'd'.repeat(40)
 const proof = {
-  problemNumber: '82', problemTitle: 'A proof problem', repositoryId: '9007199254740995',
+  problemId: 'L4H-20261202-120102-ABCD-ExactCase', problemTitle: 'A proof problem', repositoryId: '9007199254740995',
   pullRequestNumber: '42', proofSha: sha,
   pullRequestUrl: 'https://github.com/example/problem/pull/42',
   commitUrl: 'https://github.com/example/problem/commit/' + sha,
@@ -97,8 +97,7 @@ const proof = {
 
 test('contribution pages use the signed-in browser session and the returned cursor', async () => {
   const signal = new AbortController().signal
-  const problemId = 'L4H-20261202-120102-ABCD-ExactCase'
-  const data = { githubId, contributions: [proof, { ...proof, problemId, problemNumber: null }], nextCursor: '9007199254740995:42' }
+  const data = { githubId, contributions: [proof], nextCursor: '9007199254740995:42' }
   assert.deepEqual(await readContributions('Ada/甲', githubId, {
     cursor: '800:9', signal, request: async (url, init) => {
       assert.equal(url, '/api/v1/account/contributions?cursor=800%3A9')
@@ -122,9 +121,11 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
     { ...proof, commitUrl: 'https://example.test/commit/' + sha },
     { ...proof, commitUrl: 'https://github.com/example/problem/commit/' + 'a'.repeat(40) },
     { ...proof, pullRequestUrl: 'https://github.com/example/other/pull/42' },
-    { ...proof, problemNumber: '../../other' },
+    { ...proof, problemId: '../../other' },
     { ...proof, problemId: 'l4h-20261202-120102-ABCD-ExactCase' },
-    { ...proof, problemNumber: null },
+    { ...proof, problemId: '1' },
+    { ...proof, problemId: 'L4H-000001' },
+    { ...proof, problemId: undefined, problemNumber: '82' },
   ]) {
     await assert.rejects(read({ githubId, contributions: [contribution], nextCursor: null }), /Unexpected contribution/)
   }

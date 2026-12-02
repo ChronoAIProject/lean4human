@@ -22,13 +22,13 @@
       }
     }
   },
-  "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay": {
+  "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay": {
     "post": {
       "operationId": "replayProofAttempt",
       "summary": "Verify the original proof workflow attempt again or recover a missed delivery",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }],
       "parameters": [
-        { "in": "path", "name": "identifier", "required": true, "description": "Exact canonical problem ID, legacy L4H alias, or legacy decimal number.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+        { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
         { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
         { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
         { "in": "header", "name": "X-Chrono-Expected-Subject", "required": false, "description": "Optional browser account check. Omit this header for signed NyxID proxy calls.", "schema": { "type": "string" } }
@@ -58,12 +58,12 @@
       }
     }
   },
-  "/api/v1/problems/{identifier}/proofs": {
+  "/api/v1/problems/{problemId}/proofs": {
     "get": {
       "operationId": "problemProofHistory",
       "summary": "Read the published target's verified proof and disproof history",
       "parameters": [
-        { "in": "path", "name": "identifier", "required": true, "description": "Exact canonical problem ID, legacy L4H alias, or legacy decimal number.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+        { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
         { "in": "query", "name": "after", "description": "The previous page's nextCursor.", "schema": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } }
       ],
       "responses": {

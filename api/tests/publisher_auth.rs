@@ -1,6 +1,7 @@
 use super::*;
 
-const PROOF_REPLAY: &str = "/api/v1/admin/problems/1/proof-attempts/2/1/replay";
+const PROOF_REPLAY: &str =
+    "/api/v1/admin/problems/L4H-20261202-120102-ABCD-ProvesItsStatement/proof-attempts/2/1/replay";
 const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
     (PROBLEMS, "get", "listAdminProblems"),
     (PROBLEMS, "post", "createProblemDraft"),
@@ -22,7 +23,7 @@ const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
         "editProblemMetadata",
     ),
     (
-        "/api/v1/admin/problems/{identifier}/proof-attempts/{run}/{attempt}/replay",
+        "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay",
         "post",
         "replayProofAttempt",
     ),
@@ -58,7 +59,7 @@ async fn publishing_discovery_requires_authorization() {
     )
     .await;
     assert_eq!(
-        full["paths"]["/api/v1/problems/{number}"]["get"]["operationId"],
+        full["paths"]["/api/v1/problems/{problemId}"]["get"]["operationId"],
         "getProofProblem"
     );
     assert!(full["components"]["responses"]["AdminProblemUnavailable"].is_object());
@@ -270,6 +271,12 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
     expect(&app, M::POST, PROBLEMS, &h, fixture("Replay"), 401).await;
     let h = agent("agent-user", Some("delegated"));
     expect(&app, M::POST, PROOF_REPLAY, &h, Value::Null, 404).await;
+    for retired in ["1", "L4H-000001"] {
+        let h = agent("agent-user", Some("delegated"));
+        let path = format!("{PROBLEMS}/{retired}/proof-attempts/2/1/replay");
+        let result = expect(&app, M::POST, &path, &h, Value::Null, 400).await;
+        assert_eq!(result["error"], "invalid_proof_attempt");
+    }
     let h = agent("agent-user", Some("delegated"));
     assert_eq!(
         expect(

@@ -205,7 +205,7 @@
 .catalog-row-link { display: grid; align-items: center; gap: 12px; grid-template-columns: fit-content(42%) minmax(0, 1fr) auto auto; }
 .catalog-row-link strong { font-size: 16px; font-weight: 670; overflow-wrap: anywhere; }
 .catalog-row-arrow { color: var(--text-accent); }
-.catalog-number { font: 600 13px/1.4 ui-monospace, monospace; color: var(--text-accent); overflow-wrap: anywhere; min-width: 0; }
+.catalog-identifier { font: 600 13px/1.4 ui-monospace, monospace; color: var(--text-accent); overflow-wrap: anywhere; min-width: 0; }
 .problem-status {
   display: inline-flex;
   align-items: center;

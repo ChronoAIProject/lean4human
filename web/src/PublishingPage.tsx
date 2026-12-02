@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { pageHash } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { problemHash, problemLabel } from './problems'
+import { problemHash } from './problems'
 import { draftIdentifierPreview, parseSubjects, publishingApi, PublishingError } from './publishing'
 import type { Problem, ProblemContent, ProblemSummary, Reference } from './publishing'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -118,7 +118,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
 
   const dirty = content !== row?.content || subjects !== row?.content.subjects.join('\n')
   const draft = !row || row.stage === 'draft'
-  const identifier = row?.problemId ?? row?.number
+  const identifier = row?.problemId
   const identifierPreview = draft && content ? draftIdentifierPreview(content, row?.id) : undefined
   const invalidSlug = Boolean(content?.statementSlug && !identifierPreview?.valid && draft)
   const publicLink = row?.stage === 'ready' && identifier
@@ -163,7 +163,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
             <button type="button" disabled={busy} aria-pressed={row?.id === entry.id}
               onClick={() => void run(signal => open(signal, entry.id))}>
               <strong>{entry.title || copy.untitled}</strong>
-              <span>{[entry.problemId ?? (entry.number && problemLabel(entry.number)), copy[entry.stage]].filter(Boolean).join(' · ')}</span>
+              <span>{[entry.problemId, copy[entry.stage]].filter(Boolean).join(' · ')}</span>
             </button>
           </li>)}</ul>
           {cursor && <button className="secondary-button" disabled={busy}
@@ -171,7 +171,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
         </section>
         {content && <section className="publishing-editor">
           <header className="publishing-actions">
-            <h2>{identifier ? problemLabel(identifier) : copy.draft}</h2>
+            <h2>{identifier ?? copy.draft}</h2>
             {row && <span>{copy[row.stage]}</span>}
             {row && <button className="secondary-button" disabled={busy}
               onClick={() => void run(signal => open(signal, row.id))}>{copy.reload}</button>}
@@ -193,7 +193,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
             {repository?.publicationUrl && <a href={repository.publicationUrl}>{copy.publicationInput}</a>}
             {repository?.url && repository.initialCommitSha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repository.initialCommitSha) &&
               <a href={repository.url + '/commit/' + repository.initialCommitSha}>{copy.initialCommit}</a>}
-            {identifier && <button type="button" className="secondary-button" onClick={() => void copyText(problemLabel(identifier))}>
+            {identifier && <button type="button" className="secondary-button" onClick={() => void copyText(identifier)}>
               {copy.copyIdentifier}
             </button>}
             {publicLink && <>
