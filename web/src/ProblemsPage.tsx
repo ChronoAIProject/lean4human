@@ -7,7 +7,8 @@ import {
 import { messages } from './messages'
 import type { Locale } from './locale'
 import {
-  browseProblems, CatalogError, catalogHash, problemHash, problemLabel, problemRoute, readProblem, readSubjects,
+  addSubjectFilter, browseProblems, CatalogError, catalogHash, maxSubjectBytes, maxSubjectFilters,
+  problemHash, problemLabel, problemRoute, readProblem, readSubjects,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -115,21 +116,20 @@ function SubjectPicker({ locale, filters, available }: {
 }) {
   const t = messages(locale, 'problems')
   const [subject, setSubject] = useState('')
+  const href = addSubjectFilter(filters, subject)
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const next = subject.trim()
-    if (!next || filters.subjects.includes(next) || filters.subjects.length === 8) return
-    location.hash = catalogHash({ ...filters, subjects: [...filters.subjects, next] })
+    if (href) location.hash = href
   }
   return <div className="catalog-subjects">
     <h2><label htmlFor="catalog-subject">{t.subjects}</label></h2>
-    {filters.subjects.length < 8 && <form className="catalog-subject-form" onSubmit={add}>
+    {filters.subjects.length < maxSubjectFilters && <form className="catalog-subject-form" onSubmit={add}>
       <input id="catalog-subject" list="catalog-subject-options" placeholder={t.subjectHint}
-        maxLength={80} value={subject} onChange={event => setSubject(event.target.value)} />
+        maxLength={maxSubjectBytes} value={subject} onChange={event => setSubject(event.target.value)} />
       <datalist id="catalog-subject-options">
         {available.filter(name => !filters.subjects.includes(name)).map(name => <option key={name} value={name} />)}
       </datalist>
-      <button type="submit" disabled={!subject.trim() || filters.subjects.includes(subject.trim())}>{t.add}</button>
+      <button type="submit" disabled={!href}>{t.add}</button>
     </form>}
     {filters.subjects.length > 0 && <ul className="catalog-tags">
       {filters.subjects.map(name => <li key={name}><a

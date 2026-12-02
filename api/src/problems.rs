@@ -1,5 +1,6 @@
 use super::*;
 use crate::proofs::{positive_proofs, proof_binding, proof_lookup_filter, sha, ProofRecord};
+use crate::publishing::MAX_SUBJECT_BYTES;
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -17,6 +18,9 @@ const INVALID_RECORD: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
 const MAX_TIME: Duration = Duration::from_secs(3);
 const PROOF_PAGE_SIZE: usize = 20;
+const MAX_LEGACY_SUBJECT_CHARS: usize = 80;
+// Eight percent-encoded legacy labels can take 7,680 bytes before keys and other filters.
+const MAX_BROWSE_QUERY_BYTES: usize = 10 * 1024;
 
 #[derive(Default)]
 pub struct PublicProblems {
@@ -86,9 +90,9 @@ fn bounded(value: &str, max: usize) -> Result<&str> {
     Ok(value)
 }
 
-fn params(raw: Option<&str>) -> Result<url::form_urlencoded::Parse<'_>> {
+fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::Parse<'_>> {
     let raw = raw.unwrap_or_default();
-    if raw.len() > 4096 {
+    if raw.len() > max_bytes {
         return Err(INVALID_QUERY);
     }
     Ok(url::form_urlencoded::parse(raw.as_bytes()))
@@ -105,7 +109,7 @@ impl Browse {
             limit: 20,
         };
         let mut seen = std::collections::HashSet::new();
-        for (key, value) in params(raw)? {
+        for (key, value) in params(raw, MAX_BROWSE_QUERY_BYTES)? {
             if key != "subject" && !seen.insert(key.clone().into_owned()) {
                 return Err(INVALID_QUERY);
             }
@@ -120,8 +124,13 @@ impl Browse {
                 }
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
                 "subject" => {
-                    let subject = bounded(&value, 80)?;
-                    if subject.is_empty() || browse.subjects.len() == 8 {
+                    let subject = value.trim();
+                    if subject.is_empty()
+                        || browse.subjects.len() == 8
+                        || (subject.len() > MAX_SUBJECT_BYTES
+                            && subject.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
+                        || subject.chars().any(char::is_control)
+                    {
                         return Err(INVALID_QUERY);
                     }
                     browse.subjects.push(subject.to_owned());
@@ -249,7 +258,7 @@ struct ProblemPage {
     params(
         ("q" = Option<String>, Query, description = "Literal title substring, decimal number, or L4H identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, or all"),
-        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union"),
+        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("before" = Option<String>, Query, description = "Next page cursor. Use with the same filters"),
         ("after" = Option<String>, Query, description = "Previous page cursor. Exclusive with before"),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
@@ -486,7 +495,7 @@ pub(crate) fn github_link(
 
 fn proof_cursor(raw: Option<&str>) -> Result<Option<String>> {
     let mut before = None;
-    for (key, value) in params(raw)? {
+    for (key, value) in params(raw, 4096)? {
         if key != "proofBefore" || before.is_some() || !sha(&value) {
             return Err(INVALID_QUERY);
         }

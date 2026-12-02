@@ -14,6 +14,7 @@ const PAGE_SIZE: usize = 20;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
 const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revision_conflict");
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
+pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -128,7 +129,7 @@ fn normalize_metadata(
     let mut seen = std::collections::HashSet::new();
     for subject in subjects.iter_mut() {
         *subject = subject.trim().to_owned();
-        validate_text(subject, 192)?;
+        validate_text(subject, MAX_SUBJECT_BYTES)?;
         if subject.is_empty() || subject.chars().any(char::is_control) {
             return Err(invalid("invalid_subject"));
         }

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { docPath, languageLocation, localized, pageHash, resolveRoute } from './locale.ts'
-import { browseProblems, problemHash, problemLabel, problemRoute } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHash, maxSubjectBytes, problemHash, problemLabel, problemRoute } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -107,4 +107,38 @@ test('catalog search sends each subject once and leaves cursors as decimal strin
   }
   assert.deepEqual(await browseProblems(problemRoute(localized.hash).filters, controller.signal, request),
     { problems: [], nextBefore: null, previousAfter: null })
+})
+
+test('published subject links and the picker send complete long names', async () => {
+  const longName = 'A'.repeat(177) + ' + & = # ? %\uFEFF'
+  const second = '学'.repeat(64)
+  assert.equal(new TextEncoder().encode(longName).length, 192)
+  assert.ok(longName.length <= maxSubjectBytes)
+
+  const start = problemRoute('#problems?status=all').filters
+  const tag = catalogHash({ ...start, subjects: [longName] })
+  assert.equal(addSubjectFilter(start, longName), tag)
+  const combined = addSubjectFilter(problemRoute(tag).filters, second)
+  assert.ok(combined)
+  const signal = new AbortController().signal
+  for (const [hash, names] of [[tag, [longName]], [combined, [longName, second]]] as const) {
+    const request: typeof fetch = async (url, options) => {
+      const parsed = new URL(String(url), 'https://app.test')
+      assert.equal(parsed.pathname, '/api/v1/problems')
+      assert.equal(parsed.searchParams.get('status'), 'all')
+      assert.deepEqual(parsed.searchParams.getAll('subject'), names)
+      assert.equal(options?.signal, signal)
+      return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+    }
+    await browseProblems(problemRoute(hash).filters, signal, request)
+  }
+
+  const legacyName = '🧮'.repeat(80)
+  const legacyLink = addSubjectFilter(start, legacyName)
+  assert.ok(legacyLink)
+  assert.deepEqual(problemRoute(legacyLink).filters.subjects, [legacyName])
+  assert.equal(addSubjectFilter(start, 'A'.repeat(193)), undefined)
+  const eight = { ...start, subjects: Array.from('甲乙丙丁戊己庚辛', suffix => '学'.repeat(63) + suffix) }
+  assert.deepEqual(problemRoute(catalogHash(eight)).filters.subjects, eight.subjects)
+  assert.equal(addSubjectFilter(eight, second), undefined)
 })
