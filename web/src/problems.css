@@ -183,7 +183,6 @@
 
 .problem-status[data-status="proved"] { color: var(--positive); }
 .problem-status[data-status="disproved"] { color: var(--danger); }
-.problem-status[data-status="conflicting"] { color: var(--text-accent); }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .catalog-tags a {
   display: inline-flex;

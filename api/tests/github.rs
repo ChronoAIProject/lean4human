@@ -446,7 +446,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         doc! {
             "problemId": id, "stage": stage, "title": "Proof problem",
             "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
-            "target": {"id": "statement", "digest": "pinned", "baselineSha": &baseline,
+            "target": {"id": "statement", "digest": VERIFIED_DIGEST, "baselineSha": &baseline,
                 "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
         }
     };
@@ -469,8 +469,9 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let proof = |repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str| {
         doc! {
             "repositoryId": repository, "installationId": "123", "verdict": "proved", "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
-            "targetId": "statement", "targetDigest": "pinned", "baselineSha": &baseline,
+            "targetId": "statement", "targetDigest": VERIFIED_DIGEST, "baselineSha": &baseline,
             "runId": run, "runAttempt": attempt, "proofSha": sha,
+            "receiptEvidence": verified_receipt_fixture(),
         }
     };
     let records = app.store.db.collection::<Document>("proofRecords");
@@ -481,7 +482,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let mut wrong_target = proof("100", "91", first_id, "39", 1, &"e".repeat(40));
     wrong_target.insert("targetId", "other-statement");
     let mut wrong_digest = proof("100", "92", first_id, "40", 1, &"a".repeat(40));
-    wrong_digest.insert("targetDigest", "other-digest");
+    wrong_digest.insert("targetDigest", "f".repeat(64));
     let mut wrong_installation = proof("100", "94", first_id, "41", 1, &positive);
     wrong_installation.insert("installationId", "124");
     let mut rejected = proof("100", "95", first_id, "42", 1, &positive);

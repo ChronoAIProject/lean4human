@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemRoute } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
+import type { ProblemDetail } from './problems.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -108,6 +109,62 @@ test('the catalog is the default and a canonical problem link survives a locale 
     assert.equal(catalogRoute('/en/problems/' + oldId).identifier, undefined)
     assert.equal(catalogRoute('/en/problems?before=' + oldId).filters.before, undefined)
     assert.equal(catalogRoute('/en/problems?after=' + oldId).filters.after, undefined)
+  }
+})
+
+test('both catalog entry points expose the same status filters and default to open problems', () => {
+  assert.deepEqual(statusFilters, ['unproved', 'proved', 'disproved', 'all'])
+  for (const [locale, other] of [['en', 'zh'], ['zh', 'en']] as const) {
+    const entry = new URL(`https://app.test/${locale}/`)
+    assert.deepEqual(resolveRoute(entry, other), { locale, page: 'problems', suffix: '/problems' })
+    const initial = problemRoute(entry).filters
+    assert.equal(initial.status, 'unproved')
+    for (const status of statusFilters) {
+      const href = catalogHref(locale, { ...initial, status })
+      assert.equal(href, pageHref(locale, 'problems') + (status === 'unproved' ? '' : `?status=${status}`))
+      const link = new URL(href, entry)
+      const translated = new URL(languageLocation(link, other), link)
+      assert.deepEqual(resolveRoute(translated, locale), { locale: other, page: 'problems', suffix: '/problems' + link.search })
+      assert.deepEqual(problemRoute(translated).filters, { ...initial, status })
+    }
+  }
+  assert.equal(catalogRoute('/en/problems?status=conflicting').filters.status, 'unproved')
+})
+
+const problem: ProblemDetail = {
+  problemId: 'L4H-20261202-120102-ABCD-TwoIsEven',
+  title: 'Two is even', status: 'unproved', subjects: ['Arithmetic'],
+  statement: 'Two is even.', source: '', assumptions: '', leanStatement: 'Even (2 : Nat)', references: [],
+  repository: {
+    id: '42', url: 'https://github.com/example/two-is-even',
+    sourceUrl: 'https://github.com/example/two-is-even/blob/main/Statement.lean',
+    proofUrl: 'https://github.com/example/two-is-even/blob/main/Proof.lean',
+  },
+  target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
+  proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
+}
+
+test('catalog list and detail accept the initial status and both terminal outcomes', async () => {
+  const signal = new AbortController().signal
+  for (const status of ['unproved', 'proved', 'disproved'] as const) {
+    const detail = { ...problem, status }
+    const summary = { problemId: detail.problemId, title: detail.title, subjects: detail.subjects, status }
+    const page = { problems: [summary], nextBefore: null, previousAfter: null }
+    const filters = catalogRoute(catalogHref('en', { status, q: '', subjects: [] })).filters
+    assert.deepEqual(await browseProblems(filters, signal, async () => Response.json(page)), page)
+    assert.deepEqual(await readProblem(detail.problemId, signal, undefined, async () => Response.json(detail)), detail)
+  }
+})
+
+test('catalog list and detail reject unsupported verdicts before rendering', async () => {
+  const signal = new AbortController().signal
+  const filters = catalogRoute('/en/problems?status=all').filters
+  const summary = { problemId: problem.problemId, title: problem.title, subjects: problem.subjects, status: problem.status }
+  for (const status of ['conflicting', 'all', undefined]) {
+    const page = { problems: [summary, { ...summary, status }], nextBefore: null, previousAfter: null }
+    await assert.rejects(browseProblems(filters, signal, async () => Response.json(page)), /unsupported proof status/)
+    await assert.rejects(readProblem(problem.problemId, signal, undefined,
+      async () => Response.json({ ...problem, status })), /unsupported proof status/)
   }
 })
 

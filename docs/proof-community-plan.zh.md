@@ -2,17 +2,17 @@
 
 管理员发布一道有明确数学含义的 Lean 命题，系统分配永久题号，并在 `lean4human` 组织下准备一个可直接提交证明的公开仓库。任何人都能在题库里找到它，用自己的 GitHub 账号提交 PR。CI 验证命题或其否定后，网站展示「已证明」或「已否证」及原始运行，并按 PR 作者的 GitHub 身份关联贡献。
 
-生产集成试点用已知的自然数恒等式验证发号、模板建仓及重送。[开发路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [试点仓](https://github.com/lean4human/L4H-20261202-155852-F922-AddingZeroPreservesEveryNat)
+管理员已在生产用更新后的模板建立 Detlefs 试点仓。固定命题问「四剩余类刻画是否存在反例」，已知反例 17 是这一命题成立的证据。复验保留反例和此前形式化工作的原作者署名。[开发路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [新题准入 PR](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/pull/1)
 
 ## 参与者会看到什么
 
 | 入口 | 谁来用 | 页面上的内容和动作 |
 | --- | --- | --- |
-| 首页题库 | 匿名访客 | 默认展示待证明题，按编号或标题查找，切换查看已证明题。每行显示题号、标题、状态和仓库链接。 |
+| 首页题库 | 匿名访客 | 默认展示待证明题，按编号或标题查找，切换查看已证明或已否证的题。每行显示题号、标题、状态和仓库链接。 |
 | 题目详情 | 潜在贡献者 | 打开一个可分享的固定地址，看到数学原文、来源、假设、完整 Lean 陈述和目标版本。点击「参与证明」进入该题仓库的贡献说明，按说明 fork、编辑证明、提交 PR。 |
 | 账户 | 参与者 | 使用现有 NyxID 登录，选择「绑定 GitHub」，授权后看到自己的 GitHub 用户名，以及哪些 PR 的哪次提交通过了证明验证。允许先做题后绑定。 |
 | 管理员发布页 | 指定发布组织的现任 NyxID 管理员 | 填标题、数学陈述和来源，录入带必要 imports、定义、量词的 Lean 目标，保存草稿、预览、发布。发布后看到题号、建仓进度和具体失败步骤。 |
-| 证明记录 | 所有读者 | 已证明题链接到通过验证的确切提交、对应 PR 和 CI 运行，标明 GitHub 提交者、命题版本和验证时间。 |
+| 证明记录 | 所有读者 | 已证明和已否证的题链接到通过验证的确切提交、对应 PR 和 CI 运行，标明 GitHub 提交者、命题版本和验证时间。 |
 
 ## 一题一仓，如何编号和引用
 
@@ -20,14 +20,14 @@
 
 编号复用草稿的 MongoDB ObjectId。日期与时分秒使用该 ID 的 UTC 创建时间，尾码从最后四个十六进制字符开始，以大写显示。同一秒内发生短码碰撞时，服务端向左多取两位并原子登记，最多可使用完整的 16 位尾部。重试读回已经登记的仓名。GitHub 仓名最多 100 个 ASCII 字符，管理员发布前可以调整英文短句。[发号与碰撞用例](https://github.com/the-omega-institute/lean4human/issues/46)
 
-每个仓只固定一个命题 P。读者可提交 P 或 ¬P 的 Lean 证明。门户核对 CI 的原始回执、目标摘要、基线 SHA 和仓库数字 ID，再显示结论并链接到提交和运行。失败的尝试保留待定状态。学科、论文和定理位置可在题目说明里补充。实质改变量词、假设或结论时另开一题。[证明和否证](https://github.com/the-omega-institute/lean4human/issues/47) · [历史试点链接](https://github.com/the-omega-institute/lean4human/issues/48)
+每个仓只固定一个命题 P。读者可提交 P 或 ¬P 的 Lean 证明。门户核对 CI 的原始回执、目标摘要、基线 SHA 和仓库数字 ID，再显示结论并链接到提交和运行。失败的尝试保留题目已有状态。学科、论文和定理位置可在题目说明里补充。实质改变量词、假设或结论时另开一题。[证明和否证](https://github.com/the-omega-institute/lean4human/issues/47) · [历史试点链接](https://github.com/the-omega-institute/lean4human/issues/48)
 
 ## 当前已有的能力和依赖
 
 | 负责方 | 已核对的情况 | 首版需要交付 |
 | --- | --- | --- |
 | 本仓 `the-omega-institute/lean4human` | 已有 React/TypeScript 网页、Rust/Axum API、MongoDB、NyxID 浏览器会话、当前组织角色查询及账户页。产品 SPEC 已登记题目发布、公开题库、绑定与贡献。 | 在实际发布组织上验收编号题目的初始化、公开访问及证明回执。发布组织的 NyxID ID 由部署指定。 [应用登记](../.chrono-harness/FILEMAP.json) · [产品 SPEC](../spec/catalog.zh.md) |
-| 证明模板维护者 | 已核对模板的 `main` 登记版本 `a303e47a6fb6b9cd6970b4e58124ec56117e877d`。其组织必需工作流 `.github/workflows/paper-proof-decision.yml` 固定到独立源码提交 `f5b1fd587d89d5092e2698ada59e0aab38637fac`。 | 在实际题目仓验收固定目标、必需工作流及可追溯到原始运行的 `proved` 回执。 [模板 main 的登记](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [固定工作流源码](https://github.com/the-omega-institute/lean4human-prover-template/blob/f5b1fd587d89d5092e2698ada59e0aab38637fac/.github/workflows/paper-proof-decision.yml) · [#2](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [#3](https://github.com/the-omega-institute/lean4human-prover-template/issues/3) · [#4](https://github.com/the-omega-institute/lean4human-prover-template/issues/4) |
+| 证明模板维护者 | 已核对模板的 `main` 登记版本 `26c040cefaad1c0c8fa48e3956b8b22e1c0b2e4f`。其组织必需工作流 `.github/workflows/paper-proof-decision.yml` 固定到独立源码提交 `6df31967dfebf20d8e49712febbe92b029928e78`。 | 在实际题目仓验收固定目标、必需工作流及可追溯到原始运行的正证或否证回执。 [模板 main 的登记](https://github.com/the-omega-institute/lean4human-prover-template/blob/26c040cefaad1c0c8fa48e3956b8b22e1c0b2e4f/PROJECT.md) · [固定工作流源码](https://github.com/lean4human/lean4human-proof-policy/blob/6df31967dfebf20d8e49712febbe92b029928e78/.github/workflows/paper-proof-decision.yml) · [#2](https://github.com/the-omega-institute/lean4human-prover-template/issues/2) · [#3](https://github.com/the-omega-institute/lean4human-prover-template/issues/3) · [#4](https://github.com/the-omega-institute/lean4human-prover-template/issues/4) |
 | GitHub App 与组织 | 模板已启用 Template repository。账户绑定复用现有 `lean4human` GitHub App 的 OAuth 配置。生产门户已部署逐仓签名 webhook 的配置和接收路径。App ID 为 `6015688`，目标安装 ID 为 `188026911`。 | 在试点核对安装对新仓的覆盖、实际投递和用户绑定。逐仓 webhook 使用现有安装权限。 [模板元数据](https://api.github.com/repos/the-omega-institute/lean4human-prover-template) · [App 元数据](https://api.github.com/apps/lean4human) · [安装设置](https://github.com/organizations/lean4human/settings/installations/188026911) |
 
 ## 管理员点击发布后
@@ -46,7 +46,7 @@
 
 ## CI 如何判定命题成立或不成立
 
-**对已发布的固定命题，只要有一次证明通过验证，该命题就显示「已证明」。** 假设某题登记的是黎曼猜想的形式化陈述，贡献者在仍然开放的 PR 中提交证明，模板 CI 针对登记的命题和本次提交签发 `proved` 回执。网站核实回执后立即更新题目，并链接到该提交的证明。随后作者即使关闭 PR，或又推送了一个验证失败的版本，读者仍可查到先前通过的版本。新提交有自己的验证结果。
+每个题仓固定一个命题 P。初始状态为「待证明」。可信 CI 验证 P 后为「已证明」，验证 ¬P 后为「已否证」。首次有效回执固定题目结论。题库、详情和证明历史展示同一结论，读者可在历史中查看每次通过验证的提交和运行。假设某题登记的是黎曼猜想的形式化陈述，贡献者在仍然开放的 PR 中提交证明，模板 CI 针对登记的命题和本次提交签发 `proved` 回执。网站核实回执后立即更新题目，并链接到该提交的证明。随后作者即使关闭 PR，或又推送了一个验证失败的版本，读者仍可查到先前通过的版本。新提交有自己的验证结果。
 
 | 需要核对 | 由谁提供 | 站点的判断 |
 | --- | --- | --- |
@@ -78,9 +78,9 @@
 | 1 · 题库与发布表单 | 本仓接入 SPEC、数据约束、权限、题库/详情和发布状态。与模板的工作区、目标和 CI 开发并行。 | 匿名可读已发布题。普通成员调用发布 API 被拒绝。管理员能保存并预览草稿，草稿不会出现在公共列表。 |
 | 2 · 一键生成可解题仓 | 对接模板初始化输入/输出，使用已启用的模板和现有 GitHub App 安装进行真实建仓验收。 | 管理员点击发布得到一个题号、一个公开仓库。访客从题库进入，能定位同一条 Lean 命题和可编辑的证明入口。双击发布、创建后中断再恢复均指向同一仓。 |
 | 3 · 绑定 GitHub | 复用现有 App OAuth，在生产回调上验收绑定及解绑。 | 两个站内账户无法同时绑定同一 GitHub ID。用户改名后仍能匹配。未绑定的参与者仍可 fork 和发 PR。 |
-| 4 · CI 自动认定已证明并署名 | 对接模板 #4 的正向证明回执，以实际 fork PR 验证运行完成事件、证明提交和作者关联。 | 外部用户提交正确证明，PR 仍开放时题目即显示「已证明」。后来提交失败版本并关闭 PR，题目仍链接到原成功提交。延迟或重送同一回执，署名只出现一次。用户事后绑定也能看到贡献。另一道待证题只收到通用构建成功或改题后自证的结果时，仍显示「待证明」。 |
+| 4 · CI 自动判定成立或不成立并署名 | 题库按可信回执展示「已证明」或「已否证」。用真实 fork PR 核对命题、证明方向、提交与作者。 | 外部用户提交正确证明，PR 仍开放时题目即显示「已证明」。后来提交失败版本并关闭 PR，题目仍链接到原成功提交。延迟或重送同一回执，署名只出现一次。用户事后绑定也能看到贡献。另一道待证题只收到通用构建成功或改题后自证的结果时，仍显示「待证明」。 |
 
-上游模板、组织固定工作流和门户分别验证并上线后，管理员通过生产发布入口为原命题新建草稿，由系统从当时的模板生成一个新题仓。记录本轮的题号、仓库数字 ID、目标摘要、固定提交、外部 fork PR、原始 CI 运行和绑定后的署名。重复发布应返回本轮同一仓。既有仓保留先前命题与凭据。[路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [完整验收](https://github.com/the-omega-institute/lean4human/issues/11)
+新题仓的 GitHub 数字 ID 为 `1481179315`。生产发布及重送已得到同一题号和同一仓。题仓的准入与门户两个终态的开发可并行。准入凭据发布后，为这道题启用组织固定工作流，保持证明 PR 开放，核对正式站的结论、成功提交、原始 CI 和署名。最后由真实外部贡献者验证事后绑定及记录去重。既有仓保留先前命题与凭据。[路线图](https://github.com/the-omega-institute/lean4human/issues/4) · [完整验收](https://github.com/the-omega-institute/lean4human/issues/11)
 
 生产持续部署已回退到 NyxID 的 `chronoai/apps/lean4human`。首选的 `lean4human` 组织完成初次上线后，该组织无法通过 chrono-cd 连接签发持续部署所需的受限密钥。现在 `dev` 发布和线上试点均使用回退站点，GitHub 账户绑定使用该站的 `/api/auth/github/callback`。[生产门户](https://lean4human-chronoai.apps.nyxid.ai/zh/#problems) · [首次上线与回退 #12](https://github.com/the-omega-institute/lean4human/issues/12#issuecomment-7328775641) · [持续部署 #13](https://github.com/the-omega-institute/lean4human/issues/13)
 

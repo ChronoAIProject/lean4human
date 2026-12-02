@@ -18,16 +18,24 @@ const SLUG: &str = "the-omega-institute/lean4human-prover-example-a008365";
 const PROBLEM_ID: &str = "L4H-20261202-120102-ABCD-DetlefsSequence";
 const REPOSITORY: u64 = 1479996813;
 const RUN: u64 = 46772912669;
+const LATER_RUN: u64 = RUN + 1;
 const WORKFLOW: u64 = 437662047;
 const BASE: &str = "075a0befad859168dcd795fdf7769f2f05bdd6c3";
 const HEAD: &str = "e8dfe6f879e5d286109d14677ed9c1c301467740";
+const LATER_HEAD: &str = "a8dfe6f879e5d286109d14677ed9c1c301467740";
+const LATER_SUITE: &str = "CS_fixture_second_run";
+const LATER_NODE: &str = "WFR_fixture_second_run";
+const LATER_ARTIFACT: u64 = 123457;
 const TARGET: &str = "detlefs-a008365";
 const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
 fn registration_document() -> Document {
     doc! {
         "problemId": PROBLEM_ID, "stage": "ready",
-        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE},
+        "title": "Detlefs sequence", "statement": "The fixture proposition",
+        "source": "", "assumptions": "", "leanStatement": "True",
+        "target": {"id": TARGET, "digest": DIGEST, "baselineSha": BASE,
+                   "sourcePath": "Target.lean", "proofPath": "Proof.lean"},
         "repository": {"id": REPOSITORY.to_string(), "installationId": "20", "url": format!("https://github.com/{SLUG}")}
     }
 }
@@ -325,10 +333,43 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
     .await
     .unwrap();
     let fixture = fork_fixture();
+    let opposite_verdict = if verdict == "proved" {
+        "disproved"
+    } else {
+        "proved"
+    };
+    let mut later = fixture.clone();
+    later["attempt"]["id"] = json!(LATER_RUN);
+    later["attempt"]["node_id"] = json!(LATER_NODE);
+    later["attempt"]["check_suite_node_id"] = json!(LATER_SUITE);
+    later["attempt"]["head_sha"] = json!(LATER_HEAD);
+    let node = &mut later["source"]["data"]["node"];
+    node["id"] = json!(LATER_SUITE);
+    node["commit"]["oid"] = json!(LATER_HEAD);
+    node["workflowRun"]["id"] = json!(LATER_NODE);
+    node["workflowRun"]["databaseId"] = json!(LATER_RUN);
+    later["jobs"]["jobs"][0]["run_id"] = json!(LATER_RUN);
+    later["jobs"]["jobs"][0]["head_sha"] = json!(LATER_HEAD);
+    later["artifact"]["id"] = json!(LATER_ARTIFACT);
+    later["artifact"]["workflow_run"]["id"] = json!(LATER_RUN);
+    later["artifact"]["workflow_run"]["head_sha"] = json!(LATER_HEAD);
+    let mut identity = original_identity();
+    identity["head"] = json!(LATER_HEAD);
+    let later_archive = archive_with_identity(
+        &later,
+        opposite_verdict,
+        b"original kernel result",
+        identity,
+    );
     let archive = archive(&fixture, verdict, b"original kernel result");
-    let mut metadata = fixture["artifact"].clone();
-    metadata["size_in_bytes"] = json!(archive.len());
-    metadata["digest"] = json!(format!("sha256:{}", hash(&archive)));
+    let metadata = |fixture: &Value, bytes: &[u8]| {
+        let mut item = fixture["artifact"].clone();
+        item["size_in_bytes"] = json!(bytes.len());
+        item["digest"] = json!(format!("sha256:{}", hash(bytes)));
+        json!({"total_count": 1, "artifacts": [item]})
+    };
+    let later_metadata = metadata(&later, &later_archive);
+    let metadata = metadata(&fixture, &archive);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -338,6 +379,7 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         .set_test_origin(origin.parse().unwrap());
     let (stop, shutdown) = tokio::sync::oneshot::channel();
     let blob = format!("{origin}blob");
+    let later_blob = format!("{origin}later-blob");
     let available = Arc::new(AtomicBool::new(false));
     let canonical_author_available = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
@@ -366,20 +408,27 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         }))
         .route("/graphql", post({
             let response = fixture["source"].clone();
+            let later_source = later["source"].clone();
             let available = available.clone();
             let current_attempt = current_attempt.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
-                assert_eq!(body["variables"]["suite"], "CS_kwDOWDb1jc8AAAAdc_cekQ");
                 assert_eq!(headers["authorization"], "Bearer mock-read-token");
-                let mut response = response.clone();
-                let attempt = current_attempt.load(Ordering::Acquire);
-                response["data"]["node"]["workflowRun"]["runAttempt"] = json!(attempt);
-                if !available.load(Ordering::Acquire) {
-                    response["data"]["node"]["workflowRun"]["file"] = Value::Null;
-                } else if attempt == 2 {
-                    response["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
-                        json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
-                }
+                let response = match body["variables"]["suite"].as_str().unwrap() {
+                    LATER_SUITE => later_source.clone(),
+                    "CS_kwDOWDb1jc8AAAAdc_cekQ" => {
+                        let mut response = response.clone();
+                        let attempt = current_attempt.load(Ordering::Acquire);
+                        response["data"]["node"]["workflowRun"]["runAttempt"] = json!(attempt);
+                        if !available.load(Ordering::Acquire) {
+                            response["data"]["node"]["workflowRun"]["file"] = Value::Null;
+                        } else if attempt == 2 {
+                            response["data"]["node"]["workflowRun"]["file"]["repositoryFileUrl"] =
+                                json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
+                        }
+                        response
+                    }
+                    suite => panic!("unexpected check suite {suite}"),
+                };
                 async { Json(response) }
             }
         }))
@@ -418,7 +467,18 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             }
         }))
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}/artifacts"), get(move || async move {
-            Json(json!({"total_count": 1, "artifacts": [metadata]}))
+            Json(metadata)
+        }))
+        .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/attempts/1"), get({
+            let response = later["attempt"].clone();
+            move || async move { Json(response) }
+        }))
+        .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/attempts/1/jobs"), get({
+            let response = later["jobs"].clone();
+            move || async move { Json(response) }
+        }))
+        .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/artifacts"), get(move || async move {
+            Json(later_metadata)
         }))
         .route(&format!("/repos/{SLUG}/contents/lean/targets.json"), get({
             let response = fixture["registry"].clone();
@@ -430,6 +490,9 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         }))
         .route(&format!("/repos/{SLUG}/actions/artifacts/123456/zip"), get(move || async move {
             (StatusCode::FOUND, [("location", blob)])
+        }))
+        .route(&format!("/repos/{SLUG}/actions/artifacts/{LATER_ARTIFACT}/zip"), get(move || async move {
+            (StatusCode::FOUND, [("location", later_blob)])
         }))
         .route(&format!("/repos/{SLUG}/pulls/4"), get({
             let response = fixture["fork"]["pull"].clone();
@@ -446,6 +509,10 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         .route("/blob", get(move |headers: HeaderMap| async move {
             assert!(!headers.contains_key("authorization"));
             archive
+        }))
+        .route("/later-blob", get(move |headers: HeaderMap| async move {
+            assert!(!headers.contains_key("authorization"));
+            later_archive
         }));
     let server = tokio::spawn(async move {
         axum::serve(listener, routes)
@@ -488,19 +555,39 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         crate::proofs::process_pending(&app).await.unwrap();
     };
-    let history = || async {
+    let get = async |path: String| {
         let response = router(app.clone())
-            .oneshot(
-                Request::get(format!("/api/v1/problems/{PROBLEM_ID}/proofs"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
         serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
             .unwrap()
     };
+    let list = "/api/v1/problems";
+    let detail_path = format!("{list}/{PROBLEM_ID}");
+    let history_path = format!("{detail_path}/proofs");
+    let history = || get(history_path.clone());
+    let check_verdict = async |expected: &str| {
+        let all = get(format!("{list}?status=all")).await;
+        assert_eq!(all["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(all["problems"][0]["problemId"], PROBLEM_ID);
+        assert_eq!(all["problems"][0]["status"], expected);
+        for filter in ["unproved", "proved", "disproved"] {
+            let filtered = get(format!("{list}?status={filter}")).await;
+            assert_eq!(
+                filtered["problems"],
+                if expected == filter {
+                    all["problems"].clone()
+                } else {
+                    json!([])
+                }
+            );
+        }
+        assert_eq!(get(detail_path.clone()).await["status"], expected);
+        assert_eq!(history().await["status"], expected);
+    };
+    check_verdict("unproved").await;
     let inbox = app.store.proof_attempts().await.unwrap();
     let key = doc! {"_id": attempt(&binding).key()};
     let pending_reason = || async {
@@ -649,7 +736,87 @@ async fn receipt_delivery(delayed: bool, verdict: &str) {
             .unwrap(),
         1
     );
-    app.store.db.drop().await.unwrap();
+
+    let mut failed = completed.clone();
+    failed["workflow_run"]["run_attempt"] = json!(2);
+    failed["workflow_run"]["conclusion"] = json!("failure");
+    assert_eq!(
+        send_event(&failed).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    failed["workflow_run"]["conclusion"] = json!("success");
+    assert_eq!(
+        send_event(&failed).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    crate::proofs::process_pending(&app).await.unwrap();
+    assert_eq!(history().await, public);
+
+    let mut opposite = completed.clone();
+    opposite["workflow_run"]["id"] = json!(LATER_RUN);
+    for _ in 0..2 {
+        assert_eq!(
+            send_event(&opposite).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        crate::proofs::process_pending(&app).await.unwrap();
+    }
+    check_verdict(verdict).await;
+    let settled = history().await;
+    assert_eq!(settled["proofs"].as_array().unwrap().len(), 2);
+    assert_eq!(settled["proofs"][1], public["proofs"][0]);
+    let later = &settled["proofs"][0];
+    assert_eq!(later["proofSha"], LATER_HEAD);
+    assert_eq!(later["verdict"], opposite_verdict);
+    assert_eq!(later["runId"], LATER_RUN.to_string());
+    assert_eq!(later["runAttempt"], 1);
+    let attempts = inbox
+        .find_one(doc! {"runId": LATER_RUN.to_string(), "runAttempt": 1_i64})
+        .await
+        .unwrap()
+        .unwrap();
+    let verified = attempts.get_document("verifiedReceipt").unwrap();
+    let citation = verified.get_document("citation").unwrap();
+    assert_eq!(citation.get_str("verdict").unwrap(), opposite_verdict);
+    assert_eq!(citation.get_str("proofSha").unwrap(), LATER_HEAD);
+    assert_eq!(citation.get_str("runId").unwrap(), LATER_RUN.to_string());
+    assert_eq!(citation.get_i64("runAttempt").unwrap(), 1);
+    let empty = get(format!("{history_path}?after={HEAD}")).await;
+    assert_eq!(
+        empty,
+        json!({"status":verdict,"proofs":[],"nextCursor":null})
+    );
+
+    // Recreate a pre-archive publication for the same commit from a later run.
+    let mut duplicate = attempt(&binding);
+    duplicate.run = LATER_RUN + 1;
+    let mut duplicate_citation = citation.clone();
+    duplicate_citation.insert("runId", duplicate.run.to_string());
+    let duplicate_key = doc! {"_id": duplicate.key()};
+    store_attempt(&app, &duplicate, WORKFLOW, false)
+        .await
+        .unwrap();
+    let outcome = publish_receipt(&app, &duplicate, duplicate_citation)
+        .await
+        .unwrap();
+    save_receipt_status(inbox, duplicate_key.clone(), outcome)
+        .await
+        .unwrap();
+    assert_eq!(history().await, settled);
+
     stop.send(()).unwrap();
     server.await.unwrap();
+    let replayed = process(&app, &duplicate, None).await.unwrap();
+    assert_eq!(replayed.status, opposite_verdict);
+    assert_eq!(replayed.reason, None);
+
+    inbox
+        .update_one(duplicate_key, doc! {"$unset": {"receiptPublished": ""}})
+        .await
+        .unwrap();
+    let unverified = process(&app, &duplicate, None).await.unwrap();
+    assert_eq!(unverified.status, "unverified");
+    assert_eq!(unverified.reason, Some("installation_read_unavailable"));
+
+    app.store.db.drop().await.unwrap();
 }

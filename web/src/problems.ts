@@ -1,8 +1,9 @@
 import { pageHref, type Locale } from './locale.ts'
 
-export type ProofStatus = 'unproved' | 'proved' | 'disproved' | 'conflicting'
-export type StatusFilter = ProofStatus | 'all'
-export const statusFilters: StatusFilter[] = ['unproved', 'proved', 'disproved', 'conflicting', 'all']
+const proofStatuses = ['unproved', 'proved', 'disproved'] as const
+export type ProofStatus = (typeof proofStatuses)[number]
+export const statusFilters = [...proofStatuses, 'all'] as const
+export type StatusFilter = (typeof statusFilters)[number]
 
 export type ProblemFilters = {
   status: StatusFilter
@@ -124,15 +125,25 @@ async function get<T>(url: string, signal: AbortSignal, request: typeof fetch): 
   return response.json() as Promise<T>
 }
 
-export function browseProblems(filters: ProblemFilters, signal: AbortSignal, request = fetch) {
-  return get<ProblemPage>(endpoint + filterQuery(filters), signal, request)
+function validateProofStatus(status: unknown) {
+  if (!proofStatuses.some(supported => supported === status)) {
+    throw new Error('Catalog API returned an unsupported proof status')
+  }
 }
 
-export function readProblem(
+export async function browseProblems(filters: ProblemFilters, signal: AbortSignal, request = fetch) {
+  const page = await get<ProblemPage>(endpoint + filterQuery(filters), signal, request)
+  for (const problem of page.problems) validateProofStatus(problem?.status)
+  return page
+}
+
+export async function readProblem(
   identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
 ) {
   const query = cursors ? '?' + new URLSearchParams(cursors) : ''
-  return get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + query, signal, request)
+  const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + query, signal, request)
+  validateProofStatus(problem?.status)
+  return problem
 }
 
 export function readSubjects(signal: AbortSignal, request = fetch) {

@@ -11,6 +11,7 @@ use mongodb::{
 use tokio::sync::OnceCell;
 
 const PROBLEMS: &str = "proofProblems";
+pub(crate) const PROOF_RECORDS: &str = "proofRecords";
 pub(crate) const PROOF_DUE_INDEX: &str = "proof_receipt_due";
 const ID_UNAVAILABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "problem_id_unavailable");
@@ -122,6 +123,10 @@ impl Store {
                 .build(),
         )
     }
+    pub fn problems_with_decisions(&self) -> Collection<Document> {
+        self.durable_collection(PROBLEMS)
+    }
+
     pub async fn threads(&self) -> Result<&Collection<Document>> {
         self.threads
             .get_or_try_init(|| async {
@@ -185,7 +190,7 @@ impl Store {
     pub async fn proof_records(&self) -> Result<&Collection<proofs::ProofRecord>> {
         self.proof_records
             .get_or_try_init(|| async {
-                let coll = self.db.collection("proofRecords");
+                let coll = self.durable_collection(PROOF_RECORDS).clone_with_type();
                 coll.create_index(
                     IndexModel::builder()
                         .keys(doc! {"repositoryId": 1, "targetDigest": 1, "proofSha": 1})
@@ -198,40 +203,121 @@ impl Store {
             .await
     }
 
-    pub async fn insert_verified_proof(
-        &self,
-        mut binding: Document,
-        evidence: Document,
-    ) -> Result<()> {
-        self.proof_records().await?;
-        let collection = self.durable_collection("proofRecords");
-        let key = doc! {
-            "repositoryId": binding.get_str("repositoryId").expect("proof repository"),
-            "targetDigest": binding.get_str("targetDigest").expect("proof target"),
-            "proofSha": evidence.get_str("proofSha").expect("verified commit"),
+    pub async fn insert_verified_proof(&self, binding: Document, evidence: Document) -> Result<()> {
+        let problem_id = evidence
+            .get_str("problemId")
+            .ok()
+            .filter(|id| problem_ids::valid(id))
+            .ok_or(CHANGED)?
+            .to_owned();
+        let registration_fields = [
+            ("installationId", "repository.installationId"),
+            ("repositoryId", "repository.id"),
+            ("targetId", "target.id"),
+            ("targetDigest", "target.digest"),
+            ("baselineSha", "target.baselineSha"),
+        ];
+        let equality = registration_fields
+            .map(|(source, target)| {
+                binding.get_str(source).map(|value| {
+                    doc! {"$eq": [format!("${target}"), {"$literal": value}]}
+                })
+            })
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| CHANGED)?;
+        let mut registration = problems::ready();
+        registration.extend(doc! {"problemId": &problem_id, "$expr": {"$and": equality}});
+        let problems = self.problems_with_decisions();
+        let collation = problems::catalog_collation();
+        let Some(problem) = problems
+            .find_one(registration.clone())
+            .projection(doc! {"_id": 1, "proofDecision": 1})
+            .collation(collation.clone())
+            .await?
+        else {
+            return Err(CHANGED);
         };
-        binding.insert(
-            "verdict",
-            evidence.get_str("verdict").expect("verified verdict"),
-        );
-        let mut record = evidence;
-        record.extend(binding.clone());
-        let fields: Document = binding
-            .keys()
-            .map(|name| (name.clone(), 1_i32.into()))
-            .collect();
-        // One fixed solution commit has one verdict. Preserve its first citation,
-        // and verify the existing record before treating a retry as published.
-        let saved = collection
-            .find_one_and_update(key, doc! {"$setOnInsert": record})
-            .upsert(true)
-            .return_document(ReturnDocument::After)
-            .projection(fields)
-            .await?;
-        if saved.is_some_and(|saved| binding.iter().all(|(name, v)| saved.get(name) == Some(v))) {
-            Ok(())
-        } else {
-            Err(CHANGED)
+        let records = self.proof_records().await?.clone_with_type::<Document>();
+        let key = doc! {
+            "repositoryId": binding.get_str("repositoryId").map_err(|_| CHANGED)?,
+            "targetDigest": binding.get_str("targetDigest").map_err(|_| CHANGED)?,
+            "proofSha": evidence.get_str("proofSha").map_err(|_| CHANGED)?,
+        };
+        registration.insert("_id", problem.get("_id").ok_or(CHANGED)?);
+        let mut decided = problem.contains_key("proofDecision");
+        let eligible =
+            proofs::verified_proofs(proofs::registered_proofs(binding.clone(), &problem_id));
+        if !decided {
+            // Publish a recovered citation before a crash can leave an earlier-sorting
+            // competitor alongside it. Legacy citations already set the public verdict.
+            if let Some(prior) = records
+                .find_one(eligible.clone())
+                .projection(doc! {"_id": 1})
+                .sort(doc! {"problemId": 1, "_id": 1})
+                .collation(collation.clone())
+                .await?
+            {
+                Self::publish_proof_decision(&problems, &registration, &prior).await?;
+                decided = true;
+            }
         }
+
+        let mut record = evidence;
+        record.extend(binding);
+        // Retain the first citation for each commit. The original archive of
+        // every verified attempt is stored separately in the attempt inbox.
+        records
+            .update_one(key.clone(), doc! {"$setOnInsert": record})
+            .upsert(true)
+            .collation(collation.clone())
+            .await?;
+        let mut candidate = eligible;
+        candidate.extend(key);
+        let citation = records
+            .find_one(candidate)
+            .projection(doc! {"_id": 1})
+            .collation(collation)
+            .await?
+            .ok_or(CHANGED)?;
+        if !decided {
+            Self::publish_proof_decision(&problems, &registration, &citation).await?;
+        }
+        Ok(())
+    }
+
+    async fn publish_proof_decision(
+        problems: &Collection<Document>,
+        registration: &Document,
+        citation: &Document,
+    ) -> Result<()> {
+        let collation = problems::catalog_collation();
+        // Overlapping publishers can propose different citations. The first durable
+        // decision wins, scoped to the original ready registration.
+        let mut unset = registration.clone();
+        unset.insert("proofDecision", doc! {"$exists": false});
+        if problems
+            .update_one(
+                unset,
+                doc! {"$set": {"proofDecision": citation.get_object_id("_id").map_err(|_| CHANGED)?}},
+            )
+            .collation(collation.clone())
+            .await?
+            .matched_count
+            == 0
+        {
+            let mut decided = registration.clone();
+            decided.insert("proofDecision", doc! {"$type": "objectId"});
+            if problems
+                .find_one(decided)
+                .projection(doc! {"_id": 1})
+                .collation(collation)
+                .await?
+                .is_none()
+            {
+                return Err(CHANGED);
+            }
+        }
+        Ok(())
     }
 }

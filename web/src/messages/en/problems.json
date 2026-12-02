@@ -44,10 +44,7 @@
   "run": "Verification run",
   "more": "More proof commits",
   "disproved": "Disproved",
-  "conflicting": "Conflicting evidence",
   "disprovedEmpty": "No problems have verified disproofs yet.",
-  "conflictingEmpty": "No problems have conflicting verified evidence.",
-  "conflictingHelp": "Verified records for both the proposition and its negation are available for this target.",
   "disproofHistory": "Verified disproofs",
   "pullRequest": "Pull request",
   "moreDisproofs": "More disproof commits"
