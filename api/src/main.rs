@@ -9,8 +9,8 @@ mod proofs;
 mod provisioning;
 mod publishing;
 mod replay;
-mod research_ids;
 mod research;
+mod research_ids;
 mod store;
 
 use axum::{

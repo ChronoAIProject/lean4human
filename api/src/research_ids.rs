@@ -7,7 +7,6 @@ use mongodb::{
 };
 
 pub(crate) const ROOT: &str = "1";
-pub(crate) const LEGACY_NAMESPACE: &str = "1.1";
 pub(crate) const MAX_ID_BYTES: usize = 1024;
 const MAX_NAMESPACE_BYTES: usize = MAX_ID_BYTES - "l4h:1::formal:1@1".len();
 const MAX_ATTEMPTS: usize = 32;
@@ -61,10 +60,7 @@ fn namespace_valid(value: &str) -> bool {
 }
 
 pub(crate) fn issuance_namespace(value: &str) -> bool {
-    value.len() <= MAX_NAMESPACE_BYTES
-        && namespace_valid(value)
-        && value != LEGACY_NAMESPACE
-        && !value.starts_with("1.1.")
+    value.len() <= MAX_NAMESPACE_BYTES && namespace_valid(value)
 }
 
 fn object_kind(kind: &str) -> bool {
@@ -97,12 +93,12 @@ pub(crate) fn successor(value: &str) -> Option<String> {
 
 pub(crate) fn legacy_ids(number: i64) -> (String, String) {
     (
-        format!("l4h:1:{LEGACY_NAMESPACE}:claim:{number}"),
-        format!("l4h:1:{LEGACY_NAMESPACE}:formal:{number}@1"),
+        format!("l4h:1:{ROOT}:claim:{number}"),
+        format!("l4h:1:{ROOT}:formal:{number}@1"),
     )
 }
 
-fn duplicate(error: &mongodb::error::Error) -> bool {
+pub(crate) fn duplicate(error: &mongodb::error::Error) -> bool {
     matches!(error.kind.as_ref(),
         ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000
     )
@@ -148,7 +144,6 @@ async fn reserve(
     if counters.find_one(doc! {"_id": &stream}).await?.is_none() {
         let floor = match (namespace, kind) {
             (ROOT, "claim" | "formal") => store.legacy_problem_floor().await?.to_string(),
-            (ROOT, CHILD) => "1".into(),
             _ => "0".into(),
         };
         insert_once(&counters, stream.clone(), doc! {"last": floor}).await?;
@@ -376,20 +371,38 @@ mod tests {
     fn parses_canonical_identifiers_at_the_byte_budget() {
         let namespace = format!("1{}", ".7".repeat(200));
         let serial = "9".repeat(40);
-        let version = "4".repeat(MAX_ID_BYTES - "l4h:1::formal:@".len() - namespace.len() - serial.len());
+        let version =
+            "4".repeat(MAX_ID_BYTES - "l4h:1::formal:@".len() - namespace.len() - serial.len());
         let id = format!("l4h:1:{namespace}:formal:{serial}@{version}");
         assert_eq!(id.len(), MAX_ID_BYTES);
         assert_eq!(
             ResearchId::parse(&id).unwrap(),
-            ResearchId { namespace, kind: "formal".into(), serial, version: Some(version) }
+            ResearchId {
+                namespace,
+                kind: "formal".into(),
+                serial,
+                version: Some(version)
+            }
         );
         assert!(ResearchId::parse(&format!("{id}1")).is_none());
         assert_eq!(ResearchId::parse("l4h:1:1:work:4").unwrap().version, None);
         for invalid in [
-            "L4H:1:1:claim:1", "l4h:2:1:claim:1", "l4h:1:2:claim:1", "l4h:1:1.02:claim:1",
-            "l4h:1:1.:claim:1", "l4h:1:1..2:claim:1", "l4h:1:1:claims:1", "l4h:1:1:claim:01",
-            "l4h:1:1:claim:0", "l4h:1:1:claim:１", "l4h:1:1:claim:+1", "l4h:1:1:claim:1 ",
-            "l4h:1:1:claim:1@0", "l4h:1:1:claim:1@", "l4h:1:1:claim:1@2@3", "l4h:1:1:claim:1:2",
+            "L4H:1:1:claim:1",
+            "l4h:2:1:claim:1",
+            "l4h:1:2:claim:1",
+            "l4h:1:1.02:claim:1",
+            "l4h:1:1.:claim:1",
+            "l4h:1:1..2:claim:1",
+            "l4h:1:1:claims:1",
+            "l4h:1:1:claim:01",
+            "l4h:1:1:claim:0",
+            "l4h:1:1:claim:１",
+            "l4h:1:1:claim:+1",
+            "l4h:1:1:claim:1 ",
+            "l4h:1:1:claim:1@0",
+            "l4h:1:1:claim:1@",
+            "l4h:1:1:claim:1@2@3",
+            "l4h:1:1:claim:1:2",
         ] {
             assert!(ResearchId::parse(invalid).is_none(), "{invalid}");
         }
@@ -398,9 +411,14 @@ mod tests {
     #[test]
     fn decimal_successor_carries_without_machine_integer_conversion() {
         for (input, expected) in [
-            ("9", "10"), ("999999", "1000000"), ("9007199254740991", "9007199254740992"),
+            ("9", "10"),
+            ("999999", "1000000"),
+            ("9007199254740991", "9007199254740992"),
             ("9223372036854775807", "9223372036854775808"),
-            ("9999999999999999999999999999999999999999", "10000000000000000000000000000000000000000"),
+            (
+                "9999999999999999999999999999999999999999",
+                "10000000000000000000000000000000000000000",
+            ),
         ] {
             assert_eq!(successor(input).as_deref(), Some(expected));
         }
@@ -413,16 +431,29 @@ mod tests {
     #[ignore = "requires TEST_MONGODB_URI"]
     async fn independent_streams_recover_pending_reservations_and_keep_their_budget() {
         let env = [
-            ("MONGODB_URI".into(), std::env::var("TEST_MONGODB_URI").unwrap()),
-            ("MONGODB_DATABASE".into(), format!("rust_research_allocator_{}", mongodb::bson::oid::ObjectId::new())),
-        ].into();
+            (
+                "MONGODB_URI".into(),
+                std::env::var("TEST_MONGODB_URI").unwrap(),
+            ),
+            (
+                "MONGODB_DATABASE".into(),
+                format!(
+                    "rust_research_allocator_{}",
+                    mongodb::bson::oid::ObjectId::new()
+                ),
+            ),
+        ]
+        .into();
         let store = Store::new(&env).await.unwrap();
         let counters = store.durable_collection("researchIdCounters");
-        counters.insert_one(doc! {
-            "_id": {"namespace": "1.2", "kind": "claim"},
-            "last": "1",
-            "pending": "interrupted",
-        }).await.unwrap();
+        counters
+            .insert_one(doc! {
+                "_id": {"namespace": "1.2", "kind": "claim"},
+                "last": "1",
+                "pending": "interrupted",
+            })
+            .await
+            .unwrap();
         let restarted = Store::new(&env).await.unwrap();
         let (other_request, replay, other_namespace, other_kind) = tokio::join!(
             allocate(&store, "1.2", "claim", "other"),
@@ -434,20 +465,38 @@ mod tests {
         assert_eq!(replay.unwrap(), "l4h:1:1.2:claim:1");
         assert_eq!(other_namespace.unwrap(), "l4h:1:1.3:claim:1");
         assert_eq!(other_kind.unwrap(), "l4h:1:1.2:formal:1");
-        let replay = allocate(&restarted, "1.2", "claim", "interrupted").await.unwrap();
+        let replay = allocate(&restarted, "1.2", "claim", "interrupted")
+            .await
+            .unwrap();
         assert_eq!(replay, "l4h:1:1.2:claim:1");
 
         let namespace = format!("1.{}", "2".repeat(MAX_NAMESPACE_BYTES - 2));
-        assert_eq!(allocate(&store, &namespace, "formal", "first").await.unwrap().len(), MAX_ID_BYTES - 2);
+        assert_eq!(
+            allocate(&store, &namespace, "formal", "first")
+                .await
+                .unwrap()
+                .len(),
+            MAX_ID_BYTES - 2
+        );
         for n in 2..=9 {
-            allocate(&store, &namespace, "formal", &n.to_string()).await.unwrap();
+            allocate(&store, &namespace, "formal", &n.to_string())
+                .await
+                .unwrap();
         }
         assert_eq!(
-            allocate(&store, &namespace, "formal", "overflow").await.unwrap_err().1,
+            allocate(&store, &namespace, "formal", "overflow")
+                .await
+                .unwrap_err()
+                .1,
             "research_id_budget_exhausted",
         );
-        assert!(allocate(&store, &namespace, "formal", "first").await.is_ok());
-        assert_eq!(allocate(&store, "1.3", "formal", "other").await.unwrap(), "l4h:1:1.3:formal:1");
+        assert!(allocate(&store, &namespace, "formal", "first")
+            .await
+            .is_ok());
+        assert_eq!(
+            allocate(&store, "1.3", "formal", "other").await.unwrap(),
+            "l4h:1:1.3:formal:1"
+        );
 
         store.db.drop().await.unwrap();
     }

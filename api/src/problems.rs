@@ -347,19 +347,12 @@ struct PublicIdentity {
 impl IdentityRow {
     fn public(self) -> Result<PublicIdentity> {
         let alias = self.number.map(|n| n.to_string());
-        let research_id = self
-            .research_id
-            .or_else(|| alias.as_ref().map(|n| format!("l4h:1:1:claim:{n}")))
-            .filter(|value| claim_id(value).is_some())
-            .ok_or(INVALID_RECORD)?;
-        let formal_version_id = self
-            .formal_version_id
-            .or_else(|| alias.as_ref().map(|n| format!("l4h:1:1:formal:{n}@1")))
-            .filter(|value| {
-                ResearchId::parse(value)
-                    .is_some_and(|id| id.kind == "formal" && id.version.is_some())
-            })
-            .ok_or(INVALID_RECORD)?;
+        let (research_id, formal_version_id) = crate::proofs::publication_ids(
+            self.research_id.as_deref(),
+            self.formal_version_id.as_deref(),
+            self.number,
+        )
+        .ok_or(INVALID_RECORD)?;
         Ok(PublicIdentity {
             number: alias.unwrap_or_else(|| research_id.clone()),
             research_id,
@@ -746,15 +739,22 @@ async fn detail(
         }),
     };
     let proofs = app.store.proof_records().await?;
-    let key = positive_proofs(proof_binding(
-        row.repository
-            .installation_id
-            .as_deref()
-            .unwrap_or_default(),
-        &row.repository.id,
-        &row.target.id,
-        &row.target.digest,
-        &row.target.baseline_sha,
+    let alias = row.identity.number;
+    let identity = row.identity.public()?;
+    let key = positive_proofs(crate::proofs::pinned_filter(
+        proof_binding(
+            row.repository
+                .installation_id
+                .as_deref()
+                .unwrap_or_default(),
+            &row.repository.id,
+            &row.target.id,
+            &row.target.digest,
+            &row.target.baseline_sha,
+        ),
+        alias,
+        &identity.research_id,
+        &identity.formal_version_id,
     ));
     let mut page_key = key.clone();
     if let Some(before) = &before {
@@ -808,7 +808,7 @@ async fn detail(
         })
         .collect();
     Ok(Json(ProblemDetail {
-        identity: row.identity.public()?,
+        identity,
         title: row.title,
         status: if proved {
             ProofStatus::Proved

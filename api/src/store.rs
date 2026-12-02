@@ -110,7 +110,13 @@ impl Store {
                 .sort(doc! {"number": -1})
                 .projection(doc! {"number": 1})
                 .into_future(),
-            counters.find_one(doc! {"_id": PROBLEM_SEQUENCE}).into_future()
+            // Reserve through the last legacy allocation atomically. An older replica
+            // can finish a publication it already numbered, but cannot allocate
+            // another number after this write. Keep the actual cutover waterline.
+            counters.find_one_and_update(doc! {"_id": PROBLEM_SEQUENCE}, vec![doc! {"$set": {
+                "researchCutoverFloor": {"$ifNull": ["$researchCutoverFloor", "$last", 0_i64]},
+                "last": i64::MAX
+            }}]).upsert(true).return_document(mongodb::options::ReturnDocument::After).into_future()
         )?;
         let read = |row: Option<Document>, field| match row {
             Some(row) => row
@@ -118,7 +124,9 @@ impl Store {
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data")),
             None => Ok(0),
         };
-        Ok(read(highest, "number")?.max(read(counter, "last")?).max(0))
+        Ok(read(highest, "number")?
+            .max(read(counter, "researchCutoverFloor")?)
+            .max(0))
     }
 
     pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {

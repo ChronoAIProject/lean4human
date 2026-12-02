@@ -825,6 +825,13 @@ async fn source_view(a: &App, row: Document) -> Result<Json<Value>> {
             &field(target, "digest")?,
             &field(target, "baselineSha")?,
         );
+        let (claim, formal) = publication_ids(&row)?;
+        let binding = proofs::pinned_filter(
+            binding,
+            number(&row),
+            &claim.ok_or(BAD_DATA)?,
+            &formal.ok_or(BAD_DATA)?,
+        );
         for verdict in ["proved", "disproved", "source_conflict"] {
             let mut filter = binding.clone();
             filter.insert("verdict", verdict);

@@ -324,18 +324,28 @@ impl Content {
 
 fn validate_relation(source: &str, kind: &str, relation: &Relation) -> Result<()> {
     let id = ResearchId::parse(&relation.id).ok_or_else(|| invalid("invalid_research_relation"))?;
-    let allowed = match (relation.kind, kind, id.kind.as_str(), id.version.is_some()) {
+    let allowed = matches!(
+        (relation.kind, kind, id.kind.as_str(), id.version.is_some()),
         (RelationKind::Contains, "theory", "work", true)
-        | (RelationKind::Contains, "theory" | "work", "claim", false)
-        | (RelationKind::Formalizes, "formal", "claim", false)
-        | (RelationKind::Cites, _, "work" | "formal", true)
-        | (RelationKind::Cites, _, "theory" | "claim", false)
-        | (RelationKind::DependsOn, "claim", "claim", false)
-        | (RelationKind::DependsOn, "theory" | "work" | "formal", "claim" | "theory", false)
-        | (RelationKind::DependsOn, "theory" | "work" | "formal", "work" | "formal", true)
-        | (RelationKind::Supersedes, "claim", "claim", false) => true,
-        _ => false,
-    };
+            | (RelationKind::Contains, "theory" | "work", "claim", false)
+            | (RelationKind::Formalizes, "formal", "claim", false)
+            | (RelationKind::Cites, _, "work" | "formal", true)
+            | (RelationKind::Cites, _, "theory" | "claim", false)
+            | (RelationKind::DependsOn, "claim", "claim", false)
+            | (
+                RelationKind::DependsOn,
+                "theory" | "work" | "formal",
+                "claim" | "theory",
+                false
+            )
+            | (
+                RelationKind::DependsOn,
+                "theory" | "work" | "formal",
+                "work" | "formal",
+                true
+            )
+            | (RelationKind::Supersedes, "claim", "claim", false)
+    );
     if !allowed
         || object_id(&id) == source
         || relation
@@ -721,7 +731,11 @@ impl Portal {
             ];
             let public_identity = fields
                 .into_iter()
-                .filter_map(|key| identity.get(key).map(|value| (key, value.clone())))
+                .filter_map(|key| {
+                    identity
+                        .get(key)
+                        .map(|value| (key.to_owned(), value.clone()))
+                })
                 .collect::<Document>();
             content["sourceIdentity"] = json!(public_identity);
         }
@@ -738,7 +752,11 @@ impl Portal {
             ];
             let fixed = fields
                 .into_iter()
-                .filter_map(|key| evidence.get(key).map(|value| (key, value.clone())))
+                .filter_map(|key| {
+                    evidence
+                        .get(key)
+                        .map(|value| (key.to_owned(), value.clone()))
+                })
                 .collect::<Document>();
             content["sourceEvidence"] = json!(fixed);
         }

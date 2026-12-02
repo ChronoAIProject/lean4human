@@ -298,6 +298,19 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         published["provisioning"]["errorCode"],
         "github_app_not_configured"
     );
+    // A still-serving binary using the former find-and-increment contract
+    // cannot take a serial that the new root stream may issue.
+    let retired = app
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("proofCounters")
+        .find_one_and_update(
+            doc! {"_id": "proofProblems", "last": {"$lt": i64::MAX}},
+            doc! {"$inc": {"last": 1_i64}},
+        )
+        .await
+        .unwrap();
+    assert!(retired.is_none());
     let numbers = [
         published["number"].as_str().unwrap(),
         different["number"].as_str().unwrap(),
@@ -575,8 +588,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "revision": 0, "title": "Legacy", "subjects": ["Mathematics"], "references": [{"citation": "A book", "locator": "page 3"}]
     }), 200).await;
     assert_eq!(corrected["number"], "L4H-000001");
-    assert_eq!(corrected["researchId"], "l4h:1:1.1:claim:1");
-    assert_eq!(corrected["formalVersionId"], "l4h:1:1.1:formal:1@1");
+    assert_eq!(corrected["researchId"], "l4h:1:1:claim:1");
+    assert_eq!(corrected["formalVersionId"], "l4h:1:1:formal:1@1");
     assert_eq!(corrected["content"]["source"], "A book, page 3");
     let second_id = ObjectId::parse_str(second["id"].as_str().unwrap()).unwrap();
     restarted.store.problems().await.unwrap().update_one(doc! {"_id": second_id}, doc! {"$set": {
