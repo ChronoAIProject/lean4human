@@ -9,13 +9,13 @@ use github::{
 };
 use mongodb::{
     bson::{doc, oid::ObjectId, serialize_to_document, Document},
-    options::{CollectionOptions, WriteConcern},
-    Collection, Database,
+    options::{CollectionOptions, IndexOptions, WriteConcern},
+    Collection, Database, IndexModel,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 use url::Url;
 
 pub use github::ConfigError;
@@ -26,6 +26,7 @@ pub struct ProblemProvisioner {
     problems: Collection<Publication>,
     github: Option<GitHub>,
     publisher_wakeup: Notify,
+    pending_publisher_index: OnceCell<()>,
 }
 
 #[derive(Debug)]
@@ -155,6 +156,7 @@ impl ProblemProvisioner {
             problems: db.collection_with_options("proofProblems", options),
             github: GitHub::new(settings)?,
             publisher_wakeup: Notify::new(),
+            pending_publisher_index: OnceCell::new(),
         })
     }
 
@@ -279,10 +281,25 @@ impl ProblemProvisioner {
         let Some(github) = &self.github else {
             return Ok(());
         };
+        // Most publications have no pending event. Recover only indexed inbox entries.
+        self.pending_publisher_index
+            .get_or_try_init(|| async {
+                self.problems
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! {"pendingPublisherRuns.runId": 1})
+                            .options(IndexOptions::builder().sparse(true).build())
+                            .build(),
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ResumeError::Database)
+            })
+            .await?;
         let mut pending = self
             .problems
             .clone_with_type::<PendingPublication>()
-            .find(doc! {"pendingPublisherRuns.0": {"$exists": true}})
+            .find(doc! {"pendingPublisherRuns.runId": {"$exists": true}})
             .projection(doc! {"pendingPublisherRuns": 1})
             .await
             .map_err(|_| ResumeError::Database)?;
