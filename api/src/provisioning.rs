@@ -1,7 +1,7 @@
 mod github;
 mod target;
 
-use crate::publishing::Frozen;
+use crate::{problem_ids, publishing::Frozen};
 use futures_util::TryStreamExt;
 use github::{
     Failure, FailureCode, GitHub, ReadSession, Repository, Session, TemplatePin, WorkflowHook,
@@ -33,13 +33,31 @@ pub enum ResumeError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Publication {
     #[serde(rename = "_id")]
     id: ObjectId,
-    number: i64,
+    number: Option<i64>,
+    problem_id: Option<String>,
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
+}
+
+impl Publication {
+    fn repository_name(&self, filter: &mut mongodb::bson::Document) -> Option<String> {
+        match (&self.problem_id, self.number) {
+            (Some(id), _) if problem_ids::valid(id) => {
+                filter.insert("problemId", id);
+                Some(id.clone())
+            }
+            (None, Some(number)) if number > 0 => {
+                filter.insert("number", doc! {"$type": "long", "$eq": number});
+                Some(format!("problem-{number:06}"))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -136,22 +154,26 @@ impl ProblemProvisioner {
         })
     }
 
-    /// Called after the admin flow has authorized access and frozen a numbered publication.
+    /// Called after the admin flow has authorized access and frozen a publication.
     /// An explicit retry resumes the persisted step for that same MongoDB object.
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
-        let mut filter = doc! {
+        let mut filter = problem_ids::assigned_filter();
+        filter.extend(doc! {
             "_id": id,
-            "number": {"$type": "long", "$gt": 0_i64},
             "stage": {"$in": ["queued", "provisioning", "failed"]},
-        };
+        });
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(
+                doc! {"number": 1, "problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1},
+            )
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
-        filter.insert("number", doc! {"$type": "long", "$eq": publication.number});
+        let name = publication
+            .repository_name(&mut filter)
+            .ok_or(ResumeError::NotPublished)?;
         let status = match publication.provisioning {
             Some(status) => {
                 filter.insert("provisioning.revision", status.revision);
@@ -168,7 +190,7 @@ impl ProblemProvisioner {
         };
         let mut attempt = Attempt {
             service: self,
-            name: format!("problem-{:06}", publication.number),
+            name,
             filter,
             status,
             frozen: publication.frozen,
@@ -189,14 +211,14 @@ impl ProblemProvisioner {
         let Some(github) = &self.github else {
             return Ok(false);
         };
-        let mut filter = doc! {
-            "number": {"$type": "long", "$gt": 0_i64},
+        let mut filter = problem_ids::assigned_filter();
+        filter.extend(doc! {
             "stage": {"$in": ["provisioning", "failed"]},
             "provisioning.step": "awaiting_target",
             "provisioning.workflowHookId": {"$type": "string"},
             "repository.id": repository_id.to_string(),
             "repository.publicationCommitSha": {"$type": "string"},
-        };
+        });
         if let Some(installation_id) = installation_id {
             filter.insert("repository.installationId", installation_id.to_string());
         }
@@ -204,16 +226,12 @@ impl ProblemProvisioner {
             .problems
             .find(filter.clone())
             .limit(2)
-            .projection(doc! {"number": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(
+                doc! {"number": 1, "problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1},
+            )
             .await
             .map_err(|_| ResumeError::Database)?;
-        let Some(Publication {
-            id,
-            number,
-            provisioning: Some(status),
-            repository: Some(verified),
-            frozen: Some(frozen),
-        }) = matches
+        let Some(publication) = matches
             .try_next()
             .await
             .map_err(|_| ResumeError::Database)?
@@ -228,6 +246,19 @@ impl ProblemProvisioner {
         {
             return Err(ResumeError::Database);
         }
+        let Some(name) = publication.repository_name(&mut filter) else {
+            return Ok(false);
+        };
+        let Publication {
+            id,
+            provisioning: Some(status),
+            repository: Some(verified),
+            frozen: Some(frozen),
+            ..
+        } = publication
+        else {
+            return Ok(false);
+        };
         let Checkpoint::AwaitingTarget {
             intent,
             workflow_hook_id: Some(hook_id),
@@ -241,7 +272,6 @@ impl ProblemProvisioner {
             return Ok(false);
         }
         filter.insert("_id", id);
-        filter.insert("number", number);
         filter.insert("provisioning.revision", status.revision);
         filter.insert(
             "repository.installationId",
@@ -253,7 +283,7 @@ impl ProblemProvisioner {
         );
         let attempt = Attempt {
             service: self,
-            name: format!("problem-{number:06}"),
+            name,
             filter,
             status,
             frozen: None,
