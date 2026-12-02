@@ -66,6 +66,8 @@ pub struct Failure {
     http_status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+    #[serde(skip)]
+    transport_unavailable: bool,
 }
 
 impl From<FailureCode> for Failure {
@@ -74,6 +76,7 @@ impl From<FailureCode> for Failure {
             code,
             http_status: None,
             request_id: None,
+            transport_unavailable: false,
         }
     }
 }
@@ -82,6 +85,15 @@ impl Failure {
     pub(crate) fn http_status(&self) -> Option<StatusCode> {
         self.http_status
             .and_then(|status| StatusCode::from_u16(status).ok())
+    }
+
+    pub(crate) fn is_transport_unavailable(&self) -> bool {
+        self.transport_unavailable
+    }
+
+    fn with_transport_error(mut self, error: reqwest::Error) -> Self {
+        self.transport_unavailable = error.is_timeout() || error.is_connect();
+        self
     }
 
     fn response(code: FailureCode, response: &Response) -> Self {
@@ -99,6 +111,7 @@ impl Failure {
             code,
             http_status: Some(response.status().as_u16()),
             request_id,
+            transport_unavailable: false,
         }
     }
 
@@ -821,7 +834,10 @@ async fn read<T: DeserializeOwned>(
     status: StatusCode,
     error: FailureCode,
 ) -> Result<T, Failure> {
-    let response = request.send().await.map_err(|_| error)?;
+    let response = request
+        .send()
+        .await
+        .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
     decode(response, status, error).await
 }
 
@@ -832,7 +848,10 @@ pub(super) async fn decode<T: DeserializeOwned>(
 ) -> Result<T, Failure> {
     let failure = Failure::response(error, &response);
     if response.status() == status {
-        response.json::<T>().await.map_err(|_| failure)
+        response
+            .json::<T>()
+            .await
+            .map_err(|cause| failure.with_transport_error(cause))
     } else {
         Err(failure)
     }

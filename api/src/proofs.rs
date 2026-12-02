@@ -22,6 +22,7 @@ const RECEIPT_BATCH_SIZE: usize = 8;
 const RECEIPT_LEASE_MS: i64 = 120_000;
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(75);
 const RECEIPT_MAX_RETRIES: i32 = 5;
+const VERIFICATION_TIMED_OUT: &str = "verification_timed_out";
 const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
@@ -610,6 +611,13 @@ pub(crate) async fn run_pending(app: &App) {
 
 /// Process one bounded batch of due, signed completions.
 pub(crate) async fn process_pending(app: &App) -> Result<usize> {
+    process_pending_with_timeout(app, RECEIPT_TIMEOUT).await
+}
+
+pub(crate) async fn process_pending_with_timeout(
+    app: &App,
+    verification_timeout: Duration,
+) -> Result<usize> {
     if !app.problem_provisioner.configured() {
         return Ok(0);
     }
@@ -617,7 +625,7 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
     let cutoff = DateTime::now();
     for count in 0..RECEIPT_BATCH_SIZE {
         let now = DateTime::now();
-        let deadline = tokio::time::Instant::now() + RECEIPT_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + verification_timeout;
         // The due time also serves as the lease. A replica can reclaim it
         // after expiry if verification or cleanup was interrupted.
         let lease = DateTime::from_millis(now.timestamp_millis() + RECEIPT_LEASE_MS);
@@ -637,38 +645,30 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
         else {
             return Ok(count);
         };
-        let mut claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
-        let verification = tokio::time::timeout_at(deadline, process_saved(app, &saved)).await;
-        match verification {
-            Ok(Ok(outcome)) => {
-                let retry = retry_receipt(&saved, lease, outcome);
-                save_receipt_status(inbox, claim.clone(), outcome, retry).await?;
-                if retry {
-                    // Keep the claimed due time as backoff. The existing
-                    // worker will pick up the attempt when the lease expires.
-                    continue;
-                }
-                if outcome.reason.is_some() {
-                    // A concurrent replay may have archived a verified result
-                    // while this worker was checking the provider.
-                    claim.insert(
-                        "$or",
-                        [
-                            doc! {"verifiedReceipt": {"$exists": false}},
-                            doc! {"receiptPublished": true},
-                        ],
-                    );
-                }
-            }
-            Ok(Err(error)) if error.0 == CHANGED.0 => {}
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
+        let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
+        let verification = tokio::time::timeout_at(deadline, process_saved(app, &saved))
+            .await
+            .unwrap_or_else(|_| {
                 eprintln!(
                     "Proof completion verification timed out for {:?}",
                     saved.get("_id")
                 );
-                continue;
+                Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
+            });
+        match verification {
+            Ok(outcome) => {
+                let retry = retry_receipt(&saved, lease, outcome);
+                if outcome.reason.is_some() && !retry {
+                    update_receipt_status(inbox, claim, outcome, ReceiptSchedule::Release).await?;
+                    continue;
+                }
+                save_receipt_status(inbox, claim.clone(), outcome, retry).await?;
+                if retry {
+                    continue;
+                }
             }
+            Err(error) if error.0 == CHANGED.0 => {}
+            Err(error) => return Err(error),
         }
         inbox
             .update_one(claim, doc! {"$unset": {"receiptDueAt": ""}})
@@ -678,11 +678,31 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
 }
 
 fn retry_receipt(saved: &Document, lease: DateTime, outcome: ReceiptStatus) -> bool {
-    outcome.reason.is_some_and(receipt::retryable)
+    outcome
+        .reason
+        .is_some_and(|reason| reason == VERIFICATION_TIMED_OUT || receipt::retryable(reason))
         && saved.get_i32("receiptRetries").unwrap_or_default() < RECEIPT_MAX_RETRIES
         && saved
             .get_datetime("expiresAt")
             .is_ok_and(|expires| *expires > lease)
+}
+
+#[test]
+fn receipt_deadline_respects_retry_budget_and_expiry() {
+    let lease = DateTime::from_millis(RECEIPT_LEASE_MS);
+    let outcome = ReceiptStatus::pending(VERIFICATION_TIMED_OUT);
+    let mut saved = doc! {
+        "expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1),
+        "receiptRetries": RECEIPT_MAX_RETRIES - 1,
+    };
+    assert!(retry_receipt(&saved, lease, outcome));
+    saved.insert("receiptRetries", RECEIPT_MAX_RETRIES);
+    assert!(!retry_receipt(&saved, lease, outcome));
+    saved.remove("receiptRetries");
+    saved.insert("expiresAt", lease);
+    assert!(!retry_receipt(&saved, lease, outcome));
+    saved.remove("expiresAt");
+    assert!(!retry_receipt(&saved, lease, outcome));
 }
 
 async fn process_saved(app: &App, saved: &Document) -> Result<ReceiptStatus> {
@@ -815,7 +835,9 @@ async fn process(
     {
         Ok(access) => access,
         Err(error) => {
-            let reason = if error.http_status().is_some_and(receipt::temporary_status) {
+            let reason = if error.is_transport_unavailable()
+                || error.http_status().is_some_and(receipt::temporary_status)
+            {
                 "installation_read_temporarily_unavailable"
             } else {
                 "installation_read_unavailable"
@@ -917,26 +939,59 @@ async fn publish_receipt(
     Ok(ReceiptStatus::verified(verdict))
 }
 
+enum ReceiptSchedule {
+    Keep,
+    Retry,
+    Release,
+}
+
 async fn save_receipt_status(
+    inbox: &Collection<Document>,
+    update: Document,
+    outcome: ReceiptStatus,
+    retry: bool,
+) -> Result<()> {
+    let schedule = if retry {
+        ReceiptSchedule::Retry
+    } else {
+        ReceiptSchedule::Keep
+    };
+    update_receipt_status(inbox, update, outcome, schedule).await
+}
+
+async fn update_receipt_status(
     inbox: &Collection<Document>,
     mut update: Document,
     outcome: ReceiptStatus,
-    retry: bool,
+    schedule: ReceiptSchedule,
 ) -> Result<()> {
     update.insert("receiptPublished", doc! {"$ne": true});
     let mut status = doc! {"receiptStatus": outcome.status};
     if let Some(reason) = outcome.reason {
+        // A verification deadline can elapse after the archive is durable.
+        // Preserve its publication lease, including archives saved by a replay.
         update.insert("verifiedReceipt", doc! {"$exists": false});
         status.insert("receiptReason", reason);
     } else {
         status.insert("receiptPublished", true);
     }
     let mut changes = doc! {"$set": status};
-    if retry {
-        changes.insert("$inc", doc! {"receiptRetries": 1});
-    }
+    let mut unset = Document::new();
     if outcome.reason.is_none() {
-        changes.insert("$unset", doc! {"receiptReason": ""});
+        unset.insert("receiptReason", "");
+    }
+    match schedule {
+        ReceiptSchedule::Keep => {}
+        ReceiptSchedule::Retry => {
+            // Retain the current lease as the retry due time.
+            changes.insert("$inc", doc! {"receiptRetries": 1});
+        }
+        ReceiptSchedule::Release => {
+            unset.insert("receiptDueAt", "");
+        }
+    }
+    if !unset.is_empty() {
+        changes.insert("$unset", unset);
     }
     inbox.update_one(update, changes).await?;
     Ok(())
@@ -975,7 +1030,7 @@ async fn replay_attempt(
     };
     let status = tokio::time::timeout(Duration::from_secs(35), process(&app, &attempt, None))
         .await
-        .unwrap_or_else(|_| Ok(ReceiptStatus::pending("verification_timed_out")))?;
+        .unwrap_or_else(|_| Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT)))?;
     Ok(Json(status))
 }
 

@@ -20,6 +20,11 @@ const SCHEMA: &str = "mathesis.paper-contribution.v1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const MAX_LOG: usize = 8 * 1024 * 1024;
+const SOURCE_PENDING: &str = "workflow_source_pending";
+const SOURCE_MISMATCH: &str = "workflow_source_mismatch";
+const UPLOAD_PENDING: &str = "artifact_upload_pending";
+const UPLOAD_UNAVAILABLE: &str = "artifact_upload_unavailable";
+const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
 query($suite:ID!) {
   node(id:$suite) {
@@ -43,8 +48,8 @@ pub(super) fn retryable(reason: &str) -> bool {
         reason,
         "installation_read_temporarily_unavailable"
             | "github_temporarily_unavailable"
-            | "workflow_source_pending"
-            | "artifact_upload_pending"
+            | SOURCE_PENDING
+            | UPLOAD_PENDING
             | "artifact_unavailable"
     )
 }
@@ -231,27 +236,7 @@ impl Attempt<'_> {
             return Err("independent_workflow_unavailable");
         }
         let suite = fetch_source(access, run).await?;
-        let workflow = self.check_source_identity(run, &suite)?;
-        if workflow.run_attempt == self.attempt && workflow.file.is_none() {
-            return Err("workflow_source_pending");
-        }
-        if workflow.run_attempt > self.attempt {
-            if saved
-                .get_datetime("expiresAt")
-                .ok()
-                .is_none_or(|expires| *expires <= DateTime::now())
-            {
-                return Err("workflow_source_unavailable");
-            }
-            let captured = saved
-                .get_document("workflowSource")
-                .map_err(|_| "workflow_source_unavailable")?;
-            let captured: Suite = mongodb::bson::deserialize_from_document(captured.clone())
-                .map_err(|_| "workflow_source_mismatch")?;
-            self.check_source(run, &captured)?;
-        } else {
-            self.check_source(run, &suite)?;
-        }
+        self.verify_source(run, &suite, saved)?;
         let pull = self.check_pull(run)?;
         let (upload, artifacts, registry) = tokio::try_join!(
             self.upload_step(access, run),
@@ -295,53 +280,106 @@ impl Attempt<'_> {
         ))
     }
 
-    fn check_source_identity<'a>(
-        &self,
-        run: &Run,
-        suite: &'a Suite,
-    ) -> Verification<&'a SourceRun> {
-        let workflow = suite
-            .workflow_run
-            .as_ref()
-            .ok_or("workflow_source_unavailable")?;
-        if suite.id != run.check_suite_node_id
-            || suite
-                .app
-                .as_ref()
-                .is_none_or(|app| app.database_id != 15368)
-            || suite.commit.oid != run.head_sha
-            || suite.commit.repository.database_id != self.repository
-            || suite.commit.repository.name_with_owner != self.slug
-            || workflow.id != run.node_id
-            || workflow.database_id != self.run
-            || workflow.event != run.event
-            || workflow.workflow.database_id != run.workflow_id
+    fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<()> {
+        let (source, absent) = match self.source_binding(run, suite)? {
+            SourceBinding::Exact(_) => return Ok(()),
+            SourceBinding::FilePending(source) => (source, SOURCE_PENDING),
+            SourceBinding::Later(source) => (source, "workflow_source_unavailable"),
+        };
+        if saved
+            .get_datetime("expiresAt")
+            .ok()
+            .is_none_or(|expires| *expires <= DateTime::now())
+            || !saved.contains_key("workflowSource")
         {
-            return Err("workflow_source_mismatch");
+            return Err(absent);
         }
-        Ok(workflow)
+        let captured = saved
+            .get_document("workflowSource")
+            .map_err(|_| SOURCE_MISMATCH)?;
+        let captured: Suite = mongodb::bson::deserialize_from_document(captured.clone())
+            .map_err(|_| SOURCE_MISMATCH)?;
+        match self.source_binding(run, &captured) {
+            Ok(SourceBinding::Exact(captured_source)) if captured_source == source => Ok(()),
+            _ => Err(SOURCE_MISMATCH),
+        }
     }
 
     fn check_source(&self, run: &Run, suite: &Suite) -> Verification<()> {
-        let workflow = self.check_source_identity(run, suite)?;
-        let file = workflow
-            .file
-            .as_ref()
-            .ok_or("workflow_source_unavailable")?;
-        let source = file.repository_name.as_str();
-        if !matches!(source, SOURCE | ORGANIZATION_SOURCE) {
-            return Err("workflow_source_mismatch");
+        match self.source_binding(run, suite)? {
+            SourceBinding::Exact(_) => Ok(()),
+            SourceBinding::FilePending(_) => Err(SOURCE_PENDING),
+            SourceBinding::Later(_) => Err(SOURCE_MISMATCH),
         }
-        let source_url = format!("https://github.com/{source}/blob/{REVISION}/{PATH}");
-        let required_path = format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug);
-        if workflow.run_attempt != self.attempt
-            || workflow.workflow.resource_path != required_path
-            || file.path != PATH
-            || file.repository_file_url != source_url
+    }
+
+    fn source_binding(&self, run: &Run, suite: &Suite) -> Verification<SourceBinding> {
+        let commit = suite.commit.as_ref();
+        let repository = commit.and_then(|commit| commit.repository.as_ref());
+        let workflow_run = suite.workflow_run.as_ref();
+        let workflow = workflow_run.and_then(|run| run.workflow.as_ref());
+        let file = workflow_run.and_then(|run| run.file.as_ref());
+        let resource_path = workflow.and_then(|workflow| workflow.resource_path.as_deref());
+        let attempt = workflow_run.and_then(|run| run.run_attempt);
+        let later = attempt.is_some_and(|attempt| attempt > self.attempt);
+        let identity = [
+            suite.id.as_deref().map(|id| id == run.check_suite_node_id),
+            suite
+                .app
+                .as_ref()
+                .and_then(|app| app.database_id)
+                .map(|id| id == 15368),
+            commit
+                .and_then(|commit| commit.oid.as_deref())
+                .map(|oid| oid == run.head_sha),
+            repository
+                .and_then(|repo| repo.database_id)
+                .map(|id| id == self.repository),
+            repository
+                .and_then(|repo| repo.name_with_owner.as_deref())
+                .map(|name| name == self.slug),
+            workflow_run
+                .and_then(|run| run.id.as_deref())
+                .map(|id| id == run.node_id),
+            workflow_run
+                .and_then(|run| run.database_id)
+                .map(|id| id == self.run),
+            workflow_run
+                .and_then(|run| run.event.as_deref())
+                .map(|event| event == run.event),
+            workflow
+                .and_then(|workflow| workflow.database_id)
+                .map(|id| id == run.workflow_id),
+            attempt.map(|attempt| attempt >= self.attempt),
+        ];
+        if identity.contains(&Some(false)) {
+            return Err(SOURCE_MISMATCH);
+        }
+        // The required path and any file metadata must agree on one approved source.
+        let source = [SOURCE, ORGANIZATION_SOURCE]
+            .into_iter()
+            .find(|source| {
+                resource_path.is_none_or(|path| {
+                    path == format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug)
+                }) && file.is_none_or(|file| file.agrees_with(source, later))
+            })
+            .ok_or(SOURCE_MISMATCH)?;
+        if identity.contains(&None) || resource_path.is_none() {
+            return Err(SOURCE_PENDING);
+        }
+        if later {
+            return Ok(SourceBinding::Later(source));
+        }
+        let Some(file) = file else {
+            return Ok(SourceBinding::FilePending(source));
+        };
+        if file.path.is_none()
+            || file.repository_name.is_none()
+            || file.repository_file_url.is_none()
         {
-            return Err("workflow_source_mismatch");
+            return Err(SOURCE_PENDING);
         }
-        Ok(())
+        Ok(SourceBinding::Exact(source))
     }
 
     fn check_pull<'a>(&self, run: &'a Run) -> Verification<Option<&'a RunPull>> {
@@ -402,31 +440,59 @@ impl Attempt<'_> {
             ),
         ))
         .await?;
+        self.check_upload(run, &jobs)
+    }
+
+    fn check_upload(&self, run: &Run, jobs: &Jobs) -> Verification<UploadWindow> {
+        if jobs.total_count > 1 || jobs.jobs.len() > jobs.total_count {
+            return Err(UPLOAD_UNAVAILABLE);
+        }
         let [job] = jobs.jobs.as_slice() else {
-            return Err("artifact_upload_unavailable");
+            return Err(UPLOAD_PENDING);
         };
-        if jobs.total_count != 1
-            || job.run_id != self.run
+        if job.run_id != self.run
             || job.run_attempt != self.attempt
             || job.head_sha != run.head_sha
-            || job.conclusion.as_deref() != Some("success")
+            || job
+                .conclusion
+                .as_deref()
+                .is_some_and(|value| value != "success")
         {
-            return Err("artifact_upload_unavailable");
+            return Err(UPLOAD_UNAVAILABLE);
         }
-        let mut steps = job.steps.iter().filter(|step| step.number == 10);
-        let step = steps.next().ok_or("artifact_upload_unavailable")?;
+        let mut steps = job
+            .steps
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|step| step.number == 10 || step.name == UPLOAD_STEP);
+        let step = steps.next().ok_or(UPLOAD_PENDING)?;
         if steps.next().is_some()
-            || step.name != "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+            || step.number != 10
+            || step.name != UPLOAD_STEP
+            || step
+                .conclusion
+                .as_deref()
+                .is_some_and(|value| value != "success")
         {
-            return Err("artifact_upload_unavailable");
+            return Err(UPLOAD_UNAVAILABLE);
         }
-        match step.conclusion.as_deref() {
-            Some("success") => {}
-            None => return Err("artifact_upload_pending"),
-            Some(_) => return Err("artifact_upload_unavailable"),
+        let timestamp = |value: Option<&str>| {
+            value
+                .map(|value| stamp(Some(value)).ok_or(UPLOAD_UNAVAILABLE))
+                .transpose()
+        };
+        let started = timestamp(step.started_at.as_deref())?;
+        let completed = timestamp(step.completed_at.as_deref())?;
+        let (Some(started), Some(completed)) = (started, completed) else {
+            return Err(UPLOAD_PENDING);
+        };
+        if completed < started {
+            return Err(UPLOAD_UNAVAILABLE);
         }
-        let started = stamp(step.started_at.as_deref()).ok_or("artifact_upload_unavailable")?;
-        let completed = stamp(step.completed_at.as_deref()).ok_or("artifact_upload_unavailable")?;
+        if job.conclusion.is_none() || step.conclusion.is_none() {
+            return Err(UPLOAD_PENDING);
+        }
         Ok(UploadWindow { started, completed })
     }
 
@@ -455,10 +521,13 @@ async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite
     if !result.errors.is_empty() {
         return Err("workflow_source_unavailable");
     }
-    result
-        .data
-        .and_then(|data| data.node)
-        .ok_or("workflow_source_pending")
+    result.data.and_then(|data| data.node).ok_or(SOURCE_PENDING)
+}
+
+enum SourceBinding {
+    Exact(&'static str),
+    FilePending(&'static str),
+    Later(&'static str),
 }
 
 #[derive(Deserialize)]
@@ -474,49 +543,68 @@ struct SourceData {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Suite {
-    id: String,
+    id: Option<String>,
     app: Option<DatabaseId>,
-    commit: SourceCommit,
+    commit: Option<SourceCommit>,
     workflow_run: Option<SourceRun>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseId {
-    database_id: u64,
+    database_id: Option<u64>,
 }
 #[derive(Deserialize, Serialize)]
 struct SourceCommit {
-    oid: String,
-    repository: SourceRepo,
+    oid: Option<String>,
+    repository: Option<SourceRepo>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceRepo {
-    database_id: u64,
-    name_with_owner: String,
+    database_id: Option<u64>,
+    name_with_owner: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceRun {
-    id: String,
-    database_id: u64,
-    run_attempt: i64,
-    event: String,
-    workflow: Workflow,
+    id: Option<String>,
+    database_id: Option<u64>,
+    run_attempt: Option<i64>,
+    event: Option<String>,
+    workflow: Option<Workflow>,
     file: Option<SourceFile>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Workflow {
-    database_id: u64,
-    resource_path: String,
+    database_id: Option<u64>,
+    resource_path: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceFile {
-    path: String,
-    repository_name: String,
-    repository_file_url: String,
+    path: Option<String>,
+    repository_name: Option<String>,
+    repository_file_url: Option<String>,
+}
+
+impl SourceFile {
+    fn agrees_with(&self, source: &str, later: bool) -> bool {
+        self.path.as_deref().is_none_or(|path| path == PATH)
+            && self
+                .repository_name
+                .as_deref()
+                .is_none_or(|name| name == source)
+            && self.repository_file_url.as_deref().is_none_or(|url| {
+                // A rerun can use a different ref. Only the exact attempt's
+                // file URL can attest to its revision.
+                url.strip_prefix(&format!("https://github.com/{source}/blob/"))
+                    .and_then(|path| path.strip_suffix(&format!("/{PATH}")))
+                    .is_some_and(|reference| {
+                        reference == REVISION || (later && !reference.is_empty())
+                    })
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -530,7 +618,7 @@ struct Job {
     run_attempt: i64,
     head_sha: String,
     conclusion: Option<String>,
-    steps: Vec<Step>,
+    steps: Option<Vec<Step>>,
 }
 #[derive(Deserialize)]
 struct Step {
@@ -575,18 +663,23 @@ impl Artifacts {
         run: &Run,
         upload: &UploadWindow,
     ) -> Verification<&Artifact> {
-        if self.artifacts.is_empty() {
-            return Err("artifact_unavailable");
+        let mut in_window = false;
+        let mut original = None;
+        for item in &self.artifacts {
+            let created = stamp(Some(&item.created_at)).ok_or("artifact_binding_mismatch")?;
+            if created < upload.started || created > upload.completed {
+                continue;
+            }
+            in_window = true;
+            if item.matches(attempt, run) && original.replace(item).is_some() {
+                return Err("artifact_binding_mismatch");
+            }
         }
-        let mut matches = self
-            .artifacts
-            .iter()
-            .filter(|item| item.matches(attempt, run, upload));
-        let artifact = matches.next().ok_or("artifact_binding_mismatch")?;
-        if matches.next().is_some() {
-            return Err("artifact_binding_mismatch");
-        }
-        Ok(artifact)
+        original.ok_or(if in_window {
+            "artifact_binding_mismatch"
+        } else {
+            "artifact_unavailable"
+        })
     }
 
     fn check_name(&self, artifact: &Artifact, number: u64, attempt: i64) -> Verification<()> {
@@ -606,7 +699,7 @@ impl Artifacts {
 }
 
 impl Artifact {
-    fn matches(&self, attempt: &Attempt<'_>, run: &Run, upload: &UploadWindow) -> bool {
+    fn matches(&self, attempt: &Attempt<'_>, run: &Run) -> bool {
         self.id != 0
             && !self.expired
             && (1..=MAX_ARCHIVE).contains(&self.size_in_bytes)
@@ -615,8 +708,6 @@ impl Artifact {
                 .as_deref()
                 .and_then(|value| value.strip_prefix("sha256:"))
                 .is_some_and(sha256)
-            && stamp(Some(&self.created_at))
-                .is_some_and(|at| upload.started <= at && at <= upload.completed)
             && self.workflow_run.as_ref().is_some_and(|bound| {
                 bound.id == attempt.run
                     && bound.repository_id == attempt.repository
@@ -938,6 +1029,202 @@ fn entry(
 #[cfg(test)]
 #[path = "../../tests/proof_receipts.rs"]
 mod tests;
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    fn with_attempt(test: impl FnOnce(&Attempt<'_>, &Run, &Value)) {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/proof-receipt-provider.json"
+        ))
+        .unwrap();
+        let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+        let registration = Registration::read(&doc! {
+            "problemId": "L4H-20261203-000000-ABCD-Fixed-Proposition",
+            "target": {
+                "id": "fixed-proposition",
+                "digest": hash(b"fixed proposition"),
+                "baselineSha": &run.pull_requests[0].base.sha,
+            },
+            "repository": {"id": run.repository.id.to_string(), "installationId": "20"},
+        })
+        .unwrap();
+        let attempt = Attempt {
+            registration: &registration,
+            slug: &run.repository.full_name,
+            repository: run.repository.id,
+            run: run.id,
+            attempt: run.run_attempt,
+        };
+        test(&attempt, &run, &fixture);
+    }
+
+    #[test]
+    fn missing_source_file_is_pending_only_when_present_fields_agree() {
+        with_attempt(|attempt, run, fixture| {
+            let node = &fixture["source"]["data"]["node"];
+            let check = |node: &Value| {
+                attempt.check_source(run, &serde_json::from_value(node.clone()).unwrap())
+            };
+            for (missing, contradicted, wrong_value) in [
+                (
+                    "/workflowRun/file",
+                    "/workflowRun/workflow/resourcePath",
+                    json!("/wrong/path"),
+                ),
+                ("/workflowRun", "/commit/repository/databaseId", json!(123)),
+                ("/commit", "/workflowRun/runAttempt", json!(0)),
+                (
+                    "/app/databaseId",
+                    "/workflowRun/file/repositoryFileUrl",
+                    json!("https://example.com"),
+                ),
+                (
+                    "/workflowRun/file/path",
+                    "/workflowRun/file/repositoryName",
+                    json!(ORGANIZATION_SOURCE),
+                ),
+            ] {
+                let mut partial = node.clone();
+                *partial.pointer_mut(missing).unwrap() = Value::Null;
+                assert_eq!(check(&partial), Err(SOURCE_PENDING), "{missing}");
+                *partial.pointer_mut(contradicted).unwrap() = wrong_value;
+                assert_eq!(check(&partial), Err(SOURCE_MISMATCH), "{contradicted}");
+            }
+        });
+    }
+
+    #[test]
+    fn uses_captured_source_only_for_matching_exact_or_historical_attempt() {
+        with_attempt(|attempt, run, fixture| {
+            let node = &fixture["source"]["data"]["node"];
+            let check = |node: &Value, saved: &Document| {
+                attempt.verify_source(run, &serde_json::from_value(node.clone()).unwrap(), saved)
+            };
+            let captured: Suite = serde_json::from_value(node.clone()).unwrap();
+            let mut saved = doc! {
+                "expiresAt": DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000),
+                "workflowSource": serialize_to_document(&captured).unwrap(),
+            };
+            let mut live = node.clone();
+            live["workflowRun"]["file"] = Value::Null;
+            assert_eq!(check(&live, &doc! {}), Err(SOURCE_PENDING));
+            assert_eq!(check(&live, &saved), Ok(()));
+
+            let mut wrong_path = live.clone();
+            wrong_path["workflowRun"]["workflow"]["resourcePath"] = json!(format!(
+                "/{}/actions/workflows/required/{ORGANIZATION_SOURCE}/{PATH}",
+                attempt.slug
+            ));
+            assert_eq!(check(&wrong_path, &saved), Err(SOURCE_MISMATCH));
+            let mut missing_identity = live.clone();
+            missing_identity["workflowRun"]["workflow"]["resourcePath"] = Value::Null;
+            assert_eq!(check(&missing_identity, &saved), Err(SOURCE_PENDING));
+
+            let mut rerun = node.clone();
+            rerun["workflowRun"]["runAttempt"] = json!(attempt.attempt + 1);
+            rerun["workflowRun"]["file"]["repositoryFileUrl"] =
+                json!(format!("https://github.com/{SOURCE}/blob/main/{PATH}"));
+            assert_eq!(check(&rerun, &saved), Ok(()));
+            assert_eq!(check(&rerun, &doc! {}), Err("workflow_source_unavailable"));
+            rerun["workflowRun"]["runAttempt"] = json!(attempt.attempt);
+            assert_eq!(check(&rerun, &saved), Err(SOURCE_MISMATCH));
+
+            let mut wrong_capture = node.clone();
+            wrong_capture["workflowRun"]["runAttempt"] = json!(attempt.attempt + 1);
+            saved.insert(
+                "workflowSource",
+                serialize_to_document(&wrong_capture).unwrap(),
+            );
+            assert_eq!(check(&live, &saved), Err(SOURCE_MISMATCH));
+            saved.insert("expiresAt", DateTime::from_millis(0));
+            assert_eq!(check(&live, &saved), Err(SOURCE_PENDING));
+        });
+    }
+
+    #[test]
+    fn pending_upload_fields_do_not_mask_contradictions() {
+        with_attempt(|attempt, run, fixture| {
+            let jobs = &fixture["jobs"];
+            let check = |jobs: &Value| {
+                attempt
+                    .check_upload(run, &serde_json::from_value(jobs.clone()).unwrap())
+                    .map(|_| ())
+            };
+            assert_eq!(check(jobs), Ok(()));
+            for count in [0, 1] {
+                assert_eq!(
+                    check(&json!({"total_count": count, "jobs": []})),
+                    Err(UPLOAD_PENDING)
+                );
+            }
+            for field in [
+                "/jobs/0/conclusion",
+                "/jobs/0/steps",
+                "/jobs/0/steps/0/conclusion",
+                "/jobs/0/steps/0/started_at",
+                "/jobs/0/steps/0/completed_at",
+            ] {
+                let mut partial = jobs.clone();
+                *partial.pointer_mut(field).unwrap() = Value::Null;
+                assert_eq!(check(&partial), Err(UPLOAD_PENDING), "{field}");
+                partial["jobs"][0]["run_attempt"] = json!(attempt.attempt + 1);
+                assert_eq!(check(&partial), Err(UPLOAD_UNAVAILABLE), "{field}");
+            }
+            for (field, value) in [
+                ("/total_count", json!(2)),
+                ("/jobs/0/steps/0/name", json!("wrong")),
+                ("/jobs/0/steps/0/number", json!(11)),
+                ("/jobs/0/steps/0/conclusion", json!("failure")),
+                ("/jobs/0/steps/0/completed_at", json!("malformed")),
+                (
+                    "/jobs/0/steps/0/completed_at",
+                    json!("2026-12-01T23:47:10Z"),
+                ),
+            ] {
+                let mut contradicted = jobs.clone();
+                contradicted["jobs"][0]["conclusion"] = Value::Null;
+                *contradicted.pointer_mut(field).unwrap() = value;
+                assert_eq!(check(&contradicted), Err(UPLOAD_UNAVAILABLE), "{field}");
+            }
+        });
+    }
+
+    #[test]
+    fn only_artifacts_outside_the_upload_window_leave_the_archive_pending() {
+        with_attempt(|attempt, run, fixture| {
+            let mut item = fixture["artifact"].clone();
+            item["size_in_bytes"] = json!(1000);
+            item["digest"] = json!(format!("sha256:{}", hash(b"archive")));
+            let upload = UploadWindow {
+                started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
+                completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
+            };
+            let check = |items: Vec<Value>| {
+                let artifacts: Artifacts =
+                    serde_json::from_value(json!({"total_count": items.len(), "artifacts": items}))
+                        .unwrap();
+                artifacts
+                    .original(attempt, run, &upload)
+                    .map(|item| item.id)
+            };
+            let mut earlier = item.clone();
+            earlier["created_at"] = json!("2026-12-01T23:47:10Z");
+            assert_eq!(check(vec![]), Err("artifact_unavailable"));
+            assert_eq!(check(vec![earlier.clone()]), Err("artifact_unavailable"));
+            assert_eq!(check(vec![earlier, item.clone()]), Ok(123456));
+            assert_eq!(
+                check(vec![item.clone(), item.clone()]),
+                Err("artifact_binding_mismatch")
+            );
+            item["workflow_run"]["head_sha"] = json!("wrong");
+            assert_eq!(check(vec![item.clone()]), Err("artifact_binding_mismatch"));
+            item["created_at"] = json!("malformed");
+            assert_eq!(check(vec![item]), Err("artifact_binding_mismatch"));
+        });
+    }
+}
 
 #[cfg(test)]
 mod kind_tests {
