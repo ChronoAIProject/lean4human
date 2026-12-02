@@ -105,8 +105,11 @@ impl Attempt<'_> {
 
     pub fn inbox_binding(&self) -> Document {
         let mut binding = self.registration.proof_filter();
+        match &self.registration.identity {
+            ProblemIdentity::LegacyNumber(number) => binding.insert("problemNumber", *number),
+            ProblemIdentity::CanonicalId(id) => binding.insert("problemId", id),
+        };
         binding.extend(doc! {
-            "problemNumber": self.registration.number,
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
         });
@@ -197,7 +200,7 @@ impl Attempt<'_> {
         http: &reqwest::Client,
         run: &Run,
         saved: &Document,
-    ) -> Verification<Option<Document>> {
+    ) -> Verification<(ProofVerdict, Document)> {
         if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
             return Err("independent_workflow_unavailable");
         }
@@ -232,7 +235,7 @@ impl Attempt<'_> {
         )?;
         let artifact = artifacts.original(self, run, &upload)?;
         let bytes = download(access, http, self.slug, artifact).await?;
-        let evidence = check_archive(self, run, pull, registry, &bytes)?;
+        let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt)?;
         if pull.is_none() {
@@ -241,23 +244,26 @@ impl Attempt<'_> {
                     .await?;
             self.check_canonical_pull(run, &evidence.identity, &canonical)?;
         }
-        Ok((evidence.receipt.verdict == "proved").then(|| doc! {
-            "verdict": "proved",
-            "proofSha": &run.head_sha,
-            "runId": self.run.to_string(),
-            "runAttempt": self.attempt,
-            "pullRequestNumber": number.to_string(),
-            "author": {"githubId": evidence.identity.contributor_id.to_string(), "login": evidence.identity.contributor},
-            "receiptEvidence": {
-                "workflowRevision": REVISION,
-                "checkerRevision": CHECKER,
-                "checkSuiteNodeId": &run.check_suite_node_id,
-                "artifactId": artifact.id.to_string(),
-                "artifactDigest": artifact.digest.as_deref(),
-                "inputDigest": evidence.input_digest,
-                "kernelLogSha256": evidence.comparison.report_digest,
-            }
-        }))
+        Ok((
+            verdict,
+            doc! {
+                "verdict": verdict.as_str(),
+                "proofSha": &run.head_sha,
+                "runId": self.run.to_string(),
+                "runAttempt": self.attempt,
+                "pullRequestNumber": number.to_string(),
+                "author": {"githubId": evidence.identity.contributor_id.to_string(), "login": evidence.identity.contributor},
+                "receiptEvidence": {
+                    "workflowRevision": REVISION,
+                    "checkerRevision": CHECKER,
+                    "checkSuiteNodeId": &run.check_suite_node_id,
+                    "artifactId": artifact.id.to_string(),
+                    "artifactDigest": artifact.digest.as_deref(),
+                    "inputDigest": evidence.input_digest,
+                    "kernelLogSha256": evidence.comparison.report_digest,
+                }
+            },
+        ))
     }
 
     fn check_source_identity<'a>(
@@ -767,7 +773,7 @@ fn check_archive(
     pull: Option<&RunPull>,
     registry: Registry,
     bytes: &[u8],
-) -> Verification<Receipt> {
+) -> Verification<(Receipt, ProofVerdict)> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if zip.len() != 3 || zip.has_overlapping_files().map_err(|_| invalid)? {
@@ -841,10 +847,8 @@ fn check_archive(
     {
         return Err("receipt_evidence_mismatch");
     }
-    match verdict.verdict.as_str() {
-        "proved" | "disproved" => Ok(receipt),
-        _ => Err("unknown_receipt_verdict"),
-    }
+    let verdict = ProofVerdict::parse(&verdict.verdict).ok_or("unknown_receipt_verdict")?;
+    Ok((receipt, verdict))
 }
 
 fn entry(

@@ -194,11 +194,28 @@ impl Store {
             "targetDigest": binding.get_str("targetDigest").expect("proof target"),
             "proofSha": evidence.get_str("proofSha").expect("verified commit"),
         };
-        binding.extend(evidence);
-        collection
-            .update_one(key, doc! {"$setOnInsert": binding})
+        binding.insert(
+            "verdict",
+            evidence.get_str("verdict").expect("verified verdict"),
+        );
+        let mut record = evidence;
+        record.extend(binding.clone());
+        let fields: Document = binding
+            .keys()
+            .map(|name| (name.clone(), 1_i32.into()))
+            .collect();
+        // One fixed solution commit has one verdict. Preserve its first citation,
+        // and verify the existing record before treating a retry as published.
+        let saved = collection
+            .find_one_and_update(key, doc! {"$setOnInsert": record})
             .upsert(true)
+            .return_document(ReturnDocument::After)
+            .projection(fields)
             .await?;
-        Ok(())
+        if saved.is_some_and(|saved| binding.iter().all(|(name, v)| saved.get(name) == Some(v))) {
+            Ok(())
+        } else {
+            Err(CHANGED)
+        }
     }
 }

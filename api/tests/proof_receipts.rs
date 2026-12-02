@@ -25,7 +25,7 @@ const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72
 
 fn registration() -> Registration {
     Registration {
-        number: 1,
+        identity: ProblemIdentity::LegacyNumber(1),
         installation_id: "20".into(),
         repository_id: REPOSITORY.to_string(),
         target_id: TARGET.into(),
@@ -146,8 +146,8 @@ fn exact_source_and_pinned_receipt_are_required() {
         assert_eq!(
             check_archive(&attempt, &run, pull, registry(), &archive)
                 .unwrap()
-                .receipt
-                .verdict,
+                .1
+                .as_str(),
             verdict
         );
     }
@@ -293,16 +293,22 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_retries_and_publishes_only_the_verified_evidence() {
-    receipt_delivery(false).await;
+    receipt_delivery(false, "proved").await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn delayed_first_success_requires_its_own_captured_source_after_second_attempt_fails() {
-    receipt_delivery(true).await;
+    receipt_delivery(true, "proved").await;
 }
 
-async fn receipt_delivery(delayed: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn verified_disproof_is_public_after_a_failed_rerun_and_legacy_inbox_replay() {
+    receipt_delivery(true, "disproved").await;
+}
+
+async fn receipt_delivery(delayed: bool, verdict: &str) {
     let mut settings = crate::provisioning::tests::settings();
     settings.insert("GITHUB_WEBHOOK_SECRET".into(), "test-proof-app-hook".into());
     settings.insert("MONGODB_URI".into(), env::var("TEST_MONGODB_URI").unwrap());
@@ -317,7 +323,7 @@ async fn receipt_delivery(delayed: bool) {
     .await
     .unwrap();
     let fixture = fork_fixture();
-    let archive = archive(&fixture, "proved", b"original kernel result");
+    let archive = archive(&fixture, verdict, b"original kernel result");
     let mut metadata = fixture["artifact"].clone();
     metadata["size_in_bytes"] = json!(archive.len());
     metadata["digest"] = json!(format!("sha256:{}", hash(&archive)));
@@ -568,10 +574,19 @@ async fn receipt_delivery(delayed: bool) {
     }
 
     canonical_author_available.store(true, Ordering::Release);
+    if verdict == "disproved" {
+        // Old deployments cached a verified negative receipt without a public record.
+        inbox
+            .update_one(key.clone(), doc! {"$set": {"receiptStatus": "disproved"}})
+            .await
+            .unwrap();
+        assert_eq!(history().await["status"], "unproved");
+    }
     assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
     assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
     let public = history().await;
-    assert_eq!(public["status"], "proved");
+    assert_eq!(public["status"], verdict);
+    assert_eq!(public["proofs"][0]["verdict"], verdict);
     assert_eq!(public["proofs"][0]["proofSha"], HEAD);
     assert!(public["proofs"][0]["runUrl"]
         .as_str()
