@@ -39,6 +39,9 @@ export type ProblemDetail = Summary & {
 
 const endpoint = '/api/v1/problems'
 const maximumNumber = '9223372036854775807'
+export const maxSubjectFilters = 8
+export const maxSubjectBytes = 192
+const legacySubjectCharacters = 80
 
 function validNumber(value: string | null): string | undefined {
   const number = value?.replace(/^0+/, '')
@@ -54,7 +57,7 @@ export function problemRoute(hash: string) {
   const filters: ProblemFilters = {
     status: status === 'all' || status === 'proved' ? status : 'unproved',
     q: (params.get('q') ?? '').trim(),
-    subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, 8),
+    subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxSubjectFilters),
     before: validNumber(params.get('before')),
     after: params.has('before') ? undefined : validNumber(params.get('after')),
   }
@@ -75,6 +78,15 @@ function filterQuery(filters: ProblemFilters) {
 
 export function catalogHash(filters: ProblemFilters) {
   return '#problems' + filterQuery(filters)
+}
+
+export function addSubjectFilter(filters: ProblemFilters, input: string) {
+  // Use the same whitespace as the API so valid names containing U+FEFF remain exact.
+  const subject = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  if (!subject || filters.subjects.includes(subject) || filters.subjects.length >= maxSubjectFilters) return
+  if (/\p{Cc}/u.test(subject) ||
+    (new TextEncoder().encode(subject).length > maxSubjectBytes && [...subject].length > legacySubjectCharacters)) return
+  return catalogHash({ ...filters, subjects: [...filters.subjects, subject] })
 }
 
 export function problemLabel(number: string) {

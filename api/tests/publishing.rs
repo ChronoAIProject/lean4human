@@ -418,10 +418,25 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     expect(&app, M::PATCH, &meta_path, &headers, json!({
         "revision": 2, "title": "Overwrite", "subjects": [], "references": [], "leanStatement": "Changed"
     }), 400).await;
-    let edited = expect(&app, M::PATCH, &meta_path, &headers, json!({
-        "revision": 2, "title": "Displacement (corrected)", "subjects": ["Mathematical Physics"],
-        "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4"}]
-    }), 200).await;
+    let long_subject = format!("{} + & = # ? %", "A".repeat(180));
+    let mut subject_names = vec![long_subject, "Mathematical Physics".to_owned()];
+    subject_names.extend(
+        "甲乙丙丁戊己庚辛"
+            .chars()
+            .map(|suffix| format!("{}{suffix}", "学".repeat(63))),
+    );
+    let edited = expect(
+        &app,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        json!({
+            "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
+            "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4"}]
+        }),
+        200,
+    )
+    .await;
     assert_eq!(edited["number"], published["number"]);
     assert_eq!(edited["revision"], 3);
     assert_eq!(edited["content"]["source"], revised["content"]["source"]);
@@ -439,6 +454,57 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     for key in ["title", "subjects", "references"] {
         assert_eq!(detail[key], edited["content"][key]);
     }
+    assert_eq!(detail["subjects"], json!(subject_names));
+    let subjects = expect(&app, M::GET, public_subjects, &anonymous, Value::Null, 200).await;
+    assert!(subjects["subjects"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(subject_names[0])));
+    let subject_path = |names: &[String]| {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("status", "all");
+        for name in names {
+            query.append_pair("subject", name);
+        }
+        format!("/api/v1/problems?{}", query.finish())
+    };
+    for names in [
+        &subject_names[..1],
+        &subject_names[..2],
+        &subject_names[2..],
+    ] {
+        let path = subject_path(names);
+        let page = expect(&app, M::GET, &path, &anonymous, Value::Null, 200).await;
+        assert_eq!(page["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(page["problems"][0]["number"], original_detail["number"]);
+    }
+    let legacy_subject = "🧮".repeat(80);
+    let path = subject_path(&[subject_names[0].clone(), legacy_subject]);
+    let page = expect(&app, M::GET, &path, &anonymous, Value::Null, 200).await;
+    assert_eq!(page["problems"][0]["number"], original_detail["number"]);
+    let oversized = "A".repeat(193);
+    for names in [&subject_names[1..], std::slice::from_ref(&oversized)] {
+        let bad = expect(
+            &app,
+            M::GET,
+            &subject_path(names),
+            &anonymous,
+            Value::Null,
+            400,
+        )
+        .await;
+        assert_eq!(bad["error"], "invalid_catalog_query");
+    }
+    let former_subject = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?status=all&subject=Physics",
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(former_subject["problems"], json!([]));
     let stored = collection
         .find_one(doc! {"_id": first_id})
         .await
