@@ -10,6 +10,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
+const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
 const PATH: &str = ".github/workflows/paper-proof-decision.yml";
 const REVISION: &str = "f5b1fd587d89d5092e2698ada59e0aab38637fac";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
@@ -299,12 +300,15 @@ impl Attempt<'_> {
             .file
             .as_ref()
             .ok_or("workflow_source_unavailable")?;
-        let source_url = format!("https://github.com/{SOURCE}/blob/{REVISION}/{PATH}");
-        let required_path = format!("/{}/actions/workflows/required/{SOURCE}/{PATH}", self.slug);
+        let source = file.repository_name.as_str();
+        if !matches!(source, SOURCE | ORGANIZATION_SOURCE) {
+            return Err("workflow_source_mismatch");
+        }
+        let source_url = format!("https://github.com/{source}/blob/{REVISION}/{PATH}");
+        let required_path = format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug);
         if workflow.run_attempt != self.attempt
             || workflow.workflow.resource_path != required_path
             || file.path != PATH
-            || file.repository_name != SOURCE
             || file.repository_file_url != source_url
         {
             return Err("workflow_source_mismatch");
