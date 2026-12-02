@@ -7,10 +7,7 @@ const MAX_HEX_BYTES: usize = 16;
 const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - "L4H-YYYYMMDD-HHMMSS--".len() - MAX_HEX_BYTES;
 
 pub(crate) fn assigned_filter() -> Document {
-    doc! {"$or": [
-        {"problemId": {"$type": "string"}},
-        {"number": {"$type": "long", "$gt": 0_i64}},
-    ]}
+    doc! {"problemId": {"$type": "string"}}
 }
 
 fn valid_date(day: &str) -> bool {
