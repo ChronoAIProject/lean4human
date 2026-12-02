@@ -2,8 +2,8 @@
   "/api/github/webhook": {
     "post": {
       "operationId": "githubProofWebhook",
-      "summary": "Persist the identity of a signed GitHub workflow attempt",
-      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response confirms inbox intake. The portal attempts receipt verification during delivery.",
+      "summary": "Receive signed GitHub proof workflow events",
+      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response confirms inbox intake. The portal captures the pinned source of the current proof workflow attempt on in_progress and attempts receipt verification on successful completion.",
       "security": [{ "GitHubWebhookHmac": [] }],
       "parameters": [
         { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } }
@@ -13,8 +13,8 @@
         "content": { "application/json": { "schema": { "type": "object" } } }
       },
       "responses": {
-        "202": { "description": "A completed successful run attempt was durably received or had already been received." },
-        "204": { "description": "The signed delivery was outside the intake scope." },
+        "202": { "description": "The inbox durably received a successful run attempt or the independently verified source for the current proof workflow attempt." },
+        "204": { "description": "The signed delivery was outside the intake scope or lacked verifiable current workflow source." },
         "400": { "description": "The signed workflow event was malformed or internally inconsistent." },
         "401": { "description": "The request signature was missing or invalid." },
         "413": { "description": "The request exceeds GitHub's webhook payload limit." },

@@ -35,6 +35,10 @@ query($suite:ID!) {
 
 pub(super) type Verification<T> = std::result::Result<T, &'static str>;
 
+pub(super) fn is_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
+    path == Some(PATH) && event == Some("pull_request")
+}
+
 #[derive(Deserialize)]
 pub(super) struct Run {
     pub workflow_id: u64,
@@ -98,13 +102,30 @@ impl Attempt<'_> {
         )
     }
 
+    pub fn inbox_binding(&self) -> Document {
+        let mut binding = self.registration.proof_filter();
+        binding.extend(doc! {
+            "problemNumber": self.registration.number,
+            "runId": self.run.to_string(),
+            "runAttempt": self.attempt,
+        });
+        binding
+    }
+
     pub async fn fetch_run(&self, access: &ProofAccess<'_>) -> Verification<Run> {
+        let run = self
+            .fetch(access, &format!("/attempts/{}", self.attempt))
+            .await?;
+        if run.status != "completed" || run.conclusion.as_deref() != Some("success") {
+            return Err("run_not_successful");
+        }
+        Ok(run)
+    }
+
+    async fn fetch(&self, access: &ProofAccess<'_>, suffix: &str) -> Verification<Run> {
         let run: Run = json(access.request(
             Method::GET,
-            &format!(
-                "repos/{}/actions/runs/{}/attempts/{}",
-                self.slug, self.run, self.attempt
-            ),
+            &format!("repos/{}/actions/runs/{}{suffix}", self.slug, self.run),
         ))
         .await?;
         if run.id != self.run
@@ -115,10 +136,58 @@ impl Attempt<'_> {
         {
             return Err("run_identity_mismatch");
         }
-        if run.status != "completed" || run.conclusion.as_deref() != Some("success") {
-            return Err("run_not_successful");
-        }
         Ok(run)
+    }
+
+    pub async fn capture_source(&self, app: &App, signed_workflow: u64) -> Result<StatusCode> {
+        let Some(access) = app
+            .problem_provisioner
+            .proof_access(&self.registration.installation_id, self.repository)
+            .await
+        else {
+            return Ok(StatusCode::NO_CONTENT);
+        };
+        // The unsuffixed REST endpoint and GraphQL must both see the signed
+        // attempt as current. A stale in-progress delivery cannot seed replay.
+        let Ok(run) = self.fetch(&access, "").await else {
+            return Ok(StatusCode::NO_CONTENT);
+        };
+        if run.workflow_id != signed_workflow
+            || !is_proof_workflow(Some(&run.path), Some(&run.event))
+            || !matches!(run.status.as_str(), "in_progress" | "completed")
+            || !sha(&run.head_sha)
+        {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let Ok(suite) = fetch_source(&access, &run).await else {
+            return Ok(StatusCode::NO_CONTENT);
+        };
+        if self.check_source(&run, &suite).is_err() {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let source = serialize_to_document(&suite).map_err(|_| BAD_REGISTRY)?;
+        store_attempt(app, self, signed_workflow).await?;
+        let mut filter = self.inbox_binding();
+        filter.extend(doc! {
+            "_id": self.key(),
+            "workflowId": signed_workflow.to_string(),
+            "expiresAt": {"$gt": DateTime::now()},
+            "$or": [
+                {"workflowSource": {"$exists": false}},
+                {"workflowSource": &source},
+            ],
+        });
+        let saved = app
+            .store
+            .proof_attempts()
+            .await?
+            .update_one(filter, doc! { "$set": {"workflowSource": source} })
+            .await?;
+        Ok(if saved.matched_count == 1 {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::NO_CONTENT
+        })
     }
 
     pub async fn verify(
@@ -126,21 +195,30 @@ impl Attempt<'_> {
         access: &ProofAccess<'_>,
         http: &reqwest::Client,
         run: &Run,
+        saved: &Document,
     ) -> Verification<Option<Document>> {
-        if run.path != PATH || run.event != "pull_request" {
+        if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
             return Err("independent_workflow_unavailable");
         }
-        let source = access.request(Method::POST, "graphql").json(&json!({
-            "query": SOURCE_QUERY,
-            "variables": {"suite": run.check_suite_node_id}
-        }));
-        let result: Graphql<SourceData> = json(source).await?;
-        let suite = result
-            .data
-            .filter(|_| result.errors.is_empty())
-            .and_then(|data| data.node)
-            .ok_or("workflow_source_unavailable")?;
-        self.check_source(run, suite)?;
+        let suite = fetch_source(access, run).await?;
+        let workflow = self.check_source_identity(run, &suite)?;
+        if workflow.run_attempt > self.attempt {
+            if saved
+                .get_datetime("expiresAt")
+                .ok()
+                .is_none_or(|expires| *expires <= DateTime::now())
+            {
+                return Err("workflow_source_unavailable");
+            }
+            let captured = saved
+                .get_document("workflowSource")
+                .map_err(|_| "workflow_source_unavailable")?;
+            let captured: Suite = mongodb::bson::deserialize_from_document(captured.clone())
+                .map_err(|_| "workflow_source_mismatch")?;
+            self.check_source(run, &captured)?;
+        } else {
+            self.check_source(run, &suite)?;
+        }
         let pull = self.check_pull(run)?;
         let (upload, artifacts, registry) = tokio::try_join!(
             self.upload_step(access, run),
@@ -181,21 +259,42 @@ impl Attempt<'_> {
         }))
     }
 
-    fn check_source(&self, run: &Run, suite: Suite) -> Verification<()> {
-        let workflow = suite.workflow_run.ok_or("workflow_source_unavailable")?;
-        let file = workflow.file.ok_or("workflow_source_unavailable")?;
-        let source_url = format!("https://github.com/{SOURCE}/blob/{REVISION}/{PATH}");
-        let required_path = format!("/{}/actions/workflows/required/{SOURCE}/{PATH}", self.slug);
+    fn check_source_identity<'a>(
+        &self,
+        run: &Run,
+        suite: &'a Suite,
+    ) -> Verification<&'a SourceRun> {
+        let workflow = suite
+            .workflow_run
+            .as_ref()
+            .ok_or("workflow_source_unavailable")?;
         if suite.id != run.check_suite_node_id
-            || suite.app.is_none_or(|app| app.database_id != 15368)
+            || suite
+                .app
+                .as_ref()
+                .is_none_or(|app| app.database_id != 15368)
             || suite.commit.oid != run.head_sha
             || suite.commit.repository.database_id != self.repository
             || suite.commit.repository.name_with_owner != self.slug
             || workflow.id != run.node_id
             || workflow.database_id != self.run
-            || workflow.run_attempt != self.attempt
             || workflow.event != run.event
             || workflow.workflow.database_id != run.workflow_id
+        {
+            return Err("workflow_source_mismatch");
+        }
+        Ok(workflow)
+    }
+
+    fn check_source(&self, run: &Run, suite: &Suite) -> Verification<()> {
+        let workflow = self.check_source_identity(run, suite)?;
+        let file = workflow
+            .file
+            .as_ref()
+            .ok_or("workflow_source_unavailable")?;
+        let source_url = format!("https://github.com/{SOURCE}/blob/{REVISION}/{PATH}");
+        let required_path = format!("/{}/actions/workflows/required/{SOURCE}/{PATH}", self.slug);
+        if workflow.run_attempt != self.attempt
             || workflow.workflow.resource_path != required_path
             || file.path != PATH
             || file.repository_name != SOURCE
@@ -304,6 +403,19 @@ impl Attempt<'_> {
     }
 }
 
+async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite> {
+    let source = access.request(Method::POST, "graphql").json(&json!({
+        "query": SOURCE_QUERY,
+        "variables": {"suite": run.check_suite_node_id}
+    }));
+    let result: Graphql<SourceData> = json(source).await?;
+    result
+        .data
+        .filter(|_| result.errors.is_empty())
+        .and_then(|data| data.node)
+        .ok_or("workflow_source_unavailable")
+}
+
 #[derive(Deserialize)]
 struct Graphql<T> {
     data: Option<T>,
@@ -314,7 +426,7 @@ struct Graphql<T> {
 struct SourceData {
     node: Option<Suite>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Suite {
     id: String,
@@ -322,23 +434,23 @@ struct Suite {
     commit: SourceCommit,
     workflow_run: Option<SourceRun>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseId {
     database_id: u64,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SourceCommit {
     oid: String,
     repository: SourceRepo,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceRepo {
     database_id: u64,
     name_with_owner: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceRun {
     id: String,
@@ -348,13 +460,13 @@ struct SourceRun {
     workflow: Workflow,
     file: Option<SourceFile>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Workflow {
     database_id: u64,
     resource_path: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceFile {
     path: String,

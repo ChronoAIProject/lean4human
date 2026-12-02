@@ -51,6 +51,8 @@ struct WorkflowRun {
     repository: Object<GithubId>,
     status: String,
     conclusion: Option<String>,
+    path: Option<String>,
+    event: Option<String>,
 }
 
 // Serde's derived struct visitor also accepts positional sequences. The webhook
@@ -304,10 +306,13 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     let event = parse_workflow_event(&body)?;
     let Object(run) = event.workflow_run;
     let repository_id = event.repository.0.id;
-    if event.action != "completed"
-        || run.status != "completed"
-        || run.conclusion.as_deref() != Some("success")
-    {
+    let capture_source = event.action == "in_progress"
+        && run.status == "in_progress"
+        && receipt::is_proof_workflow(run.path.as_deref(), run.event.as_deref());
+    let completed = event.action == "completed"
+        && run.status == "completed"
+        && run.conclusion.as_deref() == Some("success");
+    if !capture_source && !completed {
         return Ok(StatusCode::NO_CONTENT);
     }
     if run.id == 0
@@ -356,6 +361,17 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         run: run.id,
         attempt: run.run_attempt,
     };
+    if capture_source {
+        return tokio::time::timeout(
+            Duration::from_secs(6),
+            attempt.capture_source(&app, run.workflow_id),
+        )
+        .await
+        .unwrap_or(Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "workflow_source_capture_timed_out",
+        )));
+    }
     store_attempt(&app, &attempt, run.workflow_id).await?;
     if app.problem_provisioner.configured() {
         // Leave time to acknowledge a GitHub delivery after saving its identity.
@@ -371,11 +387,8 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
 async fn store_attempt(app: &App, attempt: &receipt::Attempt<'_>, workflow: u64) -> Result<()> {
     let received = DateTime::now();
-    let mut snapshot = attempt.registration.proof_filter();
+    let mut snapshot = attempt.inbox_binding();
     snapshot.extend(doc! {
-        "problemNumber": attempt.registration.number,
-        "runId": attempt.run.to_string(),
-        "runAttempt": attempt.attempt,
         "workflowId": workflow.to_string(),
         "receivedAt": received,
         "expiresAt": DateTime::from_millis(received.timestamp_millis() + INBOX_RETENTION_MS)
@@ -415,12 +428,7 @@ async fn process(
 ) -> Result<ReceiptStatus> {
     let inbox = app.store.proof_attempts().await?;
     let key = doc! {"_id": attempt.key()};
-    let mut binding = attempt.registration.proof_filter();
-    binding.extend(doc! {
-        "problemNumber": attempt.registration.number,
-        "runId": attempt.run.to_string(),
-        "runAttempt": attempt.attempt,
-    });
+    let binding = attempt.inbox_binding();
     let check_snapshot = |saved: &Document, workflow: Option<u64>| {
         binding
             .iter()
@@ -467,7 +475,7 @@ async fn process(
     if !check_snapshot(&saved, Some(run.workflow_id)) {
         return Err(CHANGED);
     }
-    let result = attempt.verify(&access, &app.http, &run).await;
+    let result = attempt.verify(&access, &app.http, &run, &saved).await;
     let outcome = match result {
         Ok(Some(evidence)) => {
             app.store
