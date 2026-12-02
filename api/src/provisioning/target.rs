@@ -2,7 +2,7 @@ use super::github::{
     decode, valid_sha, Failure, FailureCode, ReadSession, Repository, Session, TEMPLATE,
 };
 use super::VerifiedRepository;
-use crate::publishing::{Frozen, LeanInputKind};
+use crate::publishing::{Frozen, LeanInputKind, SourceEvidence};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
 use reqwest::{RequestBuilder, StatusCode};
@@ -54,6 +54,7 @@ pub(super) async fn read_after_publisher(
     verified: &VerifiedRepository,
     publisher: &PublisherRun<'_>,
     lean: &str,
+    evidence: Option<&SourceEvidence>,
 ) -> Result<Option<Target>, Failure> {
     let Some(publication_commit) = verified.publication_commit_sha.as_deref() else {
         return Ok(None);
@@ -107,7 +108,7 @@ pub(super) async fn read_after_publisher(
     )
     .await?;
     // The shared readback verifies both pinned workflows at this revision and the owner admission.
-    read_ready(reader, repository, verified, workspace, lean).await
+    read_ready(reader, repository, verified, workspace, lean, evidence).await
 }
 
 #[derive(Serialize)]
@@ -115,6 +116,8 @@ pub(super) async fn read_after_publisher(
 pub(super) struct Target {
     id: String,
     digest: String,
+    kind: String,
+    environment: Value,
     baseline_sha: String,
     source_path: String,
     proof_path: String,
@@ -168,6 +171,15 @@ fn publication_readme(frozen: &Frozen) -> String {
                 readme.push_str(line);
                 readme.push('\n');
             }
+        }
+    }
+    if let Some(source) = &frozen.source_evidence {
+        readme.push_str("\n## Delivered source evidence\n\n");
+        let evidence = serde_json::to_string_pretty(source).expect("source evidence serializes");
+        for line in evidence.lines() {
+            readme.push_str("    ");
+            readme.push_str(line);
+            readme.push('\n');
         }
     }
     readme
@@ -377,6 +389,7 @@ pub(super) async fn read_ready(
     verified: &VerifiedRepository,
     workspace: Workspace,
     frozen_lean: &str,
+    evidence: Option<&SourceEvidence>,
 ) -> Result<Option<Target>, Failure> {
     let Workspace { registry, head, .. } = workspace;
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
@@ -394,7 +407,19 @@ pub(super) async fn read_ready(
         Some("ready") => {}
         _ => return Err(ADMISSION.into()),
     }
-    require(entry["kind"] == "open-question", ADMISSION)?;
+    let kind = evidence.map_or("open-question", |source| source.target_kind.as_str());
+    require(entry["kind"] == kind, ADMISSION)?;
+    if let Some(source) = evidence {
+        require(registry["environment"] == source.environment, WORKSPACE)?;
+        require(entry["source"]["sha256"] == source.member_sha256, ADMISSION)?;
+        for (name, hash) in &source.environment_files {
+            let path = format!("lean/environment/{name}");
+            require(
+                sha256(&file(session, repository, &path, &head).await?) == *hash,
+                WORKSPACE,
+            )?;
+        }
+    }
     let path = format!("lean/targets/{id}/Target.lean");
     let lean = file(session, repository, &path, &head).await?;
     require(
@@ -436,6 +461,8 @@ pub(super) async fn read_ready(
     Ok(Some(Target {
         id: id.clone(),
         digest: target_hash,
+        kind: kind.to_owned(),
+        environment: registry["environment"].clone(),
         baseline_sha: head,
         source_path: path,
         proof_path,

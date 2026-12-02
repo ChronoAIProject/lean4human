@@ -63,6 +63,22 @@ impl Store {
                             .build(),
                     )
                     .await?;
+                problems
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! {"sourceDelivery.externalKey": 1})
+                            .options(
+                                IndexOptions::builder()
+                                    .unique(true)
+                                    .partial_filter_expression(
+                                        doc! {"sourceDelivery.externalKey": {"$exists": true}},
+                                    )
+                                    .name("proof_problem_source_delivery".to_owned())
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .await?;
                 let highest = problems
                     .find_one(doc! {"number": {"$exists": true}})
                     .sort(doc! {"number": -1})

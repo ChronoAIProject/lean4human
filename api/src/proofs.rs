@@ -136,6 +136,8 @@ struct Registration {
     repository_id: String,
     target_id: String,
     target_digest: String,
+    target_kind: String,
+    source_delivered: bool,
     baseline_sha: String,
 }
 
@@ -157,6 +159,8 @@ impl Registration {
             repository_id: stored_id(repository, "id")?,
             target_id: registered_str(target, "id")?.to_owned(),
             target_digest: registered_str(target, "digest")?.to_owned(),
+            target_kind: target.get_str("kind").unwrap_or("open-question").to_owned(),
+            source_delivered: problem.contains_key("sourceDelivery"),
             baseline_sha: baseline_sha.to_owned(),
         })
     }
@@ -515,19 +519,18 @@ async fn process(
     }
     let result = attempt.verify(&access, &app.http, &run, &saved).await;
     let outcome = match result {
-        Ok(Some(evidence)) => {
-            app.store
-                .insert_verified_proof(attempt.registration.proof_filter(), evidence)
-                .await?;
+        Ok(evidence) => {
+            let proved = evidence.get_str("verdict").ok() == Some("proved");
+            if proved || attempt.registration.source_delivered {
+                app.store
+                    .insert_verified_proof(attempt.registration.proof_filter(), evidence)
+                    .await?;
+            }
             ReceiptStatus {
-                status: "proved",
+                status: if proved { "proved" } else { "disproved" },
                 reason: None,
             }
         }
-        Ok(None) => ReceiptStatus {
-            status: "disproved",
-            reason: None,
-        },
         Err(reason) => ReceiptStatus::pending(reason),
     };
     let mut update = key;

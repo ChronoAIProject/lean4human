@@ -148,6 +148,18 @@
       ]
     },
     {
+      "id": "lean4human/external-source-delivery",
+      "title": "Accept exact fixed targets from authorized external producers",
+      "behavior": "A configured signed NyxID proxy subject submits and recovers the producer's immutable source package under one external identity. Numbering, repository provisioning, owner admission and pinned elaboration use the existing native pipeline.",
+      "acceptance": [
+        "Exact concurrent/retried deliveries retain one numbered publication and request digest. Changed input conflicts and other subjects cannot access the producer's delivery.",
+        "Preparation preserves original source, proposal/audit, target kind and environment pins. Readiness requires independently verified destination target and matching environment files.",
+        "The authenticated producer can retrieve exact current provisioning and original checked result evidence, including negative outcomes with the correct target-kind distinction."
+      ],
+      "requires": ["lean4human/problem-publishing"],
+      "evidence": ["https://github.com/the-omega-institute/lean4human/issues/37"]
+    },
+    {
       "id": "lean4human/problem-publishing",
       "title": "Publish a saved Lean problem as a numbered problem",
       "behavior": "A current administrator of the configured NyxID publishing organization saves, reopens and previews a private draft in either site language, publishes the exact saved revision, and can resume provisioning for its permanent number.",
