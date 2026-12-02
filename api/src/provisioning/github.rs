@@ -58,7 +58,7 @@ pub enum FailureCode {
     TargetPropositionMismatch,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub code: FailureCode,
@@ -262,11 +262,15 @@ struct Claims<'a> {
 }
 
 pub struct Session<'a> {
-    github: &'a GitHub,
-    token: String,
+    pub(super) reader: ReadSession<'a>,
     jwt: String,
     pub owner_id: String,
     pub installation_id: String,
+}
+
+pub(super) struct ReadSession<'a> {
+    github: &'a GitHub,
+    token: String,
 }
 
 pub(crate) struct ProofAccess<'a> {
@@ -361,6 +365,43 @@ impl GitHub {
         installation: &str,
         repository: u64,
     ) -> Result<ProofAccess<'_>, Failure> {
+        let token = self
+            .repository_token(
+                installation,
+                repository,
+                serde_json::json!({"actions": "read", "checks": "read", "contents": "read"}),
+            )
+            .await?;
+        Ok(ProofAccess {
+            github: self,
+            token,
+        })
+    }
+
+    pub(super) async fn target_access(
+        &self,
+        installation: &str,
+        repository: u64,
+    ) -> Result<ReadSession<'_>, Failure> {
+        let token = self
+            .repository_token(
+                installation,
+                repository,
+                serde_json::json!({"contents": "read"}),
+            )
+            .await?;
+        Ok(ReadSession {
+            github: self,
+            token,
+        })
+    }
+
+    async fn repository_token(
+        &self,
+        installation: &str,
+        repository: u64,
+        permissions: serde_json::Value,
+    ) -> Result<String, Failure> {
         if installation != self.installation_id || repository == 0 {
             return Err(FailureCode::InstallationScope.into());
         }
@@ -372,7 +413,7 @@ impl GitHub {
             .bearer_auth(self.app_jwt()?)
             .json(&serde_json::json!({
                 "repository_ids": [repository],
-                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+                "permissions": permissions
             })),
             StatusCode::CREATED,
             FailureCode::InstallationTokenUnavailable,
@@ -381,10 +422,7 @@ impl GitHub {
         if token.token.is_empty() {
             return Err(FailureCode::InstallationTokenUnavailable.into());
         }
-        Ok(ProofAccess {
-            github: self,
-            token: token.token,
-        })
+        Ok(token.token)
     }
 
     pub async fn installation(&self) -> Result<Session<'_>, Failure> {
@@ -433,8 +471,10 @@ impl GitHub {
             return Err(FailureCode::InstallationTokenUnavailable.into());
         }
         Ok(Session {
-            github: self,
-            token: token.token,
+            reader: ReadSession {
+                github: self,
+                token: token.token,
+            },
             jwt,
             owner_id: installation.account.owner.id.to_string(),
             installation_id: installation.id.to_string(),
@@ -504,7 +544,7 @@ impl GitHub {
     }
 }
 
-impl Session<'_> {
+impl ReadSession<'_> {
     pub(super) fn target_read(
         &self,
         repository: &Repository,
@@ -533,6 +573,35 @@ impl Session<'_> {
         )
     }
 
+    pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
+        let error = FailureCode::RepositoryUnavailable;
+        let response = self
+            .github
+            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        decode(response, StatusCode::OK, error).await.map(Some)
+    }
+
+    pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
+        // Read by immutable repository ID so replacement of the name cannot substitute a tree.
+        self.github
+            .branch_commit(
+                &format!("repositories/{}", repository.id),
+                &repository.default_branch,
+                Some(&self.token),
+                FailureCode::InitialTreeUnavailable,
+            )
+            .await
+    }
+}
+
+impl Session<'_> {
     pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
@@ -542,7 +611,8 @@ impl Session<'_> {
         let path = format!("app/installations/{}/access_tokens", self.installation_id);
         let error = FailureCode::TargetWriteTokenUnavailable;
         let token: Token = read(
-            self.github
+            self.reader
+                .github
                 .request(Method::POST, &path)
                 .bearer_auth(&self.jwt)
                 .json(&serde_json::json!({
@@ -558,7 +628,7 @@ impl Session<'_> {
         }
         let error = FailureCode::TargetInitializationUnconfirmed;
         let response: serde_json::Value = read(
-            self.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
+            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 "variables": {"input": {
                     "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": repository.default_branch},
@@ -581,26 +651,12 @@ impl Session<'_> {
         }
     }
 
-    pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
-        let error = FailureCode::RepositoryUnavailable;
-        let response = self
-            .github
-            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|_| error)?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        decode(response, StatusCode::OK, error).await.map(Some)
-    }
-
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {
         let response = self
+            .reader
             .github
             .request(Method::POST, &format!("repos/{TEMPLATE}/generate"))
-            .bearer_auth(&self.token)
+            .bearer_auth(&self.reader.token)
             .json(&serde_json::json!({
                 "owner": ORGANIZATION,
                 "name": name,
@@ -618,18 +674,6 @@ impl Session<'_> {
         decode(response, StatusCode::CREATED, error).await
     }
 
-    pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
-        // Read by immutable repository ID so replacement of the name cannot substitute a tree.
-        self.github
-            .branch_commit(
-                &format!("repositories/{}", repository.id),
-                &repository.default_branch,
-                Some(&self.token),
-                FailureCode::InitialTreeUnavailable,
-            )
-            .await
-    }
-
     pub(super) async fn ensure_workflow_hook(
         &self,
         repository: &Repository,
@@ -638,7 +682,8 @@ impl Session<'_> {
     ) -> Result<u64, Failure> {
         let path = format!("app/installations/{}/access_tokens", self.installation_id);
         let token: Token = read(
-            self.github
+            self.reader
+                .github
                 .request(Method::POST, &path)
                 .bearer_auth(&self.jwt)
                 .json(&serde_json::json!({
@@ -659,7 +704,8 @@ impl Session<'_> {
         for page in 1.. {
             const PAGE_SIZE: usize = 100;
             let hooks: Vec<Hook> = read(
-                self.github
+                self.reader
+                    .github
                     .request(Method::GET, &path)
                     .bearer_auth(&token.token)
                     .query(&[("per_page", PAGE_SIZE), ("page", page)]),
@@ -684,7 +730,8 @@ impl Session<'_> {
         if let Some(id) = existing {
             // GitHub masks the secret on read. Reapply it only to this publication's hook.
             let config: HookConfig = read(
-                self.github
+                self.reader
+                    .github
                     .request(Method::PATCH, &format!("{path}/{id}/config"))
                     .bearer_auth(&token.token)
                     .json(&serde_json::json!({"secret": settings.secret})),
@@ -702,7 +749,8 @@ impl Session<'_> {
         // GitHub rejects overlapping events for the same configuration. If the result
         // is ambiguous, the next explicit resume reads the hooks before trying again.
         let hook: Hook = read(
-            self.github
+            self.reader
+                .github
                 .request(Method::POST, &path)
                 .bearer_auth(&token.token)
                 .json(&serde_json::json!({

@@ -65,6 +65,7 @@ pub(crate) struct Gate {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
+    pub(crate) target_read_tokens: u32,
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
@@ -157,6 +158,14 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
+            if input == json!({"repository_ids":[REPOSITORY],"permissions":{"contents":"read"}}) {
+                mock.target_read_tokens += 1;
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-target-read-token"})),
+                )
+                    .into_response();
+            }
             if input.get("repository_ids").is_some() {
                 assert_eq!(
                     input,
@@ -203,7 +212,10 @@ pub(crate) async fn mock_github(
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{NAME}") => {
-            assert_eq!(auth, "Bearer mock-installation-token");
+            assert!(matches!(
+                auth.as_str(),
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            ));
             match &mock.repository {
                 Some(repo) => Json(repo.clone()).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
@@ -244,7 +256,10 @@ pub(crate) async fn mock_github(
             (StatusCode::CREATED, Json(repo)).into_response()
         }
         ("GET", p) if p == format!("/repositories/{REPOSITORY}/commits/main") => {
-            assert_eq!(auth, "Bearer mock-installation-token");
+            assert!(matches!(
+                auth.as_str(),
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            ));
             if mock.initial_tree_unavailable {
                 return StatusCode::CONFLICT.into_response();
             }

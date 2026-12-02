@@ -51,6 +51,11 @@ struct WorkflowRun {
     repository: Object<GithubId>,
     status: String,
     conclusion: Option<String>,
+    path: Option<String>,
+    event: Option<String>,
+    head_branch: Option<String>,
+    head_sha: Option<String>,
+    head_repository: Option<Object<GithubId>>,
 }
 
 // Serde's derived struct visitor also accepts positional sequences. The webhook
@@ -325,6 +330,41 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
     if event.installation.is_none() && !repository_signature {
         return Ok(StatusCode::NO_CONTENT);
+    }
+
+    if run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
+        let (Some(head), Some(trigger @ ("workflow_run" | "workflow_dispatch"))) = (
+            run.head_sha.as_deref().filter(|head| sha(head)),
+            run.event.as_deref(),
+        ) else {
+            return Ok(StatusCode::NO_CONTENT);
+        };
+        if !repository_signature
+            || run.head_branch.as_deref() != Some("main")
+            || run.head_repository.as_ref().map(|repo| repo.0.id) != Some(repository_id)
+        {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let completed = app.problem_provisioner.publisher_completed(
+            repository_id,
+            event.installation.map(|installation| installation.0.id),
+            provisioning::PublisherRun {
+                id: run.id,
+                attempt: run.run_attempt,
+                workflow: run.workflow_id,
+                head,
+                event: trigger,
+            },
+        );
+        let ready = tokio::time::timeout(Duration::from_secs(8), completed)
+            .await
+            .map_err(|_| WEBHOOK_UNAVAILABLE)?
+            .map_err(|_| WEBHOOK_UNAVAILABLE)?;
+        return Ok(if ready {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::NO_CONTENT
+        });
     }
 
     let problems = app.store.db.collection::<Document>("proofProblems");

@@ -1,7 +1,10 @@
-use super::github::{decode, valid_sha, Failure, FailureCode, Repository, Session, TEMPLATE};
+use super::github::{
+    decode, valid_sha, Failure, FailureCode, ReadSession, Repository, Session, TEMPLATE,
+};
 use super::VerifiedRepository;
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::future::try_join_all;
 use reqwest::{RequestBuilder, StatusCode};
 use ring::digest::{digest, SHA256};
 use serde::Serialize;
@@ -19,6 +22,7 @@ const ANSWERS: [&str; 2] = [
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 // SHA-256 of the two workflows emitted by paper-init at CHECKER.
 const WORKFLOWS: [(&str, &str); 2] = [
@@ -27,7 +31,7 @@ const WORKFLOWS: [(&str, &str); 2] = [
         "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
     ),
     (
-        ".github/workflows/paper-publish.yml",
+        PUBLISH_WORKFLOW,
         "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
     ),
 ];
@@ -35,6 +39,76 @@ const WORKSPACE: FailureCode = FailureCode::TargetWorkspaceConflict;
 const ADMISSION: FailureCode = FailureCode::TargetAdmissionConflict;
 const READ: FailureCode = FailureCode::TargetReadUnavailable;
 const MAX_RECORD: usize = 512 * 1024;
+
+pub(crate) struct PublisherRun<'a> {
+    pub id: u64,
+    pub attempt: i64,
+    pub workflow: u64,
+    pub head: &'a str,
+    pub event: &'a str,
+}
+
+pub(super) async fn read_after_publisher(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    publisher: &PublisherRun<'_>,
+    lean: &str,
+) -> Result<Option<Target>, Failure> {
+    let Some(publication_commit) = verified.publication_commit_sha.as_deref() else {
+        return Ok(None);
+    };
+    if repository.default_branch != "main" || repository.default_branch != verified.default_branch {
+        return Ok(None);
+    }
+    let head = reader.initial_commit(repository).await?.sha;
+    if head != publisher.head {
+        return Ok(None);
+    }
+    let run_path = format!(
+        "actions/runs/{}/attempts/{}",
+        publisher.id, publisher.attempt
+    );
+    let run = public_json(reader, repository, &run_path).await?;
+    require(
+        run["id"] == publisher.id
+            && run["run_attempt"] == publisher.attempt
+            && run["workflow_id"] == publisher.workflow
+            && run["repository"]["id"] == repository.id
+            && run["head_repository"]["id"] == repository.id
+            && run["head_sha"] == head
+            && run["head_branch"] == repository.default_branch
+            && run["path"] == PUBLISH_WORKFLOW
+            && run["status"] == "completed"
+            && run["conclusion"] == "success"
+            && run["event"] == publisher.event,
+        ADMISSION,
+    )?;
+    let (jobs, (rebound, answers)) = tokio::try_join!(
+        async { public_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await },
+        workspace_base(reader, repository, verified),
+    )?;
+    require(
+        successful_job(
+            &jobs,
+            "preserve",
+            &["Preserve the original receipt with exact execution provenance"],
+        ),
+        ADMISSION,
+    )?;
+    let workspace = read_initialized(
+        reader,
+        repository,
+        verified,
+        head,
+        publication_commit,
+        &rebound,
+        &answers,
+    )
+    .await?;
+    // The shared readback verifies both pinned workflows at this revision and the owner admission.
+    read_ready(reader, repository, verified, workspace, lean).await
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +186,72 @@ pub(super) async fn initialize(
     frozen: &Frozen,
     lean: &str,
 ) -> Result<Workspace, Failure> {
+    let reader = &session.reader;
+    let (rebound, answers) = workspace_base(reader, repository, verified).await?;
+    let mut head = reader.initial_commit(repository).await?.sha;
+    let initial = &verified.initial_commit_sha;
+    if let Some(sha) = &verified.publication_commit_sha {
+        return read_initialized(reader, repository, verified, head, sha, &rebound, &answers).await;
+    }
+
+    let readme = publication_readme(frozen);
+    let inputs = [
+        (PUBLICATION_README, readme.as_bytes()),
+        (PUBLICATION_LEAN, lean.as_bytes()),
+    ];
+    let mut additions = Vec::new();
+    if head == *initial {
+        for path in ["lean/targets", PREPARATION, "lean/proofs"] {
+            require(
+                !directory_exists(reader, repository, path, initial).await?,
+                WORKSPACE,
+            )?;
+        }
+        let mut contents = serde_json::to_vec_pretty(&rebound).map_err(|_| WORKSPACE)?;
+        contents.push(b'\n');
+        additions.push(addition(REGISTRY, &contents));
+        additions.extend(answers.iter().map(|(path, bytes)| addition(path, bytes)));
+    } else {
+        let registry =
+            rebound_registry(reader, repository, initial, &head, &rebound, &answers).await?;
+        if directory_exists(reader, repository, PUBLICATION, &head).await? {
+            verify_publication(reader, repository, &head, &inputs).await?;
+            return Ok(Workspace {
+                publication_commit: head.clone(),
+                head,
+                registry,
+            });
+        }
+        // Legacy workspaces may already contain maintainer files elsewhere in preparation.
+        directory_exists(reader, repository, PREPARATION, &head).await?;
+    }
+    additions.extend(inputs.iter().map(|(path, bytes)| addition(path, bytes)));
+    let parent = head;
+    session
+        .commit_target_preparation(repository, &parent, additions)
+        .await?;
+    head = reader.initial_commit(repository).await?.sha;
+    require(head != parent, FailureCode::TargetInitializationUnconfirmed)?;
+    if parent != *initial {
+        require(
+            ancestor(reader, repository, &parent, &head).await?,
+            WORKSPACE,
+        )?;
+    }
+    let registry = rebound_registry(reader, repository, initial, &head, &rebound, &answers).await?;
+    verify_publication(reader, repository, &head, &inputs).await?;
+    Ok(Workspace {
+        publication_commit: head.clone(),
+        head,
+        registry,
+    })
+}
+
+async fn workspace_base(
+    session: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+) -> Result<(Value, Vec<(&'static str, Vec<u8>)>), Failure> {
     if repository.default_branch != verified.default_branch
         || repository.default_branch != "main"
         || !valid_sha(&verified.initial_commit_sha)
@@ -129,83 +269,45 @@ pub(super) async fn initialize(
         WORKSPACE,
     )?;
     rebound["repository"] = json!(repository.full_name);
-    let mut answers = Vec::new();
-    for path in ANSWERS {
+    let answers = try_join_all(ANSWERS.map(|path| async move {
         let original = file(session, repository, path, initial).await?;
-        answers.push((path, rebind_answers(&original, &repository.full_name)?));
-    }
+        rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
+    }))
+    .await?;
+    Ok((rebound, answers))
+}
 
-    let mut head = session.initial_commit(repository).await?.sha;
-    if let Some(sha) = &verified.publication_commit_sha {
-        require(
-            valid_sha(sha) && ancestor(session, repository, sha, &head).await?,
-            WORKSPACE,
-        )?;
-        let registry =
-            rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
-        return Ok(Workspace {
-            head,
-            registry,
-            publication_commit: sha.clone(),
-        });
-    }
-
-    let readme = publication_readme(frozen);
-    let inputs = [
-        (PUBLICATION_README, readme.as_bytes()),
-        (PUBLICATION_LEAN, lean.as_bytes()),
-    ];
-    let mut additions = Vec::new();
-    if head == *initial {
-        for path in ["lean/targets", PREPARATION, "lean/proofs"] {
-            require(
-                !directory_exists(session, repository, path, initial).await?,
-                WORKSPACE,
-            )?;
-        }
-        let mut contents = serde_json::to_vec_pretty(&rebound).map_err(|_| WORKSPACE)?;
-        contents.push(b'\n');
-        additions.push(addition(REGISTRY, &contents));
-        additions.extend(answers.iter().map(|(path, bytes)| addition(path, bytes)));
-    } else {
-        let registry =
-            rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
-        if directory_exists(session, repository, PUBLICATION, &head).await? {
-            verify_publication(session, repository, &head, &inputs).await?;
-            return Ok(Workspace {
-                publication_commit: head.clone(),
-                head,
-                registry,
-            });
-        }
-        // Legacy workspaces may already contain maintainer files elsewhere in preparation.
-        directory_exists(session, repository, PREPARATION, &head).await?;
-    }
-    additions.extend(inputs.iter().map(|(path, bytes)| addition(path, bytes)));
-    let parent = head;
-    session
-        .commit_target_preparation(repository, &parent, additions)
-        .await?;
-    head = session.initial_commit(repository).await?.sha;
-    require(head != parent, FailureCode::TargetInitializationUnconfirmed)?;
-    if parent != *initial {
-        require(
-            ancestor(session, repository, &parent, &head).await?,
-            WORKSPACE,
-        )?;
-    }
-    let registry =
-        rebound_registry(session, repository, initial, &head, &rebound, &answers).await?;
-    verify_publication(session, repository, &head, &inputs).await?;
+async fn read_initialized(
+    session: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    head: String,
+    publication_commit: &str,
+    rebound: &Value,
+    answers: &[(&str, Vec<u8>)],
+) -> Result<Workspace, Failure> {
+    require(valid_sha(publication_commit), WORKSPACE)?;
+    let (initialized, registry) = tokio::try_join!(
+        ancestor(session, repository, publication_commit, &head),
+        rebound_registry(
+            session,
+            repository,
+            &verified.initial_commit_sha,
+            &head,
+            rebound,
+            answers
+        ),
+    )?;
+    require(initialized, WORKSPACE)?;
     Ok(Workspace {
-        publication_commit: head.clone(),
         head,
         registry,
+        publication_commit: publication_commit.to_owned(),
     })
 }
 
 async fn rebound_registry(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repository: &Repository,
     initial: &str,
     head: &str,
@@ -217,16 +319,16 @@ async fn rebound_registry(
         &repository.full_name,
         &repository.default_branch,
     )?;
-    require(
-        ancestor(session, repository, initial, head).await?,
-        WORKSPACE,
+    let (descended, _) = tokio::try_join!(
+        ancestor(session, repository, initial, head),
+        try_join_all(answers.iter().map(|(path, bytes)| async move {
+            require(
+                file(session, repository, path, head).await? == *bytes,
+                WORKSPACE,
+            )
+        })),
     )?;
-    for (path, bytes) in answers {
-        require(
-            file(session, repository, path, head).await? == *bytes,
-            WORKSPACE,
-        )?;
-    }
+    require(descended, WORKSPACE)?;
     require(
         registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
         WORKSPACE,
@@ -235,7 +337,7 @@ async fn rebound_registry(
 }
 
 async fn directory_exists(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repository: &Repository,
     path: &str,
     head: &str,
@@ -255,7 +357,7 @@ async fn directory_exists(
 }
 
 async fn verify_publication(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repository: &Repository,
     head: &str,
     inputs: &[(&str, &[u8]); 2],
@@ -270,7 +372,7 @@ async fn verify_publication(
 }
 
 pub(super) async fn read_ready(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repository: &Repository,
     verified: &VerifiedRepository,
     workspace: Workspace,
@@ -404,7 +506,7 @@ fn addition(path: &str, bytes: &[u8]) -> Value {
 }
 
 async fn read_owner_admission(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     head: &str,
     id: &str,
@@ -549,7 +651,7 @@ async fn read_owner_admission(
 }
 
 async fn read_elaboration(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     head: &str,
     target: &str,
@@ -573,8 +675,10 @@ async fn read_elaboration(
             && actions_bot(&release["author"]),
         ADMISSION,
     )?;
-    let admission = asset(session, repo, &release, "admission.json").await?;
-    let elaboration = asset(session, repo, &release, "elaboration.json").await?;
+    let (admission, elaboration) = tokio::try_join!(
+        asset(session, repo, &release, "admission.json"),
+        asset(session, repo, &release, "elaboration.json"),
+    )?;
     let record: Value = serde_json::from_slice(&admission).map_err(|_| ADMISSION)?;
     let execution = &record["execution"];
     let run_id = positive(&execution["run_id"])?;
@@ -635,24 +739,14 @@ async fn read_elaboration(
     )?;
     let jobs = public_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
     require(
-        jobs["jobs"].as_array().is_some_and(|rows| {
-            rows.iter().any(|job| {
-                job["name"] == "Paper contribution checks"
-                    && job["conclusion"] == "success"
-                    && job["steps"].as_array().is_some_and(|steps| {
-                        [
-                            "Extract target statements for maintenance validation",
-                            "Preserve actual inputs and receipts",
-                        ]
-                        .into_iter()
-                        .all(|name| {
-                            steps
-                                .iter()
-                                .any(|step| step["name"] == name && step["conclusion"] == "success")
-                        })
-                    })
-            })
-        }),
+        successful_job(
+            &jobs,
+            "Paper contribution checks",
+            &[
+                "Extract target statements for maintenance validation",
+                "Preserve actual inputs and receipts",
+            ],
+        ),
         ADMISSION,
     )?;
     // The publisher preserves the original bytes beyond GitHub's artifact retention.
@@ -679,8 +773,24 @@ async fn read_elaboration(
     Ok(Some((run_id, attempt)))
 }
 
+fn successful_job(jobs: &Value, name: &str, required_steps: &[&str]) -> bool {
+    jobs["jobs"].as_array().is_some_and(|rows| {
+        rows.iter().any(|job| {
+            job["name"] == name
+                && job["conclusion"] == "success"
+                && job["steps"].as_array().is_some_and(|steps| {
+                    required_steps.iter().all(|name| {
+                        steps
+                            .iter()
+                            .any(|step| step["name"] == *name && step["conclusion"] == "success")
+                    })
+                })
+        })
+    })
+}
+
 async fn asset(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     release: &Value,
     name: &str,
@@ -732,7 +842,7 @@ fn actions_bot(value: &Value) -> bool {
 }
 
 async fn public_json(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     path: &str,
 ) -> Result<Value, Failure> {
@@ -749,7 +859,7 @@ async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {
 }
 
 async fn ancestor(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     from: &str,
     to: &str,
@@ -763,7 +873,7 @@ async fn ancestor(
 }
 
 async fn file(
-    session: &Session<'_>,
+    session: &ReadSession<'_>,
     repo: &Repository,
     path: &str,
     revision: &str,

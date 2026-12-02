@@ -552,12 +552,13 @@ async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn admin_publish_writes_frozen_proposition_to_the_generated_repository() {
+async fn publisher_callback_admits_an_admin_publication_to_the_anonymous_catalog() {
     admin_publication(false).await;
 }
 
 async fn admin_publication(interrupt_creation: bool) {
     use crate::provisioning::tests as github;
+    use github::target_tests::{ADMITTED, BOUND, PUBLISHER};
     use tokio::sync::Mutex as AsyncMutex;
 
     let gate = Arc::new(github::Gate::default());
@@ -585,6 +586,10 @@ async fn admin_publication(interrupt_creation: bool) {
     .await;
     let mut env = settings();
     env.extend(github::settings());
+    env.insert(
+        "GITHUB_WEBHOOK_SECRET".into(),
+        "test-app-webhook-key".into(),
+    );
     env.insert(
         "MONGODB_URI".into(),
         std::env::var("TEST_MONGODB_URI").unwrap(),
@@ -640,6 +645,20 @@ async fn admin_publication(interrupt_creation: bool) {
     let mut wrong_origin = h.clone();
     wrong_origin.insert("origin", "https://other.example".parse().unwrap());
     expect(&app, M::POST, &recover, &wrong_origin, Value::Null, 403).await;
+    let event = json!({
+        "action":"completed", "repository":{"id":github::REPOSITORY},
+        "workflow_run":{
+            "id":502, "run_attempt":1, "workflow_id":18, "path":PUBLISHER, "event":"workflow_run",
+            "head_branch":"main", "head_sha":ADMITTED, "head_repository":{"id":github::REPOSITORY},
+            "repository":{"id":github::REPOSITORY}, "status":"completed", "conclusion":"success",
+        },
+    });
+    let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
+    assert_eq!(deliver(&app, &event, secret).await, 204);
+    assert_eq!(
+        expect(&app, M::GET, &path, &h, Value::Null, 200).await,
+        draft
+    );
     assert_eq!(github_state.lock().await.generate_calls, 0);
 
     app.store
@@ -797,12 +816,78 @@ async fn admin_publication(interrupt_creation: bool) {
         )
         .await
         .unwrap();
-    {
-        let mut github = github_state.lock().await;
-        github.target.admit(lean_file);
-        github.target.publish_elaboration();
-    }
-    let ready = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+    github_state.lock().await.target.admit(lean_file);
+    let ready = if interrupt_creation {
+        github_state.lock().await.target.publish_elaboration();
+        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
+    } else {
+        let mut bad_installation = event.clone();
+        bad_installation["installation"] = json!({"id":21});
+        let mut fork = event.clone();
+        fork["workflow_run"]["head_repository"]["id"] = json!(111);
+        let mut unrelated = event.clone();
+        unrelated["workflow_run"]["path"] = json!(".github/workflows/other.yml");
+        let mut source_run = event.clone();
+        source_run["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+        source_run["workflow_run"]["event"] = json!("push");
+        let mut app_event = event.clone();
+        app_event["installation"] = json!({"id":20});
+        assert_eq!(
+            deliver(&restarted, &app_event, "test-app-webhook-key").await,
+            204
+        );
+        assert_eq!(deliver(&restarted, &event, "wrong-key").await, 401);
+        for ignored in [bad_installation, fork, unrelated, source_run] {
+            assert_eq!(deliver(&restarted, &ignored, secret).await, 204);
+        }
+        assert_eq!(github_state.lock().await.target_read_tokens, 0);
+
+        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        expect(&restarted, M::GET, &public, &anon, Value::Null, 404).await;
+        {
+            let mut provider = github_state.lock().await;
+            provider.target.publish_elaboration();
+            provider.target.invalid_publisher = true;
+        }
+        let mut false_workflow = event.clone();
+        false_workflow["workflow_run"]["workflow_id"] = json!(19);
+        assert_eq!(deliver(&restarted, &false_workflow, secret).await, 204);
+        let mut old_head = event.clone();
+        old_head["workflow_run"]["head_sha"] = json!(BOUND);
+        assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
+        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        {
+            let mut provider = github_state.lock().await;
+            provider.target.invalid_publisher = false;
+            provider.target.invalid_asset = true;
+        }
+        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        {
+            let mut provider = github_state.lock().await;
+            provider.target.invalid_asset = false;
+            provider.target.unprotected = true;
+        }
+        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        assert_eq!(
+            expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
+            recovered
+        );
+        expect(&restarted, M::GET, &public, &anon, Value::Null, 404).await;
+        github_state.lock().await.target.unprotected = false;
+
+        let (first, second) = tokio::join!(
+            deliver(&restarted, &event, secret),
+            deliver(&restarted, &event, secret),
+        );
+        let mut responses = [first, second];
+        responses.sort_unstable();
+        assert_eq!(responses, [202, 204]);
+        let tokens = github_state.lock().await.target_read_tokens;
+        assert_eq!(deliver(&restarted, &event, secret).await, 204);
+        assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
+        assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+        expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
+    };
     assert_eq!(ready["stage"], "ready");
     assert_eq!(ready["id"], id);
     assert_eq!(ready["number"], recovered["number"]);
@@ -825,9 +910,63 @@ async fn admin_publication(interrupt_creation: bool) {
         expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await,
         ready
     );
+    let page = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(page["problems"][0]["number"], github::NUMBER.to_string());
+    assert_eq!(page["problems"][0]["status"], "unproved");
+    let proved = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems?status=proved",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(proved["problems"], json!([]));
+    assert_eq!(
+        restarted
+            .store
+            .proof_attempts()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0,
+    );
     let provider = github_state.lock().await;
     assert_eq!(provider.generate_calls, 1);
     assert_eq!(provider.target.mutations, 1);
+    assert_eq!(provider.target.tokens, 1);
     drop(provider);
     restarted.store.db.drop().await.unwrap();
+}
+
+async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let signature = ring::hmac::sign(&key, event.to_string().as_bytes());
+    let digest: String = signature
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-hub-signature-256",
+        format!("sha256={digest}").parse().unwrap(),
+    );
+    headers.insert("x-github-event", "workflow_run".parse().unwrap());
+    call(app, M::POST, "/api/github/webhook", headers, event.clone())
+        .await
+        .0
+        .as_u16()
 }
