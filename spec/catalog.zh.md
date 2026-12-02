@@ -101,7 +101,7 @@
 
 `app/numbered-repository-provisioning`
 
-门户使用发布组织的 GitHub App，从登记的公开证明模板生成 `lean4human/problem-NNNNNN` 公开仓库。重试沿用原题号和持久化的创建证据。
+门户使用发布组织的 GitHub App，从登记的公开证明模板在 `lean4human` 组织下建仓，公开仓名与发布时分配的正式题号 `problemId` 完全相同。重试沿用同一题号和持久化的创建证据。
 
 - 建仓前核对安装覆盖新仓并授予 Repository creation 写入及 Contents 读取，令牌限定为这两项及 Metadata 读取。核对源仓是公开模板，保存模板默认分支的提交和树及本次创建标识。
 - 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。

@@ -104,7 +104,7 @@
     {
       "id": "app/numbered-repository-provisioning",
       "title": "Provision a repository for a proposition with its permanent ID",
-      "behavior": "Provision a public lean4human repository whose name exactly matches the published proposition ID from the registered public proof template using the publishing organization's GitHub App. Keep the permanent problem number and durable creation evidence across retries.",
+      "behavior": "Provision a public lean4human repository whose name exactly matches the published proposition ID from the registered public proof template using the publishing organization's GitHub App. Reuse the same published proposition ID and durable creation evidence on every retry.",
       "acceptance": [
         "Before generation, verify that the installation covers newly created repositories and grants Repository creation write and Contents read. Mint a token scoped to those permissions and Metadata read. Verify the public template and save its default-branch commit and tree alongside a creation identifier.",
         "After an ambiguous generation response, check the public repository identity and creation identifier, and verify the template ID whenever GitHub supplies it. An unexplained same-name repository stays untouched and the administrator can see a conflict.",
