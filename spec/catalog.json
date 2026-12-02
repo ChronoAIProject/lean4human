@@ -76,11 +76,11 @@
     {
       "id": "lean4human/account-proof-contributions",
       "title": "Find your verified Lean proof contributions",
-      "behavior": "Signed-in contributors see historical positive proofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
+      "behavior": "Signed-in contributors see historical verified proofs and disproofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
       "acceptance": [
         "Proofs dated before binding appear once the corresponding GitHub ID is linked. Renames preserve the match. Unlinking removes the contribution view, and a new binding shows the new account's history.",
         "Show one entry per repository and PR for published targets. Each entry links to the ready problem, the PR, the verified SHA, and the original verification run attempt.",
-        "Repeated positive records do not duplicate entries across pages. Later failures leave the positive evidence available. Unlinking preserves public proof attribution."
+        "Repeated receipts do not duplicate entries across pages. Later failures preserve the original evidence. Unlinking preserves public proof attribution."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/10"
@@ -182,11 +182,11 @@
     {
       "id": "lean4human/public-proof-catalog",
       "title": "Find a published Lean problem and its verified proof evidence",
-      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by decimal problem number.",
+      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by the published proposition ID, including historical numeric aliases.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
         "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline. Adopted targets link to creation of the solution file on the registered default branch.",
-        "Report a proof only for a positive record that matches the registered installation and repository and the pinned target ID, digest and baseline SHA. Expose that proof's verified commit and associated run when available. The first real published problem and its baseline require repository initialization."
+        "Show proved or disproved for a matching verified receipt of P or its negation, bound to the registered installation, repository, target ID, digest and baseline SHA. Link to the verified commit and original run. A failed run leaves the claim unresolved in the absence of prior evidence. The first real published problem and its baseline require repository initialization."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/7",
@@ -199,7 +199,7 @@
       "title": "Read verified proofs and their contributors",
       "behavior": "The portal keeps verified proof commits for a published target and links each commit to the original CI run attempt and PR.",
       "acceptance": [
-        "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. Publisher admins can replay the original attempt. The public history shows proved after the pinned independent workflow, original PR and commit, frozen target and environment, and the original positive receipt and kernel log are verified.",
+        "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. Publisher admins can replay the original attempt. The public history identifies whether the verified proof establishes the fixed proposition or its negation. Verify the pinned independent workflow, original PR and commit, frozen target and environment, receipt and kernel log for either result.",
         "The inbox can capture the pinned workflow source after a signed in-progress event while GitHub still identifies that exact attempt. When the first successful completion arrives after a failed rerun, the original attempt remains verifiable with its captured source. Missing or inconsistent source leaves the attempt unverified.",
         "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
         "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding."
