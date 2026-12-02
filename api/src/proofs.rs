@@ -10,6 +10,8 @@ use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+mod receipt;
+
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
 const MAX_WORKFLOW_DEPTH: usize = 64;
 const INBOX_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
@@ -343,28 +345,194 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
             return Ok(StatusCode::NO_CONTENT);
         }
     }
-    let key = format!(
-        "{}:{}:{}:{}",
-        registration.installation_id, registration.repository_id, run.id, run.run_attempt
-    );
+    let repository = problem
+        .get_document("repository")
+        .map_err(|_| BAD_REGISTRY)?;
+    let url = problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
+    let attempt = receipt::Attempt {
+        registration: &registration,
+        slug: url.path().trim_start_matches('/'),
+        repository: repository_id,
+        run: run.id,
+        attempt: run.run_attempt,
+    };
+    store_attempt(&app, &attempt, run.workflow_id).await?;
+    if app.problem_provisioner.configured() {
+        // Leave time to acknowledge a GitHub delivery after saving its identity.
+        // A timeout leaves that identity available for redelivery and publisher replay.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(6),
+            process(&app, &attempt, Some(run.workflow_id)),
+        )
+        .await;
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn store_attempt(app: &App, attempt: &receipt::Attempt<'_>, workflow: u64) -> Result<()> {
     let received = DateTime::now();
-    let mut snapshot = registration.proof_filter();
+    let mut snapshot = attempt.registration.proof_filter();
     snapshot.extend(doc! {
-        "problemNumber": registration.number,
-        "runId": run.id.to_string(),
-        "runAttempt": run.run_attempt,
-        "workflowId": run.workflow_id.to_string(),
+        "problemNumber": attempt.registration.number,
+        "runId": attempt.run.to_string(),
+        "runAttempt": attempt.attempt,
+        "workflowId": workflow.to_string(),
         "receivedAt": received,
         "expiresAt": DateTime::from_millis(received.timestamp_millis() + INBOX_RETENTION_MS)
     });
     app.store
         .proof_attempts()
         .await?
-        .update_one(doc! { "_id": &key }, doc! { "$setOnInsert": snapshot })
+        .update_one(
+            doc! { "_id": attempt.key() },
+            doc! { "$setOnInsert": snapshot },
+        )
         .upsert(true)
         .await?;
+    Ok(())
+}
 
-    Ok(StatusCode::ACCEPTED)
+#[derive(Clone, Copy, Serialize)]
+struct ReceiptStatus {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+impl ReceiptStatus {
+    fn pending(reason: &'static str) -> Self {
+        Self {
+            status: "unverified",
+            reason: Some(reason),
+        }
+    }
+}
+
+async fn process(
+    app: &App,
+    attempt: &receipt::Attempt<'_>,
+    signed_workflow: Option<u64>,
+) -> Result<ReceiptStatus> {
+    let inbox = app.store.proof_attempts().await?;
+    let key = doc! {"_id": attempt.key()};
+    let mut binding = attempt.registration.proof_filter();
+    binding.extend(doc! {
+        "problemNumber": attempt.registration.number,
+        "runId": attempt.run.to_string(),
+        "runAttempt": attempt.attempt,
+    });
+    let check_snapshot = |saved: &Document, workflow: Option<u64>| {
+        binding
+            .iter()
+            .all(|(field, value)| saved.get(field) == Some(value))
+            && workflow.is_none_or(|id| saved.get_str("workflowId").ok() == Some(&id.to_string()))
+    };
+    if let Some(saved) = inbox.find_one(key.clone()).await? {
+        if !check_snapshot(&saved, signed_workflow) {
+            return Err(CHANGED);
+        }
+        if let Ok(status @ ("proved" | "disproved")) = saved.get_str("receiptStatus") {
+            return Ok(ReceiptStatus {
+                status: if status == "proved" {
+                    "proved"
+                } else {
+                    "disproved"
+                },
+                reason: None,
+            });
+        }
+    }
+    let Some(access) = app
+        .problem_provisioner
+        .proof_access(&attempt.registration.installation_id, attempt.repository)
+        .await
+    else {
+        return Ok(ReceiptStatus::pending("installation_read_unavailable"));
+    };
+    let run = match attempt.fetch_run(&access).await {
+        Ok(run) => run,
+        Err(reason) => return Ok(ReceiptStatus::pending(reason)),
+    };
+    if signed_workflow.is_some_and(|workflow| workflow != run.workflow_id) {
+        return Ok(ReceiptStatus::pending("workflow_id_mismatch"));
+    }
+    // Publisher replay can recover a missed delivery. Persist only after the
+    // installation API supplies the exact successful attempt's identity.
+    if signed_workflow.is_none() {
+        store_attempt(app, attempt, run.workflow_id).await?;
+    }
+    let Some(saved) = inbox.find_one(key.clone()).await? else {
+        return Ok(ReceiptStatus::pending("inbox_attempt_unavailable"));
+    };
+    if !check_snapshot(&saved, Some(run.workflow_id)) {
+        return Err(CHANGED);
+    }
+    let result = attempt.verify(&access, &app.http, &run).await;
+    let outcome = match result {
+        Ok(Some(evidence)) => {
+            app.store
+                .insert_verified_proof(attempt.registration.proof_filter(), evidence)
+                .await?;
+            ReceiptStatus {
+                status: "proved",
+                reason: None,
+            }
+        }
+        Ok(None) => ReceiptStatus {
+            status: "disproved",
+            reason: None,
+        },
+        Err(reason) => ReceiptStatus::pending(reason),
+    };
+    let mut update = key;
+    update.insert("receiptStatus", doc! {"$nin": ["proved", "disproved"]});
+    let mut status = doc! {"receiptStatus": outcome.status};
+    if let Some(reason) = outcome.reason {
+        status.insert("receiptReason", reason);
+    }
+    let mut changes = doc! {"$set": status};
+    if outcome.reason.is_none() {
+        changes.insert("$unset", doc! {"receiptReason": ""});
+    }
+    inbox.update_one(update, changes).await?;
+    Ok(outcome)
+}
+
+async fn replay_attempt(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((number, run, attempt)): Path<(i64, u64, i64)>,
+) -> Result<Json<ReceiptStatus>> {
+    auth::publisher(&app, &headers, axum::http::Method::POST).await?;
+    if number <= 0 || run == 0 || attempt <= 0 {
+        return Err(invalid("invalid_proof_attempt"));
+    }
+    let problem = app
+        .store
+        .db
+        .collection::<Document>("proofProblems")
+        .find_one(doc! {"number": number, "stage": "ready"})
+        .await?
+        .ok_or(MISSING)?;
+    let registration = Registration::read(&problem)?;
+    let repository = problem
+        .get_document("repository")
+        .map_err(|_| BAD_REGISTRY)?;
+    let url = problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)?;
+    let attempt = receipt::Attempt {
+        registration: &registration,
+        slug: url.path().trim_start_matches('/'),
+        repository: registration
+            .repository_id
+            .parse()
+            .map_err(|_| BAD_REGISTRY)?,
+        run,
+        attempt,
+    };
+    let status = tokio::time::timeout(Duration::from_secs(35), process(&app, &attempt, None))
+        .await
+        .unwrap_or_else(|_| Ok(ReceiptStatus::pending("verification_timed_out")))?;
+    Ok(Json(status))
 }
 
 #[derive(Deserialize)]
@@ -637,6 +805,10 @@ pub(crate) fn routes() -> Router<App> {
             post(webhook).layer(DefaultBodyLimit::max(MAX_WORKFLOW_BODY)),
         )
         .route("/api/v1/problems/{number}/proofs", get(history))
+        .route(
+            "/api/v1/admin/problems/{number}/proof-attempts/{run}/{attempt}/replay",
+            post(replay_attempt),
+        )
 }
 
 #[cfg(test)]

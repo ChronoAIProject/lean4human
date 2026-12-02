@@ -3,7 +3,7 @@
     "post": {
       "operationId": "githubProofWebhook",
       "summary": "Persist the identity of a signed GitHub workflow attempt",
-      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response means the attempt is available for receipt verification.",
+      "description": "GitHub App and registered repository hooks use distinct HMAC secrets over the exact request bytes. A 202 response confirms inbox intake. The portal attempts receipt verification during delivery.",
       "security": [{ "GitHubWebhookHmac": [] }],
       "parameters": [
         { "in": "header", "name": "X-GitHub-Event", "required": true, "schema": { "type": "string" } }
@@ -19,6 +19,42 @@
         "401": { "description": "The request signature was missing or invalid." },
         "413": { "description": "The request exceeds GitHub's webhook payload limit." },
         "503": { "description": "Webhook intake or storage is unavailable." }
+      }
+    }
+  },
+  "/api/v1/admin/problems/{number}/proof-attempts/{run}/{attempt}/replay": {
+    "post": {
+      "operationId": "replayProofAttempt",
+      "summary": "Verify the original proof workflow attempt again or recover a missed delivery",
+      "security": [{ "BrowserSession": [] }],
+      "parameters": [
+        { "in": "path", "name": "number", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
+        { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "header", "name": "X-Chrono-Expected-Subject", "required": true, "schema": { "type": "string" } }
+      ],
+      "responses": {
+        "200": {
+          "description": "Verification outcome for the requested attempt.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": { "type": "string", "enum": ["proved", "disproved", "unverified"] },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "400": { "description": "The problem number, run ID or attempt is malformed." },
+        "401": { "description": "The publisher is not signed in." },
+        "403": { "description": "The browser or publisher role cannot replay the attempt." },
+        "404": { "description": "There is no ready problem with this number." },
+        "409": { "description": "The stored attempt is bound to a different registration." },
+        "503": { "description": "Publisher authorization, registration or storage is unavailable." }
       }
     }
   },

@@ -18,6 +18,10 @@ async fn publishing_requires_browser_sign_in() {
             M::POST,
             "/api/v1/admin/problems/000000000000000000000001/recover",
         ),
+        (
+            M::POST,
+            "/api/v1/admin/problems/1/proof-attempts/2/1/replay",
+        ),
     ] {
         expect(&app, method, path, &HeaderMap::new(), json!({}), 401).await;
     }

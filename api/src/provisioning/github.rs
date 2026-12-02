@@ -269,6 +269,36 @@ pub struct Session<'a> {
     pub installation_id: String,
 }
 
+pub(crate) struct ProofAccess<'a> {
+    github: &'a GitHub,
+    token: String,
+}
+
+impl ProofAccess<'_> {
+    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.github.request(method, path).bearer_auth(&self.token)
+    }
+
+    pub(crate) fn raw(&self, path: &str) -> reqwest::RequestBuilder {
+        self.github
+            .http
+            .get(
+                self.github
+                    .origin
+                    .join(path)
+                    .expect("fixed GitHub API path"),
+            )
+            .header("accept", "application/vnd.github.raw+json")
+            .header("x-github-api-version", "2022-11-28")
+            .bearer_auth(&self.token)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_test_origin(&self, url: &Url) -> bool {
+        self.github.origin.scheme() == "http" && self.github.origin.origin() == url.origin()
+    }
+}
+
 impl GitHub {
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
@@ -312,9 +342,9 @@ impl GitHub {
             .header("x-github-api-version", "2022-11-28")
     }
 
-    pub async fn installation(&self) -> Result<Session<'_>, Failure> {
+    fn app_jwt(&self) -> Result<String, Failure> {
         let now = jsonwebtoken::get_current_timestamp();
-        let jwt = jsonwebtoken::encode(
+        jsonwebtoken::encode(
             &Header::new(Algorithm::RS256),
             &Claims {
                 iat: now.saturating_sub(60),
@@ -323,7 +353,42 @@ impl GitHub {
             },
             &self.key,
         )
-        .map_err(|_| FailureCode::InstallationUnavailable)?;
+        .map_err(|_| FailureCode::InstallationUnavailable.into())
+    }
+
+    pub(crate) async fn proof_access(
+        &self,
+        installation: &str,
+        repository: u64,
+    ) -> Result<ProofAccess<'_>, Failure> {
+        if installation != self.installation_id || repository == 0 {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        let token: Token = read(
+            self.request(
+                Method::POST,
+                &format!("app/installations/{installation}/access_tokens"),
+            )
+            .bearer_auth(self.app_jwt()?)
+            .json(&serde_json::json!({
+                "repository_ids": [repository],
+                "permissions": {"actions": "read", "checks": "read", "contents": "read"}
+            })),
+            StatusCode::CREATED,
+            FailureCode::InstallationTokenUnavailable,
+        )
+        .await?;
+        if token.token.is_empty() {
+            return Err(FailureCode::InstallationTokenUnavailable.into());
+        }
+        Ok(ProofAccess {
+            github: self,
+            token: token.token,
+        })
+    }
+
+    pub async fn installation(&self) -> Result<Session<'_>, Failure> {
+        let jwt = self.app_jwt()?;
         let path = format!("app/installations/{}", self.installation_id);
         let installation: Installation = read(
             self.request(Method::GET, &path).bearer_auth(&jwt),
