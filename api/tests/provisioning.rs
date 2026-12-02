@@ -210,7 +210,9 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
-            if input == json!({"repository_ids":[id],"permissions":{"administration":"write","contents":"read"}}) {
+            if input
+                == json!({"repository_ids":[id],"permissions":{"administration":"write","contents":"read"}})
+            {
                 return (
                     StatusCode::CREATED,
                     Json(json!({"token":"mock-rules-token"})),
