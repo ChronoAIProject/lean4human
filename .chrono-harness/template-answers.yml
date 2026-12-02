@@ -57,6 +57,7 @@ features:
 - verus
 generate_check: false
 github_templates: true
+language: en
 local_check_retention: false
 manage_roadmap: true
 native_check_keep_seconds: 0

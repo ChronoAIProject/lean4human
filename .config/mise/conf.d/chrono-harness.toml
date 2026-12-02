@@ -1,3 +1,6 @@
+[env]
+CHRONO_INSTRUCTIONS_LOCALE = "en"
+
 [settings]
 disable_tools = []
 
