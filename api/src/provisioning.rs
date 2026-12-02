@@ -265,15 +265,7 @@ impl ProblemProvisioner {
                 .await?;
             let repository = attempt.read_repository(&reader, &intent, &verified).await?;
             let lean = target::lean_file(&frozen);
-            target::read_after_publisher(
-                &reader,
-                &repository,
-                &verified,
-                &run,
-                &lean,
-                frozen.source_evidence.as_ref(),
-            )
-            .await
+            target::read_after_publisher(&reader, &repository, &verified, &run, &lean).await
         };
         let Ok(Some(target)) = read.await else {
             return Ok(false);
@@ -593,15 +585,8 @@ impl Attempt<'_> {
                 .insert("provisioning.revision", self.status.revision);
         }
 
-        let Some(target) = target::read_ready(
-            &session.reader,
-            repository,
-            verified,
-            workspace,
-            &lean,
-            frozen.source_evidence.as_ref(),
-        )
-        .await?
+        let Some(target) =
+            target::read_ready(&session.reader, repository, verified, workspace, &lean).await?
         else {
             if self.status.error.is_none() {
                 return Ok(self.status.clone());

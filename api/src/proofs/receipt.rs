@@ -197,7 +197,7 @@ impl Attempt<'_> {
         http: &reqwest::Client,
         run: &Run,
         saved: &Document,
-    ) -> Verification<Document> {
+    ) -> Verification<Option<Document>> {
         if !is_proof_workflow(Some(&run.path), Some(&run.event)) {
             return Err("independent_workflow_unavailable");
         }
@@ -241,15 +241,8 @@ impl Attempt<'_> {
                     .await?;
             self.check_canonical_pull(run, &evidence.identity, &canonical)?;
         }
-        let verdict = if evidence.receipt.verdict == "proved" {
-            "proved"
-        } else if self.registration.target_kind == "written-result" {
-            "source_conflict"
-        } else {
-            "disproved"
-        };
-        Ok(doc! {
-            "verdict": verdict,
+        Ok((evidence.receipt.verdict == "proved").then(|| doc! {
+            "verdict": "proved",
             "proofSha": &run.head_sha,
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
@@ -264,7 +257,7 @@ impl Attempt<'_> {
                 "inputDigest": evidence.input_digest,
                 "kernelLogSha256": evidence.comparison.report_digest,
             }
-        })
+        }))
     }
 
     fn check_source_identity<'a>(
@@ -801,7 +794,7 @@ fn check_archive(
         || plan.maintenance
         || shard.id != registered.target_id
         || shard.target.target_digest != registered.target_digest
-        || shard.target.kind != registered.target_kind
+        || shard.target.kind != "open-question"
         || shard.target.state != "ready"
         || !sha256(&shard.target.target_digest)
         || shard.verification.target_digest != registered.target_digest
