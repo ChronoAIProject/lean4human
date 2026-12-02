@@ -12,7 +12,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
 const PATH: &str = ".github/workflows/paper-proof-decision.yml";
-const REVISION: &str = "f5b1fd587d89d5092e2698ada59e0aab38637fac";
+const REVISION: &str = "6df31967dfebf20d8e49712febbe92b029928e78";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const SCHEMA: &str = "mathesis.paper-contribution.v1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
@@ -105,10 +105,7 @@ impl Attempt<'_> {
 
     pub fn inbox_binding(&self) -> Document {
         let mut binding = self.registration.proof_filter();
-        match &self.registration.identity {
-            ProblemIdentity::LegacyNumber(number) => binding.insert("problemNumber", *number),
-            ProblemIdentity::CanonicalId(id) => binding.insert("problemId", id),
-        };
+        binding.insert("problemId", &self.registration.problem_id);
         binding.extend(doc! {
             "runId": self.run.to_string(),
             "runAttempt": self.attempt,
@@ -800,7 +797,10 @@ fn check_archive(
         || plan.maintenance
         || shard.id != registered.target_id
         || shard.target.target_digest != registered.target_digest
-        || shard.target.kind != "open-question"
+        || !matches!(
+            shard.target.kind.as_str(),
+            "open-question" | "written-result"
+        )
         || shard.target.state != "ready"
         || !sha256(&shard.target.target_digest)
         || shard.verification.target_digest != registered.target_digest
@@ -847,6 +847,8 @@ fn check_archive(
     {
         return Err("receipt_evidence_mismatch");
     }
+    // Mathesis aggregates a written result's disproof as source-conflict.
+    // The verified raw receipt carries the mathematical verdict for the fixed proposition.
     let verdict = ProofVerdict::parse(&verdict.verdict).ok_or("unknown_receipt_verdict")?;
     Ok((receipt, verdict))
 }
@@ -875,3 +877,146 @@ fn entry(
 #[cfg(test)]
 #[path = "../../tests/proof_receipts.rs"]
 mod tests;
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn raw_receipt_decides_the_same_baseline_target_for_both_kinds() {
+        for kind in ["open-question", "written-result"] {
+            for verdict in ["proved", "disproved"] {
+                assert_eq!(
+                    verify_kind(kind, kind, kind, verdict),
+                    Ok(verdict.to_owned()),
+                    "{kind} {verdict}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_mismatched_kinds_and_nonmathematical_outcomes() {
+        assert_eq!(
+            verify_kind(
+                "open-question",
+                "written-result",
+                "written-result",
+                "proved"
+            ),
+            Err("target_binding_mismatch")
+        );
+        assert_eq!(
+            verify_kind(
+                "written-result",
+                "written-result",
+                "open-question",
+                "disproved"
+            ),
+            Err("receipt_evidence_mismatch")
+        );
+        assert_eq!(
+            verify_kind("unsupported", "unsupported", "unsupported", "proved"),
+            Err("target_binding_mismatch")
+        );
+        for verdict in ["source-conflict", "failed"] {
+            assert_eq!(
+                verify_kind(
+                    "written-result",
+                    "written-result",
+                    "written-result",
+                    verdict
+                ),
+                Err("unknown_receipt_verdict")
+            );
+        }
+    }
+
+    fn verify_kind(
+        baseline_kind: &str,
+        plan_kind: &str,
+        receipt_kind: &str,
+        verdict: &str,
+    ) -> Verification<String> {
+        const PROBLEM_ID: &str = "L4H-20261203-000000-ABCD-Fixed-Proposition";
+        const TARGET_ID: &str = "fixed-proposition";
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/proof-receipt-provider.json"
+        ))
+        .unwrap();
+        let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+        let pull = &run.pull_requests[0];
+        let slug = run.repository.full_name.as_str();
+        let log = b"original kernel result";
+        let target_digest = hash(b"fixed Lean proposition");
+        let solution_digest = hash(b"submitted Lean solution");
+        let input_digest = hash(b"prepared inputs");
+        let toolchain = "leanprover/lean4:v4.35.0";
+        let registration = Registration::read(&doc! {
+            "problemId": PROBLEM_ID,
+            "target": {"id": TARGET_ID, "digest": &target_digest, "baselineSha": &pull.base.sha},
+            "repository": {"id": run.repository.id.to_string(), "installationId": "20"},
+        })
+        .unwrap();
+        let attempt = Attempt {
+            registration: &registration,
+            slug,
+            repository: run.repository.id,
+            run: run.id,
+            attempt: run.run_attempt,
+        };
+        let identity = json!({
+            "repository": slug, "pull_request": pull.number, "contributor": "fixture-author",
+            "contributor_id": 234, "base": pull.base.sha, "head": run.head_sha,
+            "harness_revision": CHECKER,
+        });
+        let environment = &fixture["registry"]["environment"];
+        let source = json!({"locator": "fixture", "path": "source.md"});
+        let target = |kind| {
+            json!({
+                "kind": kind, "state": "ready", "target_digest": target_digest, "source": source,
+            })
+        };
+        let registry = serde_json::from_value(json!({
+            "schema": "mathesis.paper-targets.v1", "repository": slug, "branch": "main",
+            "harness_revision": CHECKER, "environment": environment,
+            "targets": {TARGET_ID: target(baseline_kind)},
+        }))
+        .unwrap();
+        let plan = json!({
+            "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": false,
+            "shards": [{
+                "id": TARGET_ID, "target": target(plan_kind), "environment": environment,
+                "input_digest": input_digest, "environment_files": {"lean-toolchain": hash(toolchain.as_bytes())},
+                "verification": {"target_digest": target_digest, "toolchain": toolchain},
+            }],
+        });
+        let receipt = json!({
+            "schema": SCHEMA, "identity": identity, "target": TARGET_ID, "kind": receipt_kind,
+            "source": source, "input_digest": input_digest,
+            "receipt": {"verdict": verdict, "target_digest": target_digest, "solution_digest": solution_digest, "toolchain": toolchain},
+            "comparison": {
+                "backend": "lean-lake-comparator.v1", "sandboxed": true, "lean_kernel": true, "nanoda": true,
+                "target_digest": target_digest, "solution_digest": solution_digest, "toolchain": toolchain,
+                "report_digest": hash(log),
+            },
+        });
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, contents) in [
+            ("plan.json", serde_json::to_vec(&plan).unwrap()),
+            (
+                "proof-output/receipt.json",
+                serde_json::to_vec(&receipt).unwrap(),
+            ),
+            ("proof-output/kernel.log", log.to_vec()),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&contents).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        check_archive(&attempt, &run, Some(pull), registry, &bytes)
+            .map(|(_, verdict)| verdict.as_str().to_owned())
+    }
+}

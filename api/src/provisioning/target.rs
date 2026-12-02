@@ -634,22 +634,9 @@ pub(super) async fn read_ready(
     frozen_lean: &str,
 ) -> Result<Option<Target>, Failure> {
     let Workspace { registry, head, .. } = workspace;
-    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
-    let Some((id, entry)) = rows.iter().next() else {
-        require(registry.get("primary").is_none(), WORKSPACE)?;
+    let Some((id, entry)) = ready_target(&registry)? else {
         return Ok(None);
     };
-    require(rows.len() == 1, WORKSPACE)?;
-    require(
-        component(id) && registry.get("primary").is_none_or(|primary| primary == id),
-        WORKSPACE,
-    )?;
-    match entry["state"].as_str() {
-        Some("preparing") => return Ok(None),
-        Some("ready") => {}
-        _ => return Err(ADMISSION.into()),
-    }
-    require(entry["kind"] == "open-question", ADMISSION)?;
     let path = format!("lean/targets/{id}/Target.lean");
     let lean = file(session, repository, &path, &head).await?;
     require(
@@ -689,7 +676,7 @@ pub(super) async fn read_ready(
         .append_pair("filename", &proof_path);
 
     Ok(Some(Target {
-        id: id.clone(),
+        id: id.to_owned(),
         digest: target_hash,
         baseline_sha: head,
         source_path: path,
@@ -699,6 +686,34 @@ pub(super) async fn read_ready(
         elaboration_run_id: run.0,
         elaboration_run_attempt: run.1,
     }))
+}
+
+fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
+    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
+    let Some((id, entry)) = rows.iter().next() else {
+        require(registry.get("primary").is_none(), WORKSPACE)?;
+        return Ok(None);
+    };
+    require(
+        rows.len() == 1
+            && component(id)
+            && registry.get("primary").is_none_or(|primary| primary == id),
+        WORKSPACE,
+    )?;
+    match entry["state"].as_str() {
+        Some("preparing") => Ok(None),
+        Some("ready") => {
+            require(
+                matches!(
+                    entry["kind"].as_str(),
+                    Some("open-question" | "written-result")
+                ),
+                ADMISSION,
+            )?;
+            Ok(Some((id, entry)))
+        }
+        _ => Err(ADMISSION.into()),
+    }
 }
 
 fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Value, Failure> {
@@ -1213,8 +1228,34 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{publication_row, register_publication, PUBLICATION_LEAN};
-    use serde_json::Value;
+    use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_single_target_can_be_ready_for_either_kind() {
+        for kind in ["open-question", "written-result"] {
+            let mut registry = json!({
+                "primary": "proposition",
+                "targets": {"proposition": {"state": "ready", "kind": kind}},
+            });
+            let (id, target) = ready_target(&registry).unwrap().unwrap();
+            assert_eq!(id, "proposition");
+            assert_eq!(target["kind"], kind);
+            registry["targets"]["proposition"]["state"] = json!("preparing");
+            assert!(ready_target(&registry).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn target_admission_rejects_missing_and_unknown_kinds() {
+        for entry in [
+            json!({"state": "ready"}),
+            json!({"state": "ready", "kind": "source-conflict"}),
+        ] {
+            let registry = json!({"targets": {"proposition": entry}});
+            assert_eq!(ready_target(&registry).unwrap_err().code, ADMISSION);
+        }
+    }
 
     #[test]
     fn registers_sorted_rows_without_rewriting_existing_bytes() {

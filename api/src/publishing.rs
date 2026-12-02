@@ -232,10 +232,6 @@ fn content(row: &Document) -> Result<Content> {
     )
 }
 
-fn number(row: &Document) -> Option<i64> {
-    row.get_i64("number").ok().filter(|n| *n > 0)
-}
-
 fn problem_id(row: &Document) -> Option<&str> {
     row.get_str("problemId")
         .ok()
@@ -246,7 +242,6 @@ fn summary(row: &Document) -> Result<Value> {
     Ok(json!({
         "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
         "revision": row.get_i64("revision").unwrap_or(0),
-        "number": number(row).map(|n| format!("L4H-{n:06}")),
         "problemId": problem_id(row),
         "stage": row.get_str("stage").map_err(|_| BAD_DATA)?,
         "title": row.get_str("title").unwrap_or_default(),
@@ -289,7 +284,10 @@ fn view(row: Document) -> Result<Json<Value>> {
         .get_document("repository")
         .ok()
         .map_or(Value::Null, |repo| {
-            let root = repo.get_str("url").ok().and_then(problems::repository_url);
+            let root = problem_id(&row).and_then(|id| {
+                let root = problems::repository_url(repo.get_str("url").ok()?)?;
+                (root.path() == format!("/{}/{id}", provisioning::ORGANIZATION)).then_some(root)
+            });
             let publication_url = root.as_ref().and_then(|root| {
                 provisioning::publication_url(root, repo.get_str("publicationCommitSha").ok()?)
             });
@@ -334,17 +332,17 @@ struct Page {
 
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET).await?;
-    let filter = match q.before {
-        Some(id) => doc! {"_id": {"$lt": parse_id(&id)?}},
-        None => doc! {},
-    };
+    let mut filter = admin_filter();
+    if let Some(id) = q.before {
+        filter.insert("_id", doc! {"$lt": parse_id(&id)?});
+    }
     let rows: Vec<_> = a
         .store
         .problems()
         .await?
         .find(filter)
         .projection(doc! {
-            "revision": 1, "number": 1, "problemId": 1, "stage": 1, "title": 1,
+            "revision": 1, "problemId": 1, "stage": 1, "title": 1,
         })
         .sort(doc! {"_id": -1})
         .limit((PAGE_SIZE + 1) as i64)
@@ -369,12 +367,18 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 }
 
 async fn load(a: &App, id: ObjectId) -> Result<Document> {
+    let mut filter = admin_filter();
+    filter.insert("_id", id);
     a.store
         .problems()
         .await?
-        .find_one(doc! {"_id": id})
+        .find_one(filter)
         .await?
         .ok_or(MISSING)
+}
+
+fn admin_filter() -> Document {
+    doc! {"$or": [doc! {"stage": "draft"}, problem_ids::assigned_filter()]}
 }
 
 async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
@@ -429,7 +433,7 @@ async fn edit_metadata(
         "stage",
         doc! {"$in": ["queued", "provisioning", "ready", "failed"]},
     );
-    filter.insert("$and", [problem_ids::assigned_filter()]);
+    filter.extend(problem_ids::assigned_filter());
     normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
@@ -438,15 +442,13 @@ async fn edit_metadata(
 }
 
 fn published(row: &Document, revision: i64) -> bool {
-    row.get_i64("publishedRevision").ok() == Some(revision)
-        && (problem_id(row).is_some() || number(row).is_some())
+    row.get_i64("publishedRevision").ok() == Some(revision) && problem_id(row).is_some()
 }
 
 fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     let mut filter = revision_filter(id, revision)?;
     filter.extend(doc! {
         "stage": "draft",
-        "number": {"$exists": false},
         "problemId": {"$exists": false},
     });
     Ok(filter)
@@ -467,7 +469,6 @@ async fn publish(
         return Ok(view(row)?.into_response());
     }
     if row.get_str("stage").ok() != Some("draft")
-        || row.contains_key("number")
         || row.contains_key("problemId")
         || row.get_i64("revision").unwrap_or(0) != revision
     {
@@ -507,7 +508,7 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     auth::publisher(&a, &h, Method::POST).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
-    if problem_id(&row).is_none() && number(&row).is_none() {
+    if problem_id(&row).is_none() {
         return Err(NOT_PUBLISHED);
     }
     match row.get_str("stage").map_err(|_| BAD_DATA)? {

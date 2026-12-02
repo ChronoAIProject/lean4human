@@ -99,10 +99,8 @@ export async function requestGitHubAccount(
   return { enabled: data.enabled, identity: { githubId, login } }
 }
 
-type Contribution = (
-  { problemId: string; problemNumber?: string | null } |
-  { problemId?: null; problemNumber: string }
-) & {
+type Contribution = {
+  problemId: string
   problemTitle: string
   repositoryId: string
   pullRequestNumber: string
@@ -123,9 +121,7 @@ const githubRun = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/act
 
 function isContribution(row: Partial<Contribution> | null): row is Contribution {
   if (!row ||
-      (row.problemId != null && (typeof row.problemId !== 'string' || !validProblemId(row.problemId))) ||
-      (row.problemNumber != null && (typeof row.problemNumber !== 'string' || !decimalId.test(row.problemNumber))) ||
-      (row.problemId == null && row.problemNumber == null) ||
+      typeof row.problemId !== 'string' || !validProblemId(row.problemId) ||
       typeof row.problemTitle !== 'string' || !row.problemTitle ||
       typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
       typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||

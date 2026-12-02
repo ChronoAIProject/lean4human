@@ -13,11 +13,12 @@ const content: ProblemContent = {
   subjects: ['Physics', 'Mathematics'],
   references: [{ citation: 'arXiv:2401.12345v2', locator: 'Theorem 2' }],
 }
-const draft: Problem = { id: 'abc123', revision: 4, publishedRevision: null, number: null, stage: 'draft', title: content.title, content, provisioning: null, repository: null }
+const problemId = 'L4H-20261202-120102-ABCD-Displacement'
+const draft: Problem = { id: 'abc123', revision: 4, publishedRevision: null, problemId: null, stage: 'draft', title: content.title, content, provisioning: null, repository: null }
 
 test('publishing uses the saved revision only and binds the browser subject', async () => {
   const signal = new AbortController().signal
-  const queued = { ...draft, stage: 'queued', publishedRevision: 4, problemId: 'L4H-20261202-120102-ABCD-Displacement' }
+  const queued = { ...draft, stage: 'queued', publishedRevision: 4, problemId }
   const api = publishingApi('test/subject', async (path, options) => {
     assert.equal(path, '/api/v1/admin/problems/abc123/publish')
     assert.equal(options?.method, 'POST')
@@ -30,9 +31,9 @@ test('publishing uses the saved revision only and binds the browser subject', as
   assert.deepEqual(await api.publish(signal, draft), queued)
 })
 
-test('recovering a numbered publication sends its internal ID without an editor revision', async () => {
+test('recovering an identified publication sends its internal ID without an editor revision', async () => {
   const signal = new AbortController().signal
-  const failed = { ...draft, stage: 'failed', publishedRevision: 2, number: 'L4H-1000000' }
+  const failed = { ...draft, stage: 'failed', publishedRevision: 2, problemId }
   const api = publishingApi('admin', async (path, options) => {
     assert.equal(path, '/api/v1/admin/problems/abc123/recover')
     assert.equal(options?.method, 'POST')
@@ -44,7 +45,7 @@ test('recovering a numbered publication sends its internal ID without an editor 
 })
 
 test('recover keeps the saved publication on a partial response', async () => {
-  const saved = { ...draft, stage: 'queued', number: 'L4H-000001', publishedRevision: 4 }
+  const saved = { ...draft, stage: 'queued', problemId, publishedRevision: 4 }
   const signal = new AbortController().signal
   const api = publishingApi('admin', async (path, options) => {
     assert.equal(path, '/api/v1/admin/problems/abc123/recover')
@@ -57,7 +58,7 @@ test('recover keeps the saved publication on a partial response', async () => {
   })
   await assert.rejects(api.recover(signal, draft.id), error =>
     error instanceof PublishingError &&
-    error.code === 'provisioning_unavailable' && error.publication?.number === saved.number)
+    error.code === 'provisioning_unavailable' && error.publication?.problemId === saved.problemId)
 })
 
 test('draft and published edits send the correct fields and surface stale revisions', async () => {
@@ -68,7 +69,7 @@ test('draft and published edits send the correct fields and surface stale revisi
     calls.push({ path: String(path), method: options?.method, body: JSON.parse(String(options?.body)) })
     return Response.json({ error: 'problem_revision_conflict' }, { status: 409 })
   })
-  for (const current of [undefined, draft, { ...draft, stage: 'ready' as const }]) {
+  for (const current of [undefined, draft, { ...draft, stage: 'ready' as const, problemId }]) {
     await assert.rejects(api.save(signal, edited, current), error =>
       error instanceof PublishingError && error.status === 409 && error.code === 'problem_revision_conflict')
   }
