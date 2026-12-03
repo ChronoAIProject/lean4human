@@ -45,12 +45,14 @@ export class PublishingError extends Error {
   readonly status: number
   readonly code: string
   readonly publication?: Problem
+  readonly diagnostic?: string
 
-  constructor(status: number, code: string, publication?: Problem) {
+  constructor(status: number, code: string, publication?: Problem, diagnostic?: string) {
     super(code)
     this.status = status
     this.code = code
     this.publication = publication
+    this.diagnostic = diagnostic
   }
 }
 
@@ -93,8 +95,11 @@ export function publishingApi(subject: string, request: typeof fetch = fetch) {
     })
     const data = await response.json().catch(() => null)
     if (!response.ok) {
-      const publication = response.status === 503 && data?.error === 'provisioning_unavailable' ? data : undefined
-      throw new PublishingError(response.status, data?.error ?? 'requestFailed', publication)
+      const code = data?.error ?? 'requestFailed'
+      const publication = response.status === 503 && code === 'provisioning_unavailable' ? data : undefined
+      const diagnostic = response.status === 400 && code === 'invalid_lean_target' && typeof data.diagnostic === 'string'
+        ? data.diagnostic : undefined
+      throw new PublishingError(response.status, code, publication, diagnostic)
     }
     return data as T
   }

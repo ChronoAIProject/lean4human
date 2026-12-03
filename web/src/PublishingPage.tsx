@@ -40,7 +40,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
   const [preview, setPreview] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Pick<PublishingError, 'code' | 'diagnostic'>>()
   const current = useRef<AbortController | null>(null)
 
   function fail(cause: unknown) {
@@ -51,9 +51,10 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
         setContent(undefined)
         setRow(undefined)
       }
-      setError(cause.code)
+      if (cause.status === 400 && cause.code === 'invalid_lean_target') setPreview(false)
+      setError({ code: cause.code, diagnostic: cause.diagnostic })
     } else {
-      setError('requestFailed')
+      setError({ code: 'requestFailed' })
     }
   }
 
@@ -76,7 +77,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
     current.current = request
     setBusy(true)
     setFeedback('')
-    setError('')
+    setError(undefined)
     try {
       await action(request.signal)
     } catch (cause) {
@@ -92,7 +93,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
     setContent(next?.content ?? emptyContent)
     setSubjects(next?.content.subjects.join('\n') ?? '')
     setPreview(false)
-    setError('')
+    setError(undefined)
     setFeedback('')
   }
 
@@ -132,13 +133,13 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
   const repository = row?.repository
 
   async function copyText(value: string) {
-    setError('')
+    setError(undefined)
     setFeedback('')
     try {
       await navigator.clipboard.writeText(value)
       setFeedback('copied')
     } catch {
-      setError('copyFailed')
+      setError({ code: 'copyFailed' })
     }
   }
 
@@ -150,7 +151,10 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
   }
 
   return <>
-    {error && <p role="alert">{copy[error] ?? copy.requestFailed}</p>}
+    {error && <div role="alert">
+      <p>{copy[error.code] ?? copy.requestFailed}</p>
+      {error.diagnostic && <pre>{error.diagnostic}</pre>}
+    </div>}
     {feedback && <p role="status">{copy[feedback]}</p>}
     {!rows ? error
       ? <button className="secondary-button" disabled={busy} onClick={() => void run(load)}>{copy.retry}</button>
@@ -258,7 +262,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
                         .decode(await file.arrayBuffer())
                       if (!signal.aborted) setContent({ ...content, leanStatement })
                     } catch {
-                      if (!signal.aborted) setError('leanFileFailed')
+                      if (!signal.aborted) setError({ code: 'leanFileFailed' })
                     }
                   })
                 }} />
@@ -291,7 +295,7 @@ function Editor({ copy, locale, subject }: { copy: Copy; locale: Locale; subject
               <div className="publishing-actions">
                 <button type="submit" className="primary-button" disabled={!dirty || invalidSlug}>{draft ? copy.saveDraft : copy.saveMetadata}</button>
                 {draft && <button type="button" className="secondary-button" disabled={!canPublish} onClick={() => {
-                  setError('')
+                  setError(undefined)
                   setFeedback('')
                   setPreview(true)
                 }}>{copy.preview}</button>}

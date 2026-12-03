@@ -92,6 +92,7 @@
   "organization_unavailable": "NyxID 暂时无法核验当前组织权限。",
   "problem_revision_conflict": "已保存的命题有更新。请重新加载后继续。",
   "invalid_problem_input": "请检查命题字段中的字符和长度。",
+  "invalid_lean_target": "此草稿未通过 Lean 检查。请根据诊断修改 Lean 输入，保存草稿后重新发布。",
   "invalid_subject": "请在每行输入有效学科。",
   "too_many_subjects_or_references": "最多可填写 32 个学科和 32 篇文献。",
   "reference_citation_required": "请为每篇文献填写引文。",

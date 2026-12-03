@@ -92,6 +92,7 @@
   "organization_unavailable": "NyxID could not verify your current organization access.",
   "problem_revision_conflict": "The saved problem has changed. Reload it before continuing.",
   "invalid_problem_input": "Check the problem fields for unsupported characters or length.",
+  "invalid_lean_target": "The Lean checker rejected this draft. Correct the Lean input, save the draft, then publish again.",
   "invalid_subject": "Enter a valid subject on each line.",
   "too_many_subjects_or_references": "Use up to 32 subjects and 32 references.",
   "reference_citation_required": "Enter a citation for each reference.",

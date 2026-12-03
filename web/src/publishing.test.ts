@@ -31,6 +31,30 @@ test('publishing uses the saved revision only and binds the browser subject', as
   assert.deepEqual(await api.publish(signal, draft), queued)
 })
 
+test('a rejected Lean input carries the checker diagnostic as exact text', async () => {
+  const diagnostic = 'Target.lean:4:9: error: unexpected term\n  found <term> & expected Prop'
+  const api = publishingApi('admin', async () =>
+    Response.json({ error: 'invalid_lean_target', diagnostic }, { status: 400 }))
+
+  await assert.rejects(api.publish(new AbortController().signal, draft), error =>
+    error instanceof PublishingError && error.status === 400 && error.code === 'invalid_lean_target' &&
+    error.diagnostic === diagnostic && error.publication === undefined)
+})
+
+test('publishing ignores non-text Lean diagnostics and diagnostics on other errors', async () => {
+  const errors = [
+    { error: 'invalid_lean_target', diagnostic: { message: 'Lean error' }, status: 400 },
+    { error: 'invalid_lean_target', diagnostic: 'Server error', status: 500 },
+    { error: 'invalid_problem_input', diagnostic: 'Unexpected detail', status: 400 },
+  ]
+  const signal = new AbortController().signal
+  for (const { error: code, diagnostic, status } of errors) {
+    const api = publishingApi('admin', async () => Response.json({ error: code, diagnostic }, { status }))
+    await assert.rejects(api.publish(signal, draft), error =>
+      error instanceof PublishingError && error.status === status && error.code === code && error.diagnostic === undefined)
+  }
+})
+
 test('recovering an identified publication sends its internal ID without an editor revision', async () => {
   const signal = new AbortController().signal
   const failed = { ...draft, stage: 'failed', publishedRevision: 2, problemId }
