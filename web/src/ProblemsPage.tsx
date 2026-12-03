@@ -188,6 +188,35 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
+function ProblemMath({ text }: { text: string }) {
+  const paragraph = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    const element = paragraph.current
+    if (!element || !/\$|\\(?:\(|\[)/.test(text)) return
+
+    let active = true
+    void Promise.all([
+      import('katex/contrib/auto-render'),
+      import('katex/dist/katex.min.css'),
+    ]).then(([{ default: renderMath }]) => {
+      if (!active) return
+      renderMath(element, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '\\[', right: '\\]', display: true },
+          { left: '$', right: '$', display: false },
+          { left: '\\(', right: '\\)', display: false },
+        ],
+        trust: false,
+      })
+    }, () => { /* The original text remains visible if the assets fail to load. */ })
+    return () => { active = false }
+  }, [text])
+
+  // KaTeX updates this paragraph's descendants. Replace the node if the source changes.
+  return <p key={text} className="problem-math" ref={paragraph}>{text}</p>
+}
+
 function ProblemArticle({ identifier, locale, contribute }: { identifier?: string; locale: Locale; contribute: boolean }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
@@ -217,8 +246,8 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
-        <section><h2>{t.statement}</h2><p>{problem.statement}</p></section>
-        {problem.assumptions && <section><h2>{t.assumptions}</h2><p>{problem.assumptions}</p></section>}
+        <section><h2>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
+        {problem.assumptions && <section><h2>{t.assumptions}</h2><ProblemMath text={problem.assumptions} /></section>}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>
