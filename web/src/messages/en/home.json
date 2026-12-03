@@ -1,13 +1,13 @@
 {
   "title": "Hot problems",
-  "intro": "Vote for the Lean problems you most want solved. The problems with the most votes appear first.",
-  "catalog": "Browse all problems",
+  "intro": "Explore mathematical problems formalized in Lean. Find a question, read its statement, and contribute a proof.",
+  "catalog": "Explore the catalog",
   "signIn": "Sign in to vote",
   "sessionError": "Could not check your sign-in status.",
   "retry": "Try again",
   "loading": "Loading hot problems…",
   "loadError": "Could not load hot problems.",
-  "empty": "There are no open problems to vote on yet.",
+  "empty": "No open problems yet",
   "voteCountOne": "{count} vote",
   "voteCountOther": "{count} votes",
   "vote": "Vote",
@@ -19,5 +19,13 @@
   "voteSaved": "Your vote was recorded.",
   "voteSignIn": "Sign in again to vote.",
   "problemUnavailable": "This problem is no longer open for voting.",
-  "voteError": "Could not confirm your vote. You can try again."
+  "voteError": "Could not confirm your vote. You can try again.",
+  "discipline": "Formal mathematics",
+  "headline": "The problem",
+  "headlineEmphasis": "atlas.",
+  "ranking": "Open problems ranked by community votes.",
+  "browseStatus": "Browse by status",
+  "knot": "The trefoil knot",
+  "topology": "Topology",
+  "emptyHint": "New open problems will appear here for voting."
 }

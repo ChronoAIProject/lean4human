@@ -60,17 +60,19 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
   const start = { ...filters, before: undefined, after: undefined }
   const activeQuery = catalogHref(locale, filters)
   return <main className="problem-index catalog-frame">
-    <section className="catalog-hero" aria-labelledby="catalog-title">
-      <div className="catalog-geometry" aria-hidden="true"><i /><i /><i /><b /></div>
-      <div className="catalog-hero-copy">
+    <header className="catalog-heading">
+      <div>
         <h1 id="catalog-title">{t.title}</h1>
         <p>{t.intro}</p>
-        <button className="primary-button" onClick={() => {
+      </div>
+      <div className="catalog-discovery">
+        <SearchForm key={filters.q} locale={locale} filters={start} />
+        <button className="catalog-jump" onClick={() => {
           results.current?.focus({ preventScroll: true })
           results.current?.scrollIntoView({ block: 'start' })
         }}>{t.browse} <ArrowDown size={15} aria-hidden="true" /></button>
       </div>
-    </section>
+    </header>
     <div className="catalog-grid">
       <aside className="catalog-filters" aria-label={t.filters}>
         <h2>{t.status}</h2>
@@ -86,10 +88,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
         <SubjectPicker key={JSON.stringify(filters.subjects)} locale={locale} filters={start} available={available} />
       </aside>
       <section className="catalog-results" tabIndex={-1} ref={results} aria-labelledby="catalog-results-title">
-        <header className="catalog-results-header">
-          <h2 id="catalog-results-title">{t.index}</h2>
-          <SearchForm key={filters.q} locale={locale} filters={start} />
-        </header>
+        <h2 id="catalog-results-title">{t.index}</h2>
         <CatalogResults key={activeQuery} locale={locale} filters={filters} />
       </section>
     </div>
@@ -169,10 +168,12 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     <ol className="catalog-list" aria-label={t.index}>
       {problems.map(problem => <li className="catalog-row" key={problem.problemId}>
         <a href={problemHref(locale, problem.problemId)} className="catalog-row-link">
-          <span className="catalog-identifier">{problem.problemId}</span>
-          <strong>{problem.title}</strong>
+          <div>
+            <strong>{problem.title}</strong>
+            <span className="catalog-identifier">{problem.problemId}</span>
+          </div>
           <Status status={problem.status} text={t[problem.status]} />
-          <ArrowUpRight className="catalog-row-arrow" size={16} aria-hidden="true" />
+          <ArrowRight className="catalog-row-arrow" size={17} aria-hidden="true" />
         </a>
         {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
           {problem.subjects.map(subject => <li key={subject}><a
@@ -238,8 +239,9 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <div><span className="catalog-identifier">{problem.problemId}</span><Status status={problem.status} text={t[problem.status]} /></div>
+      <Status status={problem.status} text={t[problem.status]} />
       <h1>{problem.title}</h1>
+      <span className="catalog-identifier">{problem.problemId}</span>
       {problem.subjects.length > 0 && <ul className="catalog-tags">
         {problem.subjects.map(subject => <li key={subject}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
       </ul>}
@@ -310,9 +312,9 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
     </a>
     <header className="problem-title">
-      <div><span className="catalog-identifier">{problem.problemId}</span></div>
       <h1>{t.contributeProof}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
+      <span className="catalog-identifier">{problem.problemId}</span>
     </header>
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">
@@ -332,9 +334,9 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
           {t.repository}<ArrowUpRight size={15} aria-hidden="true" />
         </a>
         <ol className="contribution-steps">
-          <li>{t.cloneStep}<pre><code>{cloneCommands}</code></pre></li>
+          <li>{t.cloneStep}<pre tabIndex={0}><code>{cloneCommands}</code></pre></li>
           <li>{t.solutionStep} <code>{problem.target.proofPath}</code></li>
-          <li>{t.pushStep}<pre><code>git push -u origin lean-proof</code></pre><p>{t.pullRequestStep}</p></li>
+          <li>{t.pushStep}<pre tabIndex={0}><code>git push -u origin lean-proof</code></pre><p>{t.pullRequestStep}</p></li>
         </ol>
       </section>
     </div>
