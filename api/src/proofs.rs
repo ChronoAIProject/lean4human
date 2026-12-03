@@ -1017,7 +1017,9 @@ async fn reconcile_merge_status(
     let Some(row) = receipt_storage(
         inbox
             .find_one_and_update(claim.clone(), doc! {"$inc": {"mergeClaims": 1}})
-            .projection(doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1, "mergeCommitSha": 1}),
+            .projection(
+                doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1, "mergeCommitSha": 1},
+            ),
     )
     .await??
     else {

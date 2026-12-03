@@ -1489,6 +1489,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
     use axum::extract::Request as HttpRequest;
 
     const MERGE: &str = "3333333333333333333333333333333333333333";
+    const REFRESHED_MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
     const TREE: &str = "4444444444444444444444444444444444444444";
     const FIRST_MERGE: &str = "5555555555555555555555555555555555555555";
     const FIRST_HEAD: &str = "6666666666666666666666666666666666666666";
@@ -1588,8 +1589,10 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let posts = Arc::new(AtomicUsize::new(0));
         let downloads = Arc::new(AtomicUsize::new(0));
         let stale = Arc::new(AtomicBool::new(false));
+        let regenerated = Arc::new(AtomicBool::new(false));
         let provider = Router::new().fallback({
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
+            let regenerated = regenerated.clone();
             let (run, source, job, other_job, artifact, bytes, canonical, registry) = (
                 run.clone(), source.clone(), job.clone(), other_job.clone(), artifact.clone(),
                 bytes.clone(), canonical.clone(), fixture["registry"].clone(),
@@ -1597,6 +1600,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let blob = format!("{origin}blob");
             move |request: HttpRequest| async move {
                 let path = request.uri().path().to_owned();
+                let current_merge = if regenerated.load(Ordering::Relaxed) {
+                    REFRESHED_MERGE
+                } else {
+                    MERGE
+                };
                 let query = request.uri().query().map(str::to_owned);
                 let auth = request.headers().get("authorization").map(|value| value.to_str().unwrap().to_owned());
                 if path == "/app/installations/20/access_tokens" {
@@ -1614,7 +1622,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     assert!(auth.is_none());
                     return bytes.into_response();
                 }
-                if path == format!("/repos/{SLUG}/statuses/{MERGE}") {
+                if path == format!("/repos/{SLUG}/statuses/{current_merge}") {
                     assert_eq!(request.method(), "POST");
                     assert_eq!(auth.as_deref(), Some("Bearer status-token"));
                     let input: Value = serde_json::from_slice(&to_bytes(request.into_body(), 4096).await.unwrap()).unwrap();
@@ -1644,6 +1652,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     }
                     "/pulls/4" => {
                         let mut pull = canonical;
+                        pull["merge_commit_sha"] = json!(current_merge);
                         if stale.load(Ordering::Relaxed)
                             && matches!(scenario, "stale_head" | "advanced_head")
                         {
@@ -1651,7 +1660,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         }
                         pull
                     }
-                    path if path == format!("/git/commits/{MERGE}") => json!({"sha":MERGE,
+                    path if path == format!("/git/commits/{current_merge}") => json!({"sha":current_merge,
                         "tree":{"sha":if scenario == "wrong_tree" { LATER_HEAD } else { TREE }},
                         "parents":[{"sha":base},{"sha":HEAD}]}),
                     path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
@@ -1984,6 +1993,23 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(downloads.load(Ordering::Relaxed), 1);
                 assert_eq!(deliver().await, StatusCode::ACCEPTED);
                 assert_eq!(process_pending(&app).await.unwrap(), 0);
+                if scenario == "retry" {
+                    let binding = registration();
+                    let original = attempt(&binding);
+                    queue_archived_merge_replay(&app, &original).await.unwrap();
+                    assert_eq!(process_pending(&app).await.unwrap(), 1);
+                    assert_eq!(posts.load(Ordering::Relaxed), 2);
+                    regenerated.store(true, Ordering::Relaxed);
+                    queue_archived_merge_replay(&app, &original).await.unwrap();
+                    assert_eq!(process_pending(&app).await.unwrap(), 1);
+                    let refreshed = inbox.find_one(key.clone()).await.unwrap().unwrap();
+                    assert_eq!(
+                        refreshed.get_str("mergeCommitSha").unwrap(),
+                        REFRESHED_MERGE
+                    );
+                    assert_eq!(posts.load(Ordering::Relaxed), 3);
+                    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+                }
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
                 assert_eq!(
