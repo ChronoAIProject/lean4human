@@ -218,17 +218,47 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let error = publish_revision(&app, &headers, &format!("{missing_path}/publish"), 1, 400).await;
     assert_eq!(error["error"], "statement_slug_required");
     localized["statementSlug"] = json!("LocalizedProposition");
+    localized["subjects"] = json!(["$数.学", "Physics", "Topology"]);
     localized["translations"] = json!({
-        "en": {"title": "Local proposition", "source": "English source"},
-        "zh": {"statement": "局部命题的陈述"}
+        "en": {"title": "Local proposition", "source": "English source", "subjects": [{"key": "$数.学", "label": "Mathematics"}]},
+        "zh": {"title": "局部命题中译名", "statement": "局部命题的陈述", "subjects": [{"key": "Physics", "label": "物理学"}]}
     });
+    localized["references"][0]["translations"] = json!({
+        "en": {"citation": "An example paper"},
+        "zh": {"locator": "定理二"}
+    });
+    localized["references"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("locator");
+    localized["references"][1]["translations"] = json!({"zh": {"locator": "第 3 节"}});
     for bad in [
         json!({"unregistered": {"title": "Invalid locale"}}),
         json!({"zh": {"leanStatement": "True"}}),
         json!({"en": {"title": "x".repeat(321)}}),
+        json!({"en": {"subjects": [{"key": "Missing", "label": "Math"}]}}),
+        json!({"en": {"subjects": [{"key": "Physics", "label": "A"}, {"key": " Physics ", "label": "B"}]}}),
+        json!({"en": {"subjects": [{"key": "Physics", "label": " "}]}}),
     ] {
         let mut invalid_content = localized.clone();
         invalid_content["translations"] = bad;
+        expect(
+            &app,
+            M::PUT,
+            &missing_path,
+            &headers,
+            json!({"revision": 1, "content": invalid_content}),
+            400,
+        )
+        .await;
+    }
+    for bad in [
+        json!({"xx": {"locator": "p. 1"}}),
+        json!({"en": {"url": "https://example.org"}}),
+        json!({"zh": {"locator": "例".repeat(171)}}),
+    ] {
+        let mut invalid_content = localized.clone();
+        invalid_content["references"][0]["translations"] = bad;
         expect(
             &app,
             M::PUT,
@@ -256,9 +286,21 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         .as_str()
         .unwrap()
         .ends_with("-LocalizedProposition"));
-    for (suffix, expected_statement) in [
-        ("", &localized["statement"]),
-        ("?locale=zh", &localized["translations"]["zh"]["statement"]),
+    for (suffix, expected_statement, physics, locator, shannon) in [
+        (
+            "",
+            &localized["statement"],
+            "Physics",
+            "Thm. 2",
+            json!({"citation": "Shannon, 1948"}),
+        ),
+        (
+            "?locale=zh",
+            &localized["translations"]["zh"]["statement"],
+            "物理学",
+            "定理二",
+            json!({"citation": "Shannon, 1948", "locator": "第 3 节"}),
+        ),
     ] {
         let reopened = expect(
             &app,
@@ -270,11 +312,34 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         )
         .await;
         assert_eq!(reopened["content"], with_phrase["content"]);
+        assert_eq!(reopened["title"], reopened["preview"]["title"]);
+        assert_eq!(reopened["content"]["title"], "局部命题");
+        let summaries = expect(
+            &app,
+            M::GET,
+            &format!("{PROBLEMS}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let summary = summaries["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == reopened["id"])
+            .unwrap();
+        assert_eq!(summary["title"], reopened["title"]);
         assert_eq!(
             reopened["preview"],
             json!({
-                "title": "Local proposition", "statement": expected_statement,
-                "source": "English source", "assumptions": localized["assumptions"]
+                "title": if suffix.is_empty() { "Local proposition" } else { "局部命题中译名" }, "statement": expected_statement,
+                "source": "English source", "assumptions": localized["assumptions"],
+                "subjects": ["Mathematics", physics, "Topology"],
+                "references": [
+                    {"citation": "An example paper", "url": "https://arxiv.org/abs/2401.12345v2", "locator": locator},
+                    shannon
+                ]
             })
         );
     }
@@ -298,6 +363,11 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
     assert_eq!(reset["content"]["translations"], json!({}));
+    assert_eq!(reset["preview"]["subjects"], json!(["Physics", "数学"]));
+    assert_eq!(
+        reset["preview"]["references"],
+        reset["content"]["references"]
+    );
 
     // These two drafts share a UTC second and their last four hex characters.
     let first_id = ObjectId::parse_str("6b0f5f7f0123456789a1cdef").unwrap();
@@ -491,9 +561,11 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
             "translations": {
                 "en": {"assumptions": "Constant velocity"},
-                "zh": {"title": "位移", "statement": "位移可相加。", "source": "  "}
+                "zh": {"title": "位移", "statement": "位移可相加。", "source": "  ",
+                    "subjects": [{"key": "Mathematical Physics", "label": "数学物理"}]}
             },
-            "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4"}]
+            "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4",
+                "translations": {"zh": {"locator": "定理四"}}}]
         }),
         200,
     )
@@ -593,7 +665,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(public["problemId"], first_name);
     assert_eq!(public["source"], revised["content"]["source"]);
-    assert_eq!(public["references"], edited["content"]["references"]);
+    assert_eq!(public["references"], edited["preview"]["references"]);
     assert_eq!(public["assumptions"], "Constant velocity");
     let detail_url = format!("/api/v1/problems/{first_name}");
     let translated = expect(
@@ -607,13 +679,17 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(translated["title"], "位移");
     assert_eq!(translated["statement"], "位移可相加。");
+    assert_eq!(translated["subjects"][1], "数学物理");
+    assert_eq!(
+        translated["references"],
+        json!([{"citation": "arXiv:2401.12345v3", "locator": "定理四"}])
+    );
     for field in [
         "problemId",
         "source",
         "assumptions",
         "leanStatement",
         "target",
-        "references",
         "proofs",
     ] {
         assert_eq!(translated[field], public[field]);
@@ -657,7 +733,29 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         preserved["content"]["translations"],
         edited["content"]["translations"]
     );
+    metadata["revision"] = preserved["revision"].clone();
+    metadata["subjects"] = json!([]);
+    let reclassified = expect(
+        &restarted,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        metadata.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        reclassified["content"]["translations"]["zh"]["title"],
+        "位移"
+    );
+    assert!(reclassified["content"]["translations"]["zh"]
+        .get("subjects")
+        .is_none());
     metadata["translations"] = json!({});
+    metadata["references"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("translations");
     expect(
         &restarted,
         M::PATCH,
@@ -667,7 +765,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         409,
     )
     .await;
-    metadata["revision"] = preserved["revision"].clone();
+    metadata["revision"] = reclassified["revision"].clone();
     let cleared = expect(&restarted, M::PATCH, &meta_path, &headers, metadata, 200).await;
     assert_eq!(cleared["content"]["translations"], json!({}));
     let original = expect(
@@ -681,6 +779,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(original["title"], edited["title"]);
     assert_eq!(original["statement"], revised["content"]["statement"]);
+    assert_eq!(original["references"][0]["locator"], "Thm. 4");
     assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
     let midnight_path = format!("{PROBLEMS}/{midnight_id}");
     restarted

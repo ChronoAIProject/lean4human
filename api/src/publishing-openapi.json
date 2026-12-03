@@ -11,9 +11,12 @@
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "400": {"description": "The pagination query is invalid."}
+          "400": {"description": "The pagination or locale query is invalid."}
         },
-        "parameters": [{"in": "query", "name": "before", "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "description": "Cursor from the prior page."}]
+        "parameters": [
+          {"in": "query", "name": "before", "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "description": "Cursor from the prior page."},
+          {"in": "query", "name": "locale", "schema": {"type": "string"}, "description": "Registered site locale for summary titles. Defaults to English."}
+        ]
       },
       "post": {
         "summary": "Create a private problem draft",
@@ -169,7 +172,19 @@
         "properties": {
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},
           "url": {"type": "string", "format": "uri", "maxLength": 2048, "description": "Optional HTTP or HTTPS URL."},
-          "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, section, or page."}
+          "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, section, or page."},
+          "translations": {
+            "type": "object",
+            "description": "Translations of this reference keyed by registered site locale. Citation and locator fall back independently. Each draft or metadata write replaces the references array, including these translations.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "citation": {"type": "string", "maxLength": 2048},
+                "locator": {"type": "string", "maxLength": 512}
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "required": ["citation"],
         "additionalProperties": false
@@ -180,10 +195,23 @@
           "title": {"type": "string", "maxLength": 320},
           "statement": {"type": "string", "maxLength": 32768},
           "source": {"type": "string", "maxLength": 8192},
-          "assumptions": {"type": "string", "maxLength": 32768}
+          "assumptions": {"type": "string", "maxLength": 32768},
+          "subjects": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {"type": "string", "minLength": 1, "maxLength": 192, "description": "A literal name from the problem’s subjects array, unique within this locale."},
+                "label": {"type": "string", "minLength": 1, "maxLength": 192, "description": "Display name for this locale."}
+              },
+              "required": ["key", "label"],
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false,
-        "description": "Translated display text. Each limit also applies to UTF-8 bytes. Fields containing only whitespace use the fallback text."
+        "description": "Translated display text. Each limit also applies to UTF-8 bytes. Blank prose fields use the fallback text. Omit a subject entry to use its fallback label."
       },
       "ProblemTranslations": {
         "type": "object",
@@ -218,7 +246,7 @@
         "type": "object",
         "properties": {
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990},
-          "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves the saved set."},
+          "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves saved text and labels for subjects still assigned."},
           "title": {"type": "string", "maxLength": 320},
           "subjects": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
@@ -238,6 +266,19 @@
         "required": ["id", "revision", "problemId", "stage", "title"],
         "additionalProperties": false
       },
+      "ProblemPreview": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string"},
+          "statement": {"type": "string"},
+          "source": {"type": "string"},
+          "assumptions": {"type": "string"},
+          "subjects": {"type": "array", "items": {"type": "string"}, "description": "Display labels in the order of the subject keys in content."},
+          "references": {"type": "array", "items": {"$ref": "#/components/schemas/Reference"}}
+        },
+        "required": ["title", "statement", "source", "assumptions", "subjects", "references"],
+        "additionalProperties": false
+      },
       "AdminProblem": {
         "type": "object",
         "properties": {
@@ -248,7 +289,7 @@
           "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
-          "preview": {"allOf": [{"$ref": "#/components/schemas/ProblemTranslation"}], "required": ["title", "statement", "source", "assumptions"], "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},
+          "preview": {"$ref": "#/components/schemas/ProblemPreview", "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},
           "publishedRevision": {"type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "The originally published revision, when assigned."},
           "provisioning": {"$ref": "#/components/schemas/AdminProblemProvisioning"},
           "repository": {"$ref": "#/components/schemas/AdminProblemRepository"},
