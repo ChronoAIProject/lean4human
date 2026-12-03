@@ -136,7 +136,7 @@ pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
     .ok()
 }
 
-pub(super) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
+pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
     match frozen.lean_input_kind {
         LeanInputKind::File => Cow::Borrowed(&frozen.lean_statement),
         LeanInputKind::Proposition => Cow::Owned(format!(

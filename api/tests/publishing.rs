@@ -11,7 +11,7 @@ fn fixture(title: &str) -> Value {
         "statement": "$d(t_1+t_2)=d(t_1)+d(t_2)$ at fixed velocity.",
         "source": "Original formulation.\n",
         "assumptions": "Fixed velocity.",
-        "leanStatement": "  theorem displacement (v t₁ t₂ : Int) : v * (t₁ + t₂) = v * t₁ + v * t₂ := Int.mul_add v t₁ t₂\n",
+        "leanStatement": "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  ∀ v t₁ t₂ : Int, v * (t₁ + t₂) = v * t₁ + v * t₂\n",
         "subjects": [" Physics ", "数学", "Physics"],
         "references": [
             {"citation": "arXiv:2401.12345v2", "url": "https://arxiv.org/abs/2401.12345v2", "locator": "Thm. 2"},
@@ -695,34 +695,42 @@ async fn admin_publication(interrupt_creation: bool) {
     } else {
         publish_agent()
     };
-    let draft = expect(
+    let mut initial_content = content.clone();
+    if !interrupt_creation {
+        initial_content["leanStatement"] = json!("by sorry");
+    }
+    let initial_draft = expect(
         &app,
         M::POST,
         PROBLEMS,
         &draft_headers,
-        content.clone(),
+        initial_content,
         201,
     )
     .await;
-    let id = draft["id"].as_str().unwrap();
+    let id = initial_draft["id"].as_str().unwrap();
     let path = format!("{PROBLEMS}/{id}");
     let publish = format!("{path}/publish");
     let recover = format!("{path}/recover");
-    let name = draft["problemIdPreview"].as_str().unwrap();
+    let name = initial_draft["problemIdPreview"].as_str().unwrap();
     assert!(name.ends_with("-AddingZeroPreservesN"));
     github_state
         .lock()
         .await
         .expect_repository(name, github::REPOSITORY);
-    let revision = if interrupt_creation {
-        1
+    let draft = if interrupt_creation {
+        initial_draft.clone()
     } else {
+        assert_eq!(
+            publish_revision(&app, &publish_agent(), &publish, 1, 400).await,
+            json!({"error": "invalid_lean_target", "diagnostic": "forbidden construct: sorry"})
+        );
         let saved = expect(
             &app,
             M::PUT,
             &path,
             &publish_agent(),
-            json!({"revision": draft["revision"], "content": content}),
+            json!({"revision": initial_draft["revision"], "content": content}),
             200,
         )
         .await;
@@ -735,8 +743,9 @@ async fn admin_publication(interrupt_creation: bool) {
                 ["id"],
             id
         );
-        saved["revision"].as_i64().unwrap()
+        saved
     };
+    let revision = draft["revision"].as_i64().unwrap();
     expect(&app, M::POST, &recover, &h, Value::Null, 409).await;
     let mut wrong_origin = h.clone();
     wrong_origin.insert("origin", "https://other.example".parse().unwrap());
@@ -744,11 +753,9 @@ async fn admin_publication(interrupt_creation: bool) {
     let event = publisher_completed(github::REPOSITORY);
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
     assert_eq!(deliver(&app, &event, secret).await, 204);
-    let mut saved_draft = draft.clone();
-    saved_draft["revision"] = json!(revision);
     assert_eq!(
         expect(&app, M::GET, &path, &h, Value::Null, 200).await,
-        saved_draft
+        draft
     );
     assert_eq!(github_state.lock().await.generate_calls, 0);
 
@@ -1098,15 +1105,28 @@ async fn admin_publication(interrupt_creation: bool) {
 
     const SECOND_REPOSITORY: u64 = i64::MAX as u64 + 1;
 
-    let second_statement = "For every natural number n, 0 + n = n.";
-    let second_lean =
-        "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, 0 + n = n\n)\n";
+    let (second_title, second_slug, second_statement, original_lean) = if interrupt_creation {
+        (
+            "Merge sort preserves length",
+            "MergeSortPreservesLength",
+            "Merge sorting a natural number list preserves its length.",
+            include_str!("fixtures/mathesis/sorting-target.lean"),
+        )
+    } else {
+        (
+            "Two-leg distance equals net displacement magnitude",
+            "TwoLegDistanceEqualsNetDisplacementMagnitude",
+            "The total distance of two straight segments equals the magnitude of net displacement.",
+            include_str!("fixtures/mathesis/kinematics-target.lean"),
+        )
+    };
     let mut second_content = json!({
-        "title": "Zero plus n",
+        "title": second_title,
+        "statementSlug": second_slug,
         "statement": second_statement,
         "source": "Lecture notes, page 7.",
-        "leanInputKind": "proposition",
-        "leanStatement": "∀ n : Nat, 0 + n = n",
+        "leanInputKind": "file",
+        "leanStatement": original_lean,
         "subjects": ["Mathematics"],
         "references": [],
     });
@@ -1120,27 +1140,63 @@ async fn admin_publication(interrupt_creation: bool) {
     bytes[9] ^= 0xff;
     let second_id = ObjectId::from_bytes(bytes);
     let second_path = format!("{PROBLEMS}/{second_id}");
-    let mut second_draft = mongodb::bson::serialize_to_document(&second_content).unwrap();
-    second_draft.extend(doc! {"_id": second_id, "revision": 1_i64, "stage": "draft"});
-    restarted
-        .store
-        .problems()
-        .await
-        .unwrap()
-        .insert_one(second_draft)
+    let collection = restarted.store.problems().await.unwrap();
+    collection
+        .insert_one(doc! {"_id": second_id, "revision": 1_i64, "stage": "draft"})
         .await
         .unwrap();
-    let second = expect(&restarted, M::GET, &second_path, &h, Value::Null, 200).await;
+    let second = expect(
+        &restarted,
+        M::PUT,
+        &second_path,
+        &h,
+        json!({"revision": 1, "content": second_content}),
+        200,
+    )
+    .await;
+    assert_eq!(second["content"]["leanStatement"], original_lean);
+    let saved_draft = collection
+        .find_one(doc! {"_id": second_id})
+        .await
+        .unwrap()
+        .unwrap();
     let preview = second["problemIdPreview"].as_str().unwrap();
     let (prefix, _) = preview.rsplit_once('-').unwrap();
     let (stamp, short_hex) = prefix.rsplit_once('-').unwrap();
     assert_eq!(prefix, name.rsplit_once('-').unwrap().0);
-    let second_name = format!("{stamp}-{:02X}{short_hex}-ZeroPlusN", bytes[9]);
+    let second_name = format!("{stamp}-{:02X}{short_hex}-{second_slug}", bytes[9]);
     let mut second_provider = github::Mock::default();
     second_provider.expect_repository(&second_name, SECOND_REPOSITORY);
     *github_state.lock().await = second_provider;
-    let second_published =
-        publish_revision(&restarted, &h, &format!("{second_path}/publish"), 1, 200).await;
+    let second_publish = format!("{second_path}/publish");
+    assert_eq!(
+        publish_revision(&restarted, &h, &second_publish, 2, 400).await,
+        json!({
+            "error": "invalid_lean_target",
+            "diagnostic": "import must resolve to Mathlib, Target or a submitted module"
+        })
+    );
+    assert_eq!(
+        collection
+            .find_one(doc! {"_id": second_id})
+            .await
+            .unwrap()
+            .unwrap(),
+        saved_draft
+    );
+    assert_eq!(github_state.lock().await.generate_calls, 0);
+    let second_lean = original_lean.replacen("import Std", "import Mathlib", 1);
+    second_content["leanStatement"] = json!(second_lean);
+    expect(
+        &restarted,
+        M::PUT,
+        &second_path,
+        &h,
+        json!({"revision": 2, "content": second_content}),
+        200,
+    )
+    .await;
+    let second_published = publish_revision(&restarted, &h, &second_publish, 3, 200).await;
     assert_eq!(second_published["problemId"], second_name);
     assert_ne!(second_published["problemId"], name);
     assert_eq!(second_published["provisioning"]["step"], "awaiting_target");
@@ -1154,7 +1210,8 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     {
         let mut provider = github_state.lock().await;
-        provider.target.admit(second_lean, second_statement);
+        assert_eq!(provider.target.publication().1, second_lean.as_bytes());
+        provider.target.admit(&second_lean, second_statement);
         provider.target.publish_elaboration();
     }
     let second_event = publisher_completed(SECOND_REPOSITORY);
@@ -1187,6 +1244,32 @@ async fn admin_publication(interrupt_creation: bool) {
     assert_eq!(
         second_public["repository"]["id"],
         SECOND_REPOSITORY.to_string()
+    );
+    // Simulate a publication frozen before the preflight check was introduced.
+    collection
+        .update_one(
+            doc! {"_id": second_id},
+            doc! {"$set": {"leanStatement": original_lean, "frozen.leanStatement": original_lean}},
+        )
+        .await
+        .unwrap();
+    let legacy = expect(&restarted, M::GET, &second_path, &h, Value::Null, 200).await;
+    assert_eq!(legacy["content"]["leanStatement"], original_lean);
+    assert_eq!(
+        publish_revision(&restarted, &h, &second_publish, 3, 200).await,
+        legacy
+    );
+    assert_eq!(
+        expect(
+            &restarted,
+            M::POST,
+            &format!("{second_path}/recover"),
+            &h,
+            Value::Null,
+            200
+        )
+        .await,
+        legacy
     );
     assert_eq!(
         expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
