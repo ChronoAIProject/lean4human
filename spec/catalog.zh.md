@@ -170,6 +170,6 @@
 - 搜索可匹配所选语言、英文或原文标题中的文字，以及完整题号。[多语言题目 #75](https://github.com/the-omega-institute/lean4human/issues/75)
 - 访客可分享带语言和题号的永久链接。详情显示题面、假设、冻结的 Lean 陈述和来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件。
 - 发布者可在题面和假设的原文及译文中用 `$...$` 或 `\(...\)` 写行内公式，用 `$$...$$` 或 `\[...\]` 写独立公式。题目详情用 KaTeX 排版，普通文本和无法渲染的公式仍显示原文。
-- Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，并随正文列宽在运算符处换行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
+- Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，按逻辑子句分行，窄屏时可在子句内按运算符折行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
 - 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

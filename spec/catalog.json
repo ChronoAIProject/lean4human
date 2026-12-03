@@ -180,7 +180,7 @@
         "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Subject filters use stable keys across languages. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
         "Through a stable locale link, read the statement, assumptions, frozen Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
         "Render LaTeX in the displayed statement and assumptions with KaTeX. Authors can write $...$ or \\(...\\) for inline math and $$...$$ or \\[...\\] for displayed equations. Preserve plain text, and keep unrenderable formulas readable as source text.",
-        "On Detlefs and other targets with a generated formula, render the same formula in both locales when its problem ID, target ID, baseline SHA and source digest match the published target. Wrap generated formulas at mathematical operators as the column narrows and keep the fixed Lean source available.",
+        "On Detlefs and other targets with a generated formula, render the same formula in both locales when its problem ID, target ID, baseline SHA and source digest match the published target. Honor the line breaks between logical clauses in generated formulas and wrap within a clause at mathematical operators as the column narrows and keep the fixed Lean source available.",
         "From a published problem, open a localized contribution page. Copy a prompt that identifies the actual repository, pinned target and solution file. Open the repository and follow the steps to fork, clone, validate a solution locally and submit a pull request.",
         "Show proved or disproved for a matching verified receipt of P or its negation, bound to the registered installation, repository, target ID, digest and baseline SHA. Link to the verified commit and original run. A failed run leaves the claim unresolved in the absence of prior evidence. The first real published problem and its baseline require repository initialization."
       ],
@@ -191,6 +191,7 @@
         "https://github.com/the-omega-institute/lean4human/issues/75",
         "https://github.com/the-omega-institute/lean4human/issues/93",
         "https://github.com/the-omega-institute/lean4human/issues/96",
+        "https://github.com/the-omega-institute/lean4human/issues/100",
         "https://github.com/the-omega-institute/lean4human/issues/101"
       ]
     },
