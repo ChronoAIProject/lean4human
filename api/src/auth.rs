@@ -72,7 +72,9 @@ fn account(lang: Option<&str>, status: Option<&str>) -> String {
     account_return(lang, "auth", status)
 }
 pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option<&str>) -> String {
-    let lang = lang.and_then(registered_locale).unwrap_or(&LOCALES.default_locale);
+    let lang = lang
+        .and_then(registered_locale)
+        .unwrap_or(&LOCALES.default_locale);
     format!(
         "/{lang}/account{}",
         status
