@@ -87,7 +87,7 @@ test('recover keeps the saved publication on a partial response', async () => {
 
 test('draft and published edits send the correct fields and surface stale revisions', async () => {
   const signal = new AbortController().signal
-  const edited = { ...content, statementSlug: 'UniformDisplacement-Is-Additive' }
+  const edited = { ...content, statementSlug: 'UniformDisplacement-Is-Additive', translations: { zh: { title: '位移' } } }
   const calls: { path: string; method?: string; body: unknown }[] = []
   const api = publishingApi('admin', async (path, options) => {
     calls.push({ path: String(path), method: options?.method, body: JSON.parse(String(options?.body)) })
@@ -102,7 +102,7 @@ test('draft and published edits send the correct fields and surface stale revisi
     { path: '/api/v1/admin/problems/abc123', method: 'PUT', body: { revision: 4, content: edited } },
     {
       path: '/api/v1/admin/problems/abc123/metadata', method: 'PATCH',
-      body: { revision: 4, title: content.title, subjects: content.subjects, references: content.references },
+      body: { revision: 4, title: content.title, translations: edited.translations, subjects: content.subjects, references: content.references },
     },
   ])
   assert.deepEqual(parseSubjects(' Physics \r\n\n数学\n'), ['Physics', '数学'])

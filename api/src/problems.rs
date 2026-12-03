@@ -7,7 +7,7 @@ use crate::publishing::MAX_SUBJECT_BYTES;
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     options::{Collation, IndexOptions},
     Collection, Database, IndexModel,
 };
@@ -81,6 +81,7 @@ impl From<Option<ProofVerdict>> for ProofStatus {
 }
 
 struct Browse {
+    locale: &'static str,
     status: Option<ProofStatus>,
     query: String,
     subjects: Vec<String>,
@@ -116,6 +117,7 @@ fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::P
 impl Browse {
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
+            locale: &LOCALES.default_locale,
             status: Some(ProofStatus::Unproved),
             query: String::new(),
             subjects: Vec::new(),
@@ -138,6 +140,7 @@ impl Browse {
                         _ => return Err(INVALID_QUERY),
                     }
                 }
+                "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
                 "subject" => {
                     let subject = value.trim();
@@ -181,15 +184,30 @@ impl Browse {
             filter.insert("subjects", doc! { "$in": &self.subjects });
         }
         if !self.query.is_empty() {
-            let title = doc! { "title": { "$regex": literal_regex(&self.query), "$options": "i" } };
-            if let Some(id) = problem_identifier_filter(&self.query) {
-                filter.insert("$or", vec![title, id]);
-            } else {
-                filter.extend(title);
+            let pattern = doc! { "$regex": literal_regex(&self.query), "$options": "i" };
+            let mut matches = vec![doc! { "title": &pattern }];
+            for locale in display_locales(self.locale) {
+                matches.push(doc! { format!("translations.{locale}.title"): &pattern });
             }
+            if let Some(id) = problem_identifier_filter(&self.query) {
+                matches.push(id);
+            }
+            filter.insert("$or", matches);
         }
         filter
     }
+}
+
+fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(locale).chain((locale != LOCALES.default_locale).then_some(LOCALES.default_locale.as_str()))
+}
+
+fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
+    let paths: Vec<Bson> = display_locales(locale)
+        .map(|code| Bson::String(format!("$translations.{code}.{field}")))
+        .chain(std::iter::once(original.into()))
+        .collect();
+    doc! {"$ifNull": paths}.into()
 }
 
 fn literal_regex(value: &str) -> String {
@@ -263,6 +281,7 @@ struct ProblemPage {
 /// Browse published problems. The default view shows unproved problems.
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
+        ("locale" = Option<String>, Query, description = "Registered site language for display and translated title search. Defaults to English. Missing fields use English, then original text."),
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
@@ -301,7 +320,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         pipeline.extend([doc! {"$match": {"status": status}}, limit]);
     }
     pipeline.push(
-        doc! {"$project": {"_id": 0, "problemId": 1, "title": 1, "subjects": 1, "status": 1}},
+        doc! {"$project": {"_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"), "subjects": 1, "status": 1}},
     );
     let mut rows: Vec<SummaryRow> = collection
         .aggregate(pipeline)
@@ -518,17 +537,22 @@ pub(crate) fn github_link(
 }
 
 #[derive(Default)]
-struct EvidenceCursors {
+struct DetailQuery {
+    locale: Option<&'static str>,
     proof: Option<String>,
     disproof: Option<String>,
 }
 
-fn proof_cursors(raw: Option<&str>) -> Result<EvidenceCursors> {
-    let mut cursors = EvidenceCursors::default();
+fn detail_query(raw: Option<&str>) -> Result<DetailQuery> {
+    let mut query = DetailQuery::default();
     for (key, value) in params(raw, 4096)? {
         let before = match key.as_ref() {
-            "proofBefore" => &mut cursors.proof,
-            "disproofBefore" => &mut cursors.disproof,
+            "locale" if query.locale.is_none() => {
+                query.locale = Some(registered_locale(&value).ok_or(INVALID_QUERY)?);
+                continue;
+            }
+            "proofBefore" => &mut query.proof,
+            "disproofBefore" => &mut query.disproof,
             _ => return Err(INVALID_QUERY),
         };
         if before.is_some() || !sha(&value) {
@@ -536,7 +560,7 @@ fn proof_cursors(raw: Option<&str>) -> Result<EvidenceCursors> {
         }
         *before = Some(value.into_owned());
     }
-    Ok(cursors)
+    Ok(query)
 }
 
 #[derive(Deserialize)]
@@ -608,10 +632,11 @@ async fn evidence_page(
 #[utoipa::path(get, path = "/api/v1/problems/{problemId}", operation_id = "getProofProblem",
     params(
         ("problemId" = String, Path, description = "Exact-case canonical proposition identifier"),
+        ("locale" = Option<String>, Query, description = "Registered site language. Defaults to English. Missing fields use English, then original text."),
         ("proofBefore" = Option<String>, Query, description = "Cursor for the next page of verified proof commits"),
         ("disproofBefore" = Option<String>, Query, description = "Cursor for the next page of verified disproof commits")
     ),
-    responses((status = 200, body = ProblemDetail), (status = 400, description = "Invalid evidence cursor"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn detail(
     State(app): State<App>,
@@ -620,17 +645,18 @@ async fn detail(
 ) -> Result<Json<ProblemDetail>> {
     let mut filter = ready();
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
-    let cursors = proof_cursors(raw.as_deref())?;
+    let query = detail_query(raw.as_deref())?;
+    let locale = query.locale.unwrap_or(&LOCALES.default_locale);
     let collection = app.public_problems.collection(&app.store.db).await?;
     let row: DetailRow = collection
         .aggregate([
             doc! {"$match": filter},
             with_proof_decision(),
             doc! {"$project": {
-                "_id": 0, "problemId": 1, "title": 1,
-                "statement": {"$ifNull": ["$frozen.statement", "$statement"]},
-                "source": {"$ifNull": ["$frozen.source", "$source"]},
-                "assumptions": {"$ifNull": ["$frozen.assumptions", "$assumptions"]},
+                "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
+                "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
+                "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
+                "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
                 "subjects": 1, "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
@@ -688,13 +714,13 @@ async fn detail(
             evidence_page(
                 &evidence,
                 ProofVerdict::Proved.filter(binding.clone()),
-                cursors.proof,
+                query.proof,
                 &base
             ),
             evidence_page(
                 &evidence,
                 ProofVerdict::Disproved.filter(binding),
-                cursors.disproof,
+                query.disproof,
                 &base
             ),
         )?

@@ -49,9 +49,25 @@ struct Reference {
     locator: Option<String>,
 }
 
+type Translations = std::collections::BTreeMap<String, Translation>;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Translation {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    statement: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    assumptions: String,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Content {
+    translations: Translations,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     statement_slug: Option<String>,
@@ -94,6 +110,8 @@ struct DraftEdit {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MetadataEdit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translations: Option<Translations>,
     #[serde(skip_serializing)]
     revision: i64,
     title: String,
@@ -115,6 +133,26 @@ fn validate_text(text: &str, max: usize) -> Result<()> {
     {
         return Err(invalid("invalid_problem_input"));
     }
+    Ok(())
+}
+
+fn normalize_translations(translations: &mut Translations) -> Result<()> {
+    for (locale, text) in translations.iter_mut() {
+        if registered_locale(locale).is_none() {
+            return Err(invalid("invalid_problem_locale"));
+        }
+        for (field, limit) in [
+            (&mut text.title, 320),
+            (&mut text.statement, 32 * 1024),
+            (&mut text.source, 8192),
+            (&mut text.assumptions, 32 * 1024),
+        ] {
+            validate_text(field, limit)?;
+            *field = field.trim().to_owned();
+        }
+    }
+    translations.retain(|_, text| !(text.title.is_empty() && text.statement.is_empty()
+        && text.source.is_empty() && text.assumptions.is_empty()));
     Ok(())
 }
 
@@ -170,6 +208,7 @@ fn normalize_metadata(
 
 impl Content {
     fn normalized(mut self) -> Result<Self> {
+        normalize_translations(&mut self.translations)?;
         normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
         if self
             .statement_slug
@@ -221,6 +260,7 @@ fn content(row: &Document) -> Result<Content> {
         &[
             "title",
             "statementSlug",
+            "translations",
             "statement",
             "source",
             "assumptions",
@@ -435,6 +475,9 @@ async fn edit_metadata(
     );
     filter.extend(problem_ids::assigned_filter());
     normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
+    if let Some(translations) = &mut input.translations {
+        normalize_translations(translations)?;
+    }
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
     }

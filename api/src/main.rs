@@ -22,6 +22,24 @@ use axum::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocaleRegistry {
+    default_locale: String,
+    locales: Vec<SiteLocale>,
+}
+#[derive(serde::Deserialize)]
+struct SiteLocale {
+    code: String,
+}
+static LOCALES: std::sync::LazyLock<LocaleRegistry> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../locales.json")).expect("locale registry")
+});
+
+fn registered_locale(code: &str) -> Option<&'static str> {
+    LOCALES.locales.iter().find(|locale| locale.code == code).map(|locale| locale.code.as_str())
+}
+
 type Settings = HashMap<String, String>;
 type App = Arc<Application>;
 type Result<T> = std::result::Result<T, ApiError>;

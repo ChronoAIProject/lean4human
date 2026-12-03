@@ -218,6 +218,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let error = publish_revision(&app, &headers, &format!("{missing_path}/publish"), 1, 400).await;
     assert_eq!(error["error"], "statement_slug_required");
     localized["statementSlug"] = json!("LocalizedProposition");
+    localized["translations"] = json!({"en": {"title": "Local proposition"}});
     let with_phrase = expect(
         &app,
         M::PUT,
@@ -227,6 +228,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
+    assert_eq!(with_phrase["content"]["translations"], localized["translations"]);
     assert!(with_phrase["problemIdPreview"]
         .as_str()
         .unwrap()
@@ -432,6 +434,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         &headers,
         json!({
             "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
+            "translations": {"zh": {"title": "位移", "statement": "位移可相加。", "source": "  "}},
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4"}]
         }),
         200,
@@ -533,6 +536,19 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(public["problemId"], first_name);
     assert_eq!(public["source"], revised["content"]["source"]);
     assert_eq!(public["references"], edited["content"]["references"]);
+    let detail_url = format!("/api/v1/problems/{first_name}");
+    let translated = expect(&restarted, M::GET, &format!("{detail_url}?locale=zh"), &anonymous, Value::Null, 200).await;
+    assert_eq!(translated["title"], "位移");
+    assert_eq!(translated["statement"], "位移可相加。");
+    for field in ["problemId", "source", "assumptions", "leanStatement", "target", "references", "proofs"] {
+        assert_eq!(translated[field], public[field]);
+    }
+    let english = expect(&restarted, M::GET, &format!("{detail_url}?locale=en"), &anonymous, Value::Null, 200).await;
+    assert_eq!(english, public);
+    let found = expect(&restarted, M::GET, "/api/v1/problems?locale=zh&q=%E4%BD%8D%E7%A7%BB", &anonymous, Value::Null, 200).await;
+    assert_eq!(found["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(found["problems"][0]["problemId"], first_name);
+    assert_eq!(found["problems"][0]["title"], "位移");
     let midnight_path = format!("{PROBLEMS}/{midnight_id}");
     restarted
         .store
