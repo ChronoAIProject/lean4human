@@ -47,7 +47,7 @@ button, a { touch-action: manipulation; }
 .secondary-button { color: var(--fg); background: var(--panel); }
 .secondary-button:hover { border-color: var(--text-accent); color: var(--text-accent); }
 .secondary-button:disabled { cursor: wait; opacity: .7; }
-.footer { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-block: 12px; color: var(--muted); border-top: 1px solid var(--line); font-size: .75rem; }
+.footer { display: flex; align-items: center; gap: 14px; padding-block: 12px; color: var(--muted); border-top: 1px solid var(--line); font-size: .75rem; }
 .footer span { color: var(--fg); font-weight: 620; }
 .footer a, .back-link { display: inline-flex; align-items: center; gap: 6px; }
 .footer a:hover, .back-link:hover { color: var(--text-accent); text-decoration: underline; }
