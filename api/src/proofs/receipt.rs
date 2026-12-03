@@ -1,5 +1,5 @@
 use super::*;
-use crate::provisioning::{ProofAccess, PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST};
+use crate::provisioning::{paper_policy, ProofAccess, PROOF_WORKFLOW};
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
@@ -26,6 +26,7 @@ const SOURCE_PENDING: &str = "workflow_source_pending";
 const SOURCE_MISMATCH: &str = "workflow_source_mismatch";
 const UPLOAD_PENDING: &str = "artifact_upload_pending";
 const UPLOAD_UNAVAILABLE: &str = "artifact_upload_unavailable";
+const OWNER_UNVERIFIED: &str = "repository_owner_unverified";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
 query($suite:ID!) {
@@ -271,13 +272,13 @@ impl Attempt<'_> {
         if needs_capture && !self.persist_source(app, run, &suite).await? {
             return Ok(Err(SOURCE_MISMATCH));
         }
-        Ok(self.verify_receipt(access, &app.http, run).await)
+        Ok(self.verify_receipt(app, access, run).await)
     }
 
     async fn verify_receipt(
         &self,
+        app: &App,
         access: &ProofAccess<'_>,
-        http: &reqwest::Client,
         run: &Run,
     ) -> Verification<(Document, Vec<u8>)> {
         let pull = self.check_pull(run)?;
@@ -291,7 +292,7 @@ impl Attempt<'_> {
             )
         )?;
         let artifact = artifacts.original(self, run, &upload)?;
-        let bytes = download(access, http, self.slug, artifact).await?;
+        let bytes = download(access, &app.http, self.slug, artifact).await?;
         let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
@@ -303,12 +304,26 @@ impl Attempt<'_> {
                 if pull.is_some_and(|original| original.id != canonical.pull.id) {
                     return Err("canonical_pull_request_mismatch");
                 }
-                self.check_topic_source(access, run).await?;
+                self.check_topic_source(access, run, &evidence.identity)
+                    .await?;
+                let base = &evidence.identity.base;
+                if base != &self.registration.baseline_sha {
+                    let inbox = app
+                        .store
+                        .proof_attempts()
+                        .await
+                        .map_err(|_| OWNER_UNVERIFIED)?;
+                    let owner = self.repository_owner(access, inbox, base).await?;
+                    if canonical.user.id.to_string() != owner {
+                        return Err("repository_owner_required");
+                    }
+                }
                 topic = Some(TopicProof {
                     pull_id: canonical.pull.id.to_string(),
                     head_repository: run.head_repository.id.to_string(),
                     head_branch: canonical.pull.head.branch,
                     author_id: canonical.user.id.to_string(),
+                    base_sha: Some(evidence.identity.base.clone()),
                 });
             }
         }
@@ -320,8 +335,8 @@ impl Attempt<'_> {
                 "pullRequestNumber": number.to_string(),
                 "author": {"githubId": evidence.identity.contributor_id.to_string(), "login": evidence.identity.contributor},
                 "receiptEvidence": {
-                    "workflowRevision": if topic.is_some() { &self.registration.baseline_sha } else { REVISION },
-                    "checkerRevision": CHECKER,
+                    "workflowRevision": if topic.is_some() { &evidence.identity.base } else { REVISION },
+                    "checkerRevision": &evidence.identity.harness_revision,
                     "checkSuiteNodeId": &run.check_suite_node_id,
                     "artifactId": artifact.id.to_string(),
                     "artifactDigest": artifact.digest.as_deref(),
@@ -350,8 +365,15 @@ impl Attempt<'_> {
         json(access.request(Method::GET, &format!("repos/{}/pulls/{number}", self.slug))).await
     }
 
-    async fn check_topic_source(&self, access: &ProofAccess<'_>, run: &Run) -> Verification<()> {
-        let baseline = self.registration.baseline_sha.as_str();
+    async fn check_topic_source(
+        &self,
+        access: &ProofAccess<'_>,
+        run: &Run,
+        identity: &Identity,
+    ) -> Verification<()> {
+        let base = &identity.base;
+        let policy =
+            paper_policy(&identity.harness_revision).ok_or("topic_workflow_pin_mismatch")?;
         let created = stamp(run.created_at.as_deref()).ok_or("run_creation_time_unavailable")?;
         let prefix = format!("repos/{}", self.slug);
         let (activity, workflow, _) = tokio::try_join!(
@@ -364,11 +386,11 @@ impl Attempt<'_> {
                         ("per_page", "100")
                     ])
             ),
-            raw_workflow(access, &prefix, baseline),
+            raw_workflow(access, &prefix, base),
             self.protected_main(access),
         )?;
-        check_main_activity(&activity, baseline, created)?;
-        if hash(&workflow) != PROOF_WORKFLOW_DIGEST {
+        check_main_activity(&activity, base, created)?;
+        if hash(&workflow) != policy.proof_digest {
             return Err("topic_workflow_pin_mismatch");
         }
         Ok(())
@@ -419,14 +441,21 @@ impl Attempt<'_> {
             .ok()
             .filter(|value| sha(value))
             .ok_or("invalid_topic_binding")?;
+        // Earlier archived receipts could only be verified at the admission base.
+        let base = topic
+            .base_sha
+            .as_deref()
+            .unwrap_or(&self.registration.baseline_sha);
+        if !sha(base) {
+            return Err("invalid_topic_binding");
+        }
         let pull = self.fetch_pull(access, number).await?;
-        topic.check(&pull, self, number, head)?;
+        topic.check(&pull, self, number, base, head)?;
         let merge = pull.test_merge_sha()?;
-        if merge == head || merge == self.registration.baseline_sha {
+        if merge == head || merge == base {
             return Err("merge_candidate_mismatch");
         }
         let prefix = format!("repos/{}", self.slug);
-        let base = &self.registration.baseline_sha;
         let (candidate, head_commit, comparison) = tokio::try_join!(
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{merge}"))),
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{head}"))),
@@ -437,18 +466,18 @@ impl Attempt<'_> {
         )?;
         check_candidate(&candidate, &head_commit, base, head, merge)?;
         // Mathesis checks the merge-base-to-head tree delta. Confirm that the
-        // admitted base is that merge base and that the checked tree would land.
-        if comparison["base_commit"]["sha"] != base.as_str()
-            || comparison["merge_base_commit"]["sha"] != base.as_str()
+        // current protected base is that merge base and that the checked tree would land.
+        if comparison["base_commit"]["sha"] != base
+            || comparison["merge_base_commit"]["sha"] != base
         {
             return Err("merge_head_behind_base");
         }
         let (main, current) =
             tokio::try_join!(self.protected_main(access), self.fetch_pull(access, number))?;
-        if main != *base {
+        if main != base {
             return Err("topic_main_mismatch");
         }
-        topic.check(&current, self, number, head)?;
+        topic.check(&current, self, number, base, head)?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
         }
@@ -477,6 +506,92 @@ impl Attempt<'_> {
             return Err(read_status(response.status(), "merge_status_unavailable"));
         }
         Ok(merge.to_owned())
+    }
+
+    async fn repository_owner(
+        &self,
+        access: &ProofAccess<'_>,
+        inbox: &Collection<Document>,
+        base: &str,
+    ) -> Verification<String> {
+        let admission = self.registration.baseline_sha.as_str();
+        let prefix = format!("repos/{}", self.slug);
+        let mut history = BTreeMap::new();
+        let mut page = 1;
+        loop {
+            let comparison: MainComparison = json(access.request(
+                Method::GET,
+                &format!("{prefix}/compare/{admission}...{base}?per_page=100&page={page}"),
+            ))
+            .await?;
+            if comparison.merge_base_commit.sha != admission || comparison.commits.is_empty() {
+                return Err(OWNER_UNVERIFIED);
+            }
+            for commit in comparison.commits {
+                if !sha(&commit.sha) || history.insert(commit.sha, commit.parents).is_some() {
+                    return Err(OWNER_UNVERIFIED);
+                }
+            }
+            if history.len() == comparison.total_commits {
+                break;
+            }
+            if history.len() > comparison.total_commits {
+                return Err(OWNER_UNVERIFIED);
+            }
+            page += 1;
+        }
+        // Follow the protected branch's parents. Merges inside a contributor's
+        // branch also appear in the comparison but cannot establish ownership.
+        let mut current = base.to_owned();
+        let proof_head = loop {
+            let parents = history.remove(&current).ok_or(OWNER_UNVERIFIED)?;
+            let [previous, proof] = parents.as_slice() else {
+                return Err(OWNER_UNVERIFIED);
+            };
+            if previous.sha == admission {
+                break proof.sha.clone();
+            }
+            current = previous.sha.clone();
+        };
+        let associated: Vec<MergedPull> = json(access.request(
+            Method::GET,
+            &format!("{prefix}/commits/{current}/pulls?per_page=100"),
+        ))
+        .await?;
+        let mut matching = associated.iter().filter(|pull| {
+            pull.number > 0
+                && pull.user.id > 0
+                && pull.base.repo.id == self.repository
+                && pull.base.branch == "main"
+                && pull.merge_commit_sha.as_deref() == Some(current.as_str())
+                && stamp(pull.merged_at.as_deref()).is_some()
+        });
+        let Some(pull) = matching.next() else {
+            return Err(OWNER_UNVERIFIED);
+        };
+        if matching.next().is_some() || !sha(&proof_head) {
+            return Err(OWNER_UNVERIFIED);
+        }
+        let owner = pull.user.id.to_string();
+        let mut proof = self.registration.proof_filter();
+        proof.extend(doc! {
+            "problemId": &self.registration.problem_id,
+            "verifiedReceipt.citation.proofSha": proof_head,
+            "verifiedReceipt.citation.pullRequestNumber": pull.number.to_string(),
+            "verifiedReceipt.citation.author.githubId": &owner,
+            "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
+            "verifiedReceipt.citation.receiptEvidence.workflowRevision": admission,
+        });
+        if inbox
+            .find_one(proof)
+            .projection(doc! {"_id": 1})
+            .await
+            .map_err(|_| OWNER_UNVERIFIED)?
+            .is_none()
+        {
+            return Err(OWNER_UNVERIFIED);
+        }
+        Ok(owner)
     }
 
     fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<bool> {
@@ -627,7 +742,7 @@ impl Attempt<'_> {
             || pull.base.repo.id != self.repository
             || pull.head.repo.id != run.head_repository.id
             || pull.base.branch != "main"
-            || pull.base.sha != self.registration.baseline_sha
+            || !sha(&pull.base.sha)
             || pull.head.sha != run.head_sha
             || run
                 .head_branch
@@ -826,6 +941,8 @@ struct TopicProof {
     head_repository: String,
     head_branch: String,
     author_id: String,
+    #[serde(default)]
+    base_sha: Option<String>,
 }
 
 impl TopicProof {
@@ -834,6 +951,7 @@ impl TopicProof {
         canonical: &CanonicalPull,
         attempt: &Attempt<'_>,
         number: u64,
+        base: &str,
         head: &str,
     ) -> Verification<()> {
         let pull = &canonical.pull;
@@ -842,7 +960,7 @@ impl TopicProof {
             || pull.id.to_string() != self.pull_id
             || pull.base.repo.id != attempt.repository
             || pull.base.branch != "main"
-            || pull.base.sha != attempt.registration.baseline_sha
+            || pull.base.sha != base
             || pull.head.repo.id.to_string() != self.head_repository
             || pull.head.branch != self.head_branch
             || pull.head.sha != head
@@ -852,6 +970,33 @@ impl TopicProof {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct MainComparison {
+    merge_base_commit: CommitRef,
+    total_commits: usize,
+    commits: Vec<ComparedCommit>,
+}
+
+#[derive(Deserialize)]
+struct CommitRef {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct ComparedCommit {
+    sha: String,
+    parents: Vec<CommitRef>,
+}
+
+#[derive(Deserialize)]
+struct MergedPull {
+    number: u64,
+    base: PullRef,
+    user: GithubId,
+    merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
 }
 
 impl CanonicalPull {
@@ -1334,7 +1479,7 @@ fn check_archive(
     if registry.schema != "mathesis.paper-targets.v1"
         || registry.repository != attempt.slug
         || registry.branch != "main"
-        || registry.harness_revision != CHECKER
+        || paper_policy(&registry.harness_revision).is_none()
         || registry.targets.len() != 1
         || registry.targets.get(&registered.target_id) != Some(&shard.target)
         || plan.schema != SCHEMA
@@ -1360,10 +1505,18 @@ fn check_archive(
     let identity = &plan.identity;
     if identity.repository != attempt.slug
         || identity.pull_request == 0
-        || pull.is_some_and(|pull| identity.pull_request != pull.number)
-        || identity.base != registered.baseline_sha
+        || pull.is_some_and(|pull| {
+            identity.pull_request != pull.number || identity.base != pull.base.sha
+        })
+        || !sha(&identity.base)
         || identity.head != run.head_sha
-        || identity.harness_revision != CHECKER
+        || if run.topic_workflow() {
+            paper_policy(&identity.harness_revision).is_none()
+        } else {
+            identity.base != registered.baseline_sha
+                || identity.harness_revision != CHECKER
+                || registry.harness_revision != CHECKER
+        }
         || identity.contributor_id == 0
         || identity.contributor.is_empty()
         || receipt.identity != *identity

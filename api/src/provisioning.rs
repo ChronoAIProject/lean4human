@@ -119,8 +119,8 @@ struct VerifiedRepository {
 }
 
 pub(crate) use target::{
-    lean_file, publication_url, PublisherRun, CHECKER, PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST,
-    PUBLISH_WORKFLOW,
+    lean_file, paper_policy, publication_url, PublisherRun, CHECKER, PROOF_WORKFLOW,
+    PUBLISH_WORKFLOW, UPDATE_CHECKER,
 };
 
 impl ProblemProvisioner {

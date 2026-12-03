@@ -23,18 +23,38 @@ const ANSWERS: [&str; 2] = [
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
 pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+pub(crate) const UPDATE_CHECKER: &str = "53dd94610c76ff14611372fbc27fe2c0596305d7";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
-pub(crate) const PROOF_WORKFLOW_DIGEST: &str =
-    "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030";
-// SHA-256 of the two workflows emitted by paper-init at CHECKER.
-const WORKFLOWS: [(&str, &str); 2] = [
-    (PROOF_WORKFLOW, PROOF_WORKFLOW_DIGEST),
-    (
-        PUBLISH_WORKFLOW,
-        "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
-    ),
+
+pub(crate) struct PaperPolicy {
+    pub checker: &'static str,
+    pub proof_digest: &'static str,
+    publish_digest: &'static str,
+    allow_solution_updates: bool,
+}
+
+// SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
+const PAPER_POLICIES: [PaperPolicy; 2] = [
+    PaperPolicy {
+        checker: CHECKER,
+        proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
+        publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
+        allow_solution_updates: false,
+    },
+    PaperPolicy {
+        checker: UPDATE_CHECKER,
+        proof_digest: "c8d86f83cd68a58dd4dd4d20a61ad4e4471575e575169e27478c0f586d41d5dc",
+        publish_digest: "2e05503a6befa45fda63b7792c469e0e00072abecd159d1588d19295339b3f61",
+        allow_solution_updates: true,
+    },
 ];
+
+pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
+    PAPER_POLICIES
+        .iter()
+        .find(|policy| policy.checker == checker)
+}
 const WORKSPACE: FailureCode = FailureCode::TargetWorkspaceConflict;
 const ADMISSION: FailureCode = FailureCode::TargetAdmissionConflict;
 const READ: FailureCode = FailureCode::TargetReadUnavailable;
@@ -646,15 +666,8 @@ pub(super) async fn read_ready(
     let target_hash = sha256(&lean);
     require(entry["target_digest"] == target_hash, ADMISSION)?;
 
-    let Some(run) = read_elaboration(
-        session,
-        repository,
-        &head,
-        id,
-        &target_hash,
-        &registry["environment"],
-    )
-    .await?
+    let Some(run) =
+        read_elaboration(session, repository, &head, id, &target_hash, &registry).await?
     else {
         return Ok(None);
     };
@@ -720,6 +733,10 @@ fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
 fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Value, Failure> {
     let registry: Value = serde_json::from_slice(bytes).map_err(|_| WORKSPACE)?;
     let keys = registry.as_object().ok_or(WORKSPACE)?.keys();
+    let policy = registry["harness_revision"]
+        .as_str()
+        .and_then(paper_policy)
+        .ok_or(WORKSPACE)?;
     require(
         keys.into_iter().all(|key| {
             matches!(
@@ -729,6 +746,7 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
                     | "branch"
                     | "harness_revision"
                     | "auto_merge"
+                    | "allow_solution_updates"
                     | "environment"
                     | "primary"
                     | "targets"
@@ -736,7 +754,11 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
         }) && registry["schema"] == "mathesis.paper-targets.v1"
             && registry["repository"] == repository
             && registry["branch"] == branch
-            && registry["harness_revision"] == CHECKER
+            && registry
+                .get("allow_solution_updates")
+                .map_or(!policy.allow_solution_updates, |flag| {
+                    flag == policy.allow_solution_updates
+                })
             && registry["environment"].is_object(),
         WORKSPACE,
     )?;
@@ -927,8 +949,12 @@ async fn read_elaboration(
     head: &str,
     target: &str,
     target_hash: &str,
-    environment: &Value,
+    registry: &Value,
 ) -> Result<Option<(u64, u64)>, Failure> {
+    let policy = registry["harness_revision"]
+        .as_str()
+        .and_then(paper_policy)
+        .ok_or(ADMISSION)?;
     let tag = format!("paper-elaboration-{head}");
     let response = session
         .public_repository_read(repo, &format!("releases/tags/{tag}"))
@@ -964,7 +990,7 @@ async fn read_elaboration(
         record["schema"] == "mathesis.paper-elaboration-evidence.v1"
             && record["repository"] == repo.full_name
             && record["revision"] == head
-            && record["harness_revision"] == CHECKER
+            && record["harness_revision"] == policy.checker
             && record["elaboration_sha256"] == sha256(&elaboration)
             && execution["run_url"] == run_url
             && execution["artifact_digest"]
@@ -973,11 +999,14 @@ async fn read_elaboration(
                 .is_some_and(sha256_string)
             && detail["schema"] == "mathesis.target-elaboration.v1"
             && detail["closed_prop_guard"] == true
-            && detail["environment"] == *environment
+            && detail["environment"] == registry["environment"]
             && detail["targets"] == json!({target: target_hash}),
         ADMISSION,
     )?;
-    for (path, expected_hash) in WORKFLOWS {
+    for (path, expected_hash) in [
+        (PROOF_WORKFLOW, policy.proof_digest),
+        (PUBLISH_WORKFLOW, policy.publish_digest),
+    ] {
         require(
             sha256(&file(session, repo, path, head).await?) == expected_hash,
             ADMISSION,

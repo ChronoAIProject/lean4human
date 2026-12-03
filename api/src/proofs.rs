@@ -238,17 +238,6 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
     let sha256 = doc! {"bsonType": "string", "pattern": SHA256_PATTERN};
     // The verifier has always written exact attempt identity and these receipt
     // digests. A verdict or run URL alone is insufficient evidence.
-    // The stock workflow revision follows the immutable admitted base. Legacy
-    // citations carry one of the independently pinned policy revisions.
-    let mut expressions = vec![Bson::Document(doc! {
-        "$cond": [
-            {"$eq": ["$receiptEvidence.workflowKind", receipt::TOPIC_SOURCE]},
-            {"$eq": ["$receiptEvidence.workflowRevision", "$baselineSha"]},
-            true,
-        ],
-    })];
-    expressions.extend(filter.remove("$expr"));
-    filter.insert("$expr", doc! {"$and": expressions});
     filter.insert("$jsonSchema", doc! {
         "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
                      "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
@@ -272,15 +261,18 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
                              "artifactId", "artifactDigest", "inputDigest", "kernelLogSha256"],
                 "anyOf": [
                     {"not": {"required": ["workflowKind"]},
-                     "properties": {"workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS}}},
+                     "properties": {
+                        "workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS},
+                        "checkerRevision": {"enum": [receipt::CHECKER]},
+                     }},
                     {"required": ["workflowKind"],
                      "properties": {
                         "workflowKind": {"enum": [receipt::TOPIC_SOURCE]},
                         "workflowRevision": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
+                        "checkerRevision": {"enum": [receipt::CHECKER, crate::provisioning::UPDATE_CHECKER]},
                      }},
                 ],
                 "properties": {
-                    "checkerRevision": {"enum": [receipt::CHECKER]},
                     "checkSuiteNodeId": {"bsonType": "string", "minLength": 1},
                     "artifactId": &ids,
                     "artifactDigest": {"bsonType": "string", "pattern": r"^sha256:[0-9a-f]{64}\z"},
