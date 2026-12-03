@@ -6,28 +6,28 @@
 }
 .home-discipline { display: flex; align-items: center; gap: 10px; color: var(--text-accent); font: 600 11px/1.3 var(--font); text-transform: uppercase; letter-spacing: .15em; }
 .home-discipline span { width: 27px; height: 2px; background: currentColor; }
-.home-introduction h1 { margin: 17px 0; font: 400 clamp(52px, 6vw, 92px)/.98 var(--display-font); letter-spacing: -.06em; }
-.home-introduction h1 em { display: block; font-weight: inherit; color: var(--text-accent); }
+.home-introduction h1 { margin: 17px 0; font: 590 clamp(52px, 6vw, 92px)/.98 var(--heading-font, var(--font)); letter-spacing: -.06em; }
+.home-introduction h1 em { display: block; font-weight: inherit; font-style: normal; color: var(--text-accent); }
 :lang(zh) .home-introduction h1 { line-height: 1.13; letter-spacing: .01em; }
-:lang(zh) .home-introduction h1 em { font-style: normal; }
 .home-summary { max-width: 43ch; color: var(--muted); font-size: clamp(15px, 1.25vw, 18px); line-height: 1.65; }
 .home-catalog.primary-button { margin-top: 24px; min-height: 44px; padding-inline: 17px; gap: 10px; }
 .home-catalog svg:last-child { margin-inline-start: 5px; }
-.home-plate { margin: 0; overflow: hidden; border: 1px solid #b5c9b6; border-radius: 7px; background: #dce7d7; color: #233f34; color-scheme: light; }
+.home-plate { margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--fg); }
 .home-graph {
   display: grid; place-items: center; position: relative; isolation: isolate; aspect-ratio: 1.88;
-  background-image: linear-gradient(#6f8e731c 1px, transparent 1px), linear-gradient(90deg, #6f8e731c 1px, transparent 1px), radial-gradient(ellipse at 48% 43%, #f0f4e6, #dce8d6 62%, #ccddca);
+  --grid-line: color-mix(in srgb, var(--text-accent) 12%, transparent);
+  background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px), radial-gradient(ellipse at center, color-mix(in srgb, var(--accent) 14%, var(--panel)), var(--panel));
   background-size: 24px 24px, 24px 24px, auto; background-position: center;
 }
-.home-graph img { position: absolute; display: block; width: 94%; height: 95%; object-fit: contain; }
-.home-plate figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; border-top: 1px solid #b5c9b6; background: #e7eee2; }
-.home-plate figcaption span:first-child { font: italic 16px/1.25 var(--display-font); }
+.home-graph img { position: absolute; display: block; width: 94%; height: 95%; object-fit: contain; filter: grayscale(1) invert(1); mix-blend-mode: screen; }
+.home-plate figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+.home-plate figcaption span:first-child { font: 500 15px/1.25 var(--heading-font, var(--font)); }
 .home-plate figcaption span:last-child { display: inline-flex; align-items: center; gap: 9px; font: 500 10px/1.3 ui-monospace, monospace; letter-spacing: .095em; text-transform: uppercase; }
 .home-plate figcaption b { opacity: .55; }
 .home-directory { display: grid; grid-template-columns: minmax(0, 2.05fr) minmax(224px, .95fr); align-items: start; gap: clamp(30px, 5vw, 72px); padding-top: clamp(26px, 3.6vw, 52px); }
 .home-section-title { display: flex; align-items: center; gap: 12px; }
 .home-section-title > svg { flex: none; color: var(--text-accent); }
-.home-section-title h2 { margin: 0; font: 400 clamp(25px, 2.4vw, 36px)/1.15 var(--display-font); letter-spacing: -.035em; }
+.home-section-title h2 { margin: 0; font: 590 clamp(25px, 2.4vw, 36px)/1.15 var(--heading-font, var(--font)); letter-spacing: -.035em; }
 .home-section-heading p, .home-feedback, .home-session { margin-top: 7px; color: var(--muted); }
 .home-section-heading { margin-bottom: 19px; }
 .home-ranking { min-width: 0; }
@@ -71,7 +71,7 @@
   .home-hero, .home-directory { grid-template-columns: minmax(0, 1fr); }
   .home-hero { padding-block: 27px; gap: 24px; }
   .home-introduction h1 { font-size: clamp(46px, 11vw, 62px); margin-block: 13px 10px; }
-  .home-introduction h1 em { display: inline; }
+  .home-introduction h1 em { display: inline-block; }
   .home-summary { font-size: 15px; }
   .home-catalog.primary-button { margin-top: 15px; }
   .home-graph { aspect-ratio: 2.25; }

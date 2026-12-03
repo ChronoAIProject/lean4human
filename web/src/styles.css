@@ -1,7 +1,7 @@
 @import './theme.css';
 
 * { box-sizing: border-box; }
-:root { font-family: var(--font); color: var(--fg); background: var(--bg); accent-color: var(--accent); }
+:root { --page-width: min(1220px, calc(100% - clamp(36px, 9vw, 144px))); font-family: var(--font); color: var(--fg); background: var(--bg); accent-color: var(--accent); }
 body { margin: 0; font-size: 14px; line-height: 1.5; }
 h1, h2, p, dl, dd { margin: 0; }
 :where(h1, h2, h3, h4, h5, h6) { font-family: var(--heading-font, inherit); }
@@ -47,7 +47,7 @@ button, a { touch-action: manipulation; }
 .notice { color: var(--text-accent); }
 
 .account h1 {
-  font: 400 clamp(2.7rem, 6vw, 5.4rem)/1.06 var(--display-font, Georgia, serif);
+  font: 590 clamp(2.7rem, 6vw, 5.4rem)/1.06 var(--heading-font, var(--font));
   letter-spacing: -.045em;
   overflow-wrap: anywhere;
 }
@@ -82,7 +82,7 @@ button, a { touch-action: manipulation; }
   display: flex;
   align-items: baseline;
   gap: 12px;
-  font: 400 clamp(1.45rem, 2.5vw, 2.05rem)/1.18 var(--display-font, Georgia, serif);
+  font: 590 clamp(1.45rem, 2.5vw, 2.05rem)/1.18 var(--heading-font, var(--font));
   letter-spacing: -.026em;
   overflow-wrap: anywhere;
 }
