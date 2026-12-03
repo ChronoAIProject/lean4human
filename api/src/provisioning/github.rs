@@ -10,6 +10,7 @@ pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-templat
 pub(crate) const PROOF_GATE_CONTEXT: &str = "Lean4Human proof-only merge";
 const PROOF_RULESET: &str = "Lean4Human proof-only main";
 const WORKFLOW_EVENT: &str = "workflow_run";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub struct GitHub {
     pub(super) origin: Url,
@@ -433,7 +434,7 @@ impl GitHub {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(8))
+            .timeout(REQUEST_TIMEOUT)
             .user_agent("lean4human-provisioning")
             .build()
             .map_err(|_| ConfigError)?;
@@ -827,13 +828,14 @@ impl ReadSession<'_> {
         &self,
         repository: &Repository,
     ) -> Result<Commit, Failure> {
+        // Share one request's time budget across the first read and any retries.
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         let mut result = self.initial_commit(repository).await;
         // GitHub can briefly return 409 while the new repository's branch becomes readable.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-        for delay_ms in [100, 250] {
+        for delay_ms in [100, 250, 500, 1_000, 2_000, 3_000] {
             if !result
                 .as_ref()
-                .is_err_and(|error| error.http_status == Some(StatusCode::CONFLICT.as_u16()))
+                .is_err_and(|error| error.http_status() == Some(StatusCode::CONFLICT))
             {
                 break;
             }
@@ -841,10 +843,11 @@ impl ReadSession<'_> {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 self.initial_commit(repository).await
             };
-            match tokio::time::timeout_at(deadline, retry).await {
-                Ok(next) => result = next,
-                // Keep the last completed provider response if the retry window closes.
-                Err(_) => break,
+            tokio::select! {
+                biased;
+                // Keep the last completed GitHub error when the retry window closes.
+                _ = tokio::time::sleep_until(deadline) => break,
+                next = retry => result = next,
             }
         }
         result
