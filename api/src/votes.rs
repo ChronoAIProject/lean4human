@@ -1,10 +1,15 @@
 use super::*;
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
-    problems::{catalog_collation, problem_identifier_filter, public_problem_id, ready},
+    problems::{
+        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
+    },
     proofs::{decision_verdict, with_proof_decision},
 };
-use axum::{extract::Path, routing::put};
+use axum::{
+    extract::{Path, Query},
+    routing::put,
+};
 use futures_util::TryStreamExt;
 use mongodb::{
     bson::{doc, oid::ObjectId, Document},
@@ -77,16 +82,22 @@ struct HotProblems {
 /// List up to 20 unresolved published problems by vote count and publication time.
 #[utoipa::path(get, path = "/api/v1/problems/hot", operation_id = "listHotProblems",
     security((), ("BrowserSession" = [])),
-    params(("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")),
-    responses((status = 200, body = HotProblems), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
+    params(("locale" = Option<String>, Query, description = "Registered site language for titles. Defaults to English. Missing translations use English, then the original title."),
+        ("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")),
+    responses((status = 200, body = HotProblems), (status = 400, description = "Invalid language query"), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
-async fn hot(State(app): State<App>, headers: HeaderMap) -> Result<Json<HotProblems>> {
+async fn hot(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<LocaleQuery>,
+) -> Result<Json<HotProblems>> {
     let session = verified_browser_session(&app, &headers);
     let voter = if headers.contains_key("x-chrono-expected-subject") {
         Some(voter_key(&session?.1))
     } else {
         session.ok().map(|(_, session)| voter_key(&session))
     };
+    let locale = query.resolve()?;
     app.problem_votes.collection(&app.store.db).await?;
     let catalog = app.public_problems.collection(&app.store.db).await?;
     let mut problems: Vec<HotProblem> = catalog
@@ -94,7 +105,7 @@ async fn hot(State(app): State<App>, headers: HeaderMap) -> Result<Json<HotProbl
             doc! {"$match": ready()},
             with_proof_decision(),
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
-            doc! {"$project": {"_id": 0, "problemId": 1, "title": 1, "subjects": 1, "publishedAt": 1}},
+            doc! {"$project": {"_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"), "subjects": 1, "publishedAt": 1}},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
                 "pipeline": [{"$group": {

@@ -9,7 +9,7 @@ import type { HotProblem } from './hotProblems'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
-type FeedRequest = { subject: string | null; revision: number }
+type FeedRequest = { locale: Locale; subject: string | null; revision: number }
 
 export function HomePage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
   const copy = messages(locale, 'home')
@@ -17,24 +17,25 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   const plural = new Intl.PluralRules(locale)
   const subject = account.session?.user?.subject ?? null
   const [revision, setRevision] = useState(0)
-  const [feed, setFeed] = useState<(FeedRequest & Awaited<ReturnType<typeof readHotProblems>>) | null>(null)
+  const [loadedFeed, setFeed] = useState<(FeedRequest & Awaited<ReturnType<typeof readHotProblems>>) | null>(null)
   const [failed, setFailed] = useState<FeedRequest | null>(null)
   const [submitting, setSubmitting] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ subject: string; message: string } | null>(null)
   const voteRequest = useRef<AbortController | null>(null)
+  const feed = loadedFeed?.locale === locale ? loadedFeed : null
   const currentFeed = feed?.subject === subject && feed.revision === revision
-  const loadFailed = failed?.subject === subject && failed.revision === revision
+  const loadFailed = failed?.locale === locale && failed.subject === subject && failed.revision === revision
   const refreshing = !currentFeed && !loadFailed
   const requiresSignIn = currentFeed && feed.requiresSignIn
 
   useEffect(() => {
     const request = new AbortController()
-    void readHotProblems(subject, request.signal).then(
-      result => { if (!request.signal.aborted) setFeed({ subject, revision, ...result }) },
-      () => { if (!request.signal.aborted) setFailed({ subject, revision }) },
+    void readHotProblems(locale, subject, request.signal).then(
+      result => { if (!request.signal.aborted) setFeed({ locale, subject, revision, ...result }) },
+      () => { if (!request.signal.aborted) setFailed({ locale, subject, revision }) },
     )
     return () => request.abort()
-  }, [subject, revision])
+  }, [locale, subject, revision])
 
   useEffect(() => {
     setSubmitting(null)

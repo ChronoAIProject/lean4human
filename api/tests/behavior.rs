@@ -1041,14 +1041,45 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .insert_one(record("64", "disproved", "b".repeat(40)))
         .await
         .unwrap();
+    problems
+        .update_one(
+            doc! {"problemId": newer},
+            doc! {"$set": {
+                "translations": {"en": {"title": "New release"}, "zh": {"title": "新题"}}
+            }},
+        )
+        .await
+        .unwrap();
+    problems
+        .update_one(
+            doc! {"problemId": older},
+            doc! {"$set": {
+                "translations": {"en": {"title": "Earlier release"}}
+            }},
+        )
+        .await
+        .unwrap();
     let initial = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":newer,"subjects":[],"voted":false,"voteCount":0},
-            {"problemId":older,"title":older,"subjects":[],"voted":false,"voteCount":0}
+            {"problemId":newer,"title":"New release","subjects":[],"voted":false,"voteCount":0},
+            {"problemId":older,"title":"Earlier release","subjects":[],"voted":false,"voteCount":0}
         ])
     );
+    let chinese_feed = format!("{feed}?locale=zh");
+    let chinese = expect(&app, M::GET, &chinese_feed, &guest, Value::Null, 200).await;
+    assert_eq!(chinese["problems"][0]["title"], "新题");
+    assert_eq!(chinese["problems"][1]["title"], "Earlier release");
+    expect(
+        &app,
+        M::GET,
+        &format!("{feed}?locale=unknown"),
+        &guest,
+        Value::Null,
+        400,
+    )
+    .await;
     let path = ballot(older);
     expect(&app, M::PUT, &path, &guest, Value::Null, 401).await;
     let mut cross_origin = alice.clone();
@@ -1068,7 +1099,8 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     for (status, _, body) in responses {
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
-    let personal = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
+    let personal = expect(&app, M::GET, &chinese_feed, &alice, Value::Null, 200).await;
+    assert_eq!(personal["problems"][0]["title"], "Earlier release");
     assert_eq!(personal["problems"][0]["problemId"], older);
     assert_eq!(personal["problems"][0]["voteCount"], 1);
     assert_eq!(personal["problems"][0]["voted"], true);
