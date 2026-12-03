@@ -200,10 +200,12 @@ function ProblemMath({ text, wrap = false }: { text: string; wrap?: boolean }) {
           { left: '\\(', right: '\\)', display: false },
         ],
         trust: false,
-        // Fixed-size parentheses let KaTeX wrap within the generated groups.
+        // Keep the mathematical line breaks and let narrow screens wrap within each line.
         preProcess: wrap
           ? math => math.replaceAll('\\left(', '\\bigl(').replaceAll('\\right)', '\\bigr)')
+            .replaceAll('\n', '\\newline\\quad ')
           : undefined,
+        strict: wrap ? code => code === 'newLineInDisplayMode' ? 'ignore' : 'warn' : undefined,
       })
     }, () => { /* The original text remains visible if the assets fail to load. */ })
     return () => { active = false }
