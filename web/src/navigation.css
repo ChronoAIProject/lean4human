@@ -28,10 +28,16 @@
   .nav-account span { display: none; }
 }
 @media (max-width: 30rem) {
+  .topbar-inner { justify-content: space-between; column-gap: 4px; }
+  .portal-tools { margin-inline-start: 0; }
+  .portal-brand { font-size: 1rem; gap: 5px; }
+  .brand-mark { width: 24px; height: 24px; }
+  .brand-mark svg { width: 17px; height: 17px; }
+  .main-nav { gap: 8px; }
   .language-name { display: none; }
   .language-selector summary { min-width: 44px; gap: 3px; padding-inline: 4px; }
 }
-@media (max-width: 22.5rem) {
+@media (max-width: 23.4rem) {
   .main-nav { order: 1; width: 100%; min-height: 36px; gap: 18px; }
   .portal-brand, .portal-tools { min-height: 44px; }
 }
