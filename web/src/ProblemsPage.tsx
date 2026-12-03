@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
-  CircleDashed, CircleX, Code2, GitCommitHorizontal, LibraryBig, Search, X,
+  CircleDashed, CircleX, Code2, Copy, GitCommitHorizontal, LibraryBig, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import {
-  addSubjectFilter, browseProblems, CatalogError, catalogHref, maxSubjectBytes, maxSubjectFilters,
+  addSubjectFilter, browseProblems, CatalogError, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, maxSubjectFilters,
   problemHref, problemRoute, readProblem, readSubjects, statusFilters,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
@@ -40,7 +40,7 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
 export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
   const route = problemRoute(url)
   if (route.rawIdentifier !== undefined) {
-    return <ProblemArticle key={url.pathname} identifier={route.identifier} locale={locale} />
+    return <ProblemArticle key={url.pathname} identifier={route.identifier} locale={locale} contribute={route.contribute} />
   }
   return <ProblemIndex locale={locale} filters={route.filters} />
 }
@@ -188,7 +188,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
-function ProblemArticle({ identifier, locale }: { identifier?: string; locale: Locale }) {
+function ProblemArticle({ identifier, locale, contribute }: { identifier?: string; locale: Locale; contribute: boolean }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
     identifier ? readProblem(locale, identifier, signal) : Promise.reject(new CatalogError(404)))
@@ -205,6 +205,7 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
     </main>
   }
   const problem = result.data
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
@@ -237,8 +238,8 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
       <aside className="problem-sidebar">
         <section>
           <h2>{t.participate}</h2>
-          <a className="primary-button" href={problem.repository.contributionUrl ?? problem.repository.proofUrl}>
-            {problem.repository.contributionUrl ? t.contributeProof : t.proofFile}<ArrowUpRight size={16} aria-hidden="true" />
+          <a className="primary-button" href={contributionHref(locale, problem.problemId)}>
+            {t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
           </a>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
@@ -246,6 +247,59 @@ function ProblemArticle({ identifier, locale }: { identifier?: string; locale: L
         <ProofHistory locale={locale} problem={problem} />
         {problem.disproofs?.length > 0 && <ProofHistory locale={locale} problem={problem} disproof />}
       </aside>
+    </div>
+  </main>
+}
+
+function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+  const t = messages(locale, 'problems')
+  const prompt = contributionPrompt(problem, t.promptIntroduction, t.promptInstructions)
+  const promptField = useRef<HTMLTextAreaElement>(null)
+  const [copyStatus, setCopyStatus] = useState('')
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt)
+      setCopyStatus(t.promptCopied)
+    } catch {
+      promptField.current?.focus()
+      promptField.current?.select()
+      setCopyStatus(t.promptSelected)
+    }
+  }
+
+  return <main className="catalog-frame catalog-article">
+    <a className="catalog-back" href={problemHref(locale, problem.problemId)}>
+      <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
+    </a>
+    <header className="problem-title">
+      <div><span className="catalog-identifier">{problem.problemId}</span></div>
+      <h1>{t.contributeProof}</h1>
+      <p className="contribution-problem-name">{problem.title}</p>
+    </header>
+    <div className="contribution-grid">
+      <section className="contribution-panel" aria-labelledby="agent-heading">
+        <h2 id="agent-heading">{t.agentHeading}</h2>
+        <p>{t.agentDescription}</p>
+        <div className="contribution-copy">
+          <button className="primary-button" onClick={() => void copyPrompt()}>
+            <Copy size={16} aria-hidden="true" />{t.copyPrompt}
+          </button>
+          <span role="status">{copyStatus}</span>
+        </div>
+        <textarea ref={promptField} aria-label={t.agentPrompt} className="contribution-prompt" value={prompt} readOnly rows={12} />
+      </section>
+      <section className="contribution-panel" aria-labelledby="local-heading">
+        <h2 id="local-heading">{t.localHeading}</h2>
+        <a className="catalog-text-link" href={problem.repository.url}>
+          {t.repository}<ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+        <ol className="contribution-steps">
+          <li>{t.cloneStep}<pre><code>git clone YOUR_FORK_URL</code></pre></li>
+          <li>{t.solutionStep} <code>{problem.target.proofPath}</code></li>
+          <li>{t.pullRequestStep}</li>
+        </ol>
+      </section>
     </div>
   </main>
 }

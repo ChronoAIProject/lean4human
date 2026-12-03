@@ -49,6 +49,7 @@ export type ProblemDetail = Summary & {
 }
 
 const endpoint = '/api/v1/problems'
+const contributionSuffix = '/contribute'
 export const maxSubjectFilters = 8
 export const maxSubjectBytes = 192
 const legacySubjectCharacters = 80
@@ -78,8 +79,10 @@ export function problemRoute(url: URL) {
     before: canonicalId(params.get('before')),
     after: params.has('before') ? undefined : canonicalId(params.get('after')),
   }
-  const rawIdentifier = url.pathname.split('/').slice(3).join('/') || undefined
-  return { rawIdentifier, identifier: canonicalId(rawIdentifier), filters }
+  const detail = url.pathname.split('/').slice(3).join('/')
+  const contribute = detail.endsWith(contributionSuffix)
+  const identifier = canonicalId(contribute ? detail.slice(0, -contributionSuffix.length) : detail)
+  return { rawIdentifier: detail || undefined, identifier, contribute, filters }
 }
 
 function filterQuery(filters: ProblemFilters, locale?: Locale) {
@@ -109,6 +112,27 @@ export function addSubjectFilter(locale: Locale, filters: ProblemFilters, input:
 
 export function problemHref(locale: Locale, identifier: string) {
   return pageHref(locale, 'problems') + '/' + encodeURIComponent(identifier)
+}
+
+export function contributionHref(locale: Locale, identifier: string) {
+  return problemHref(locale, identifier) + contributionSuffix
+}
+
+export function contributionPrompt(problem: ProblemDetail, introduction: string, instructions: string) {
+  const { problemId, repository, target } = problem
+  return [
+    introduction,
+    '',
+    'Problem: ' + problemId,
+    'Repository: ' + repository.url,
+    'Target ID: ' + target.id,
+    'Baseline commit: ' + target.baselineSha,
+    'Pinned target: ' + repository.sourceUrl,
+    'Target file: ' + target.sourcePath,
+    'Solution file: ' + target.proofPath,
+    '',
+    instructions,
+  ].join('\n')
 }
 
 export class CatalogError extends Error {

@@ -4,7 +4,7 @@
 
 Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems)
 
-When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **View repository** or **Open proof file**. Follow the problem repository’s instructions to fork it, edit the proof and open a GitHub pull request.
+When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **Start a proof**. Copy a prompt into your coding agent or follow the steps to fork the repository, work locally and open a GitHub pull request.
 
 The catalog is live. The first public problem and a verified proof submission are milestones for the initial release. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Release roadmap #4](https://github.com/the-omega-institute/lean4human/issues/4) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
 

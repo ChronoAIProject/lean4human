@@ -4,7 +4,7 @@
 
 Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems)
 
-题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**查看仓库**或**打开证明文件**。按该仓库的说明 fork、编辑证明，并在 GitHub 提交 PR。
+题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**开始证明**。你可以复制提示词给编程 Agent，也可以按步骤 fork 题仓，在本地完成解答后提交 GitHub PR。
 
 题库已上线。首道公开题目和经验证的证明提交仍是首版验收目标。参与门户开发可以在本仓提交 Issue 或 PR。[首版路线图 #4](https://github.com/the-omega-institute/lean4human/issues/4) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 

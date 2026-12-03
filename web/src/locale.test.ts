@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, maxSubjectBytes, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
 import type { ProblemDetail } from './problems.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -109,6 +109,31 @@ const problem: ProblemDetail = {
   target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
   proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
 }
+
+test('contribution links preserve their problem and page when switching languages', () => {
+  const href = contributionHref('en', problem.problemId)
+  assert.equal(href, problemHref('en', problem.problemId) + '/contribute')
+  const url = new URL(href, 'https://app.test')
+  assert.equal(problemRoute(url).identifier, problem.problemId)
+  assert.equal(problemRoute(url).contribute, true)
+  assert.equal(isPortalPath(url.pathname), true)
+  const translated = new URL(languageLocation(url, 'zh'), url)
+  assert.equal(translated.pathname, contributionHref('zh', problem.problemId))
+  assert.equal(problemRoute(translated).contribute, true)
+  assert.equal(catalogRoute(problemHref('en', problem.problemId)).contribute, false)
+  assert.equal(catalogRoute(href + '/other').identifier, undefined)
+  assert.equal(catalogRoute(contributionHref('en', 'L4H-000001')).identifier, undefined)
+})
+
+test('the agent prompt identifies the exact target and uses the registered solution path', () => {
+  const prompt = contributionPrompt(problem, 'Work locally.', 'Run the repository checks.')
+  for (const value of [problem.problemId, problem.repository.url, problem.repository.sourceUrl,
+    problem.target.id, problem.target.baselineSha, problem.target.sourcePath, problem.target.proofPath]) {
+    assert.ok(prompt.includes(value), value)
+  }
+  assert.ok(prompt.startsWith('Work locally.'))
+  assert.ok(prompt.endsWith('Run the repository checks.'))
+})
 
 test('catalog list and detail accept the initial status and both terminal outcomes', async () => {
   const signal = new AbortController().signal
