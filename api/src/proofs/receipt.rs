@@ -144,6 +144,7 @@ struct CanonicalPull {
     pull: RunPull,
     user: GithubId,
     state: Option<String>,
+    merged: Option<bool>,
     merge_commit_sha: Option<String>,
     mergeable: Option<bool>,
 }
@@ -513,6 +514,40 @@ impl Attempt<'_> {
         citation: &Document,
         previously_approved: Option<&str>,
     ) -> Verification<String> {
+        let evidence = self.merge_evidence(citation)?;
+        let merge = self.current_merge_candidate(access, &evidence).await?;
+        if previously_approved == Some(merge.as_str()) {
+            return Ok(merge);
+        }
+        let prefix = format!("repos/{}", self.slug);
+        let url = format!(
+            "https://github.com/{}/actions/runs/{}/attempts/{}",
+            self.slug, self.run, self.attempt
+        );
+        let response = access
+            .proof_status(
+                &self.registration.installation_id,
+                self.repository,
+                &format!("{prefix}/statuses/{merge}"),
+                &url,
+            )
+            .await
+            .map_err(|error| {
+                if error.is_transport_unavailable()
+                    || error.http_status().is_some_and(temporary_status)
+                {
+                    "github_temporarily_unavailable"
+                } else {
+                    "merge_status_unavailable"
+                }
+            })?;
+        if response.status() != StatusCode::CREATED {
+            return Err(read_status(response.status(), "merge_status_unavailable"));
+        }
+        Ok(merge.to_owned())
+    }
+
+    pub(super) fn merge_evidence(&self, citation: &Document) -> Verification<MergeEvidence> {
         let topic: TopicProof = mongodb::bson::deserialize_from_document(
             citation
                 .get_document("topicProof")
@@ -534,11 +569,31 @@ impl Attempt<'_> {
         // Earlier archived receipts could only be verified at the admission base.
         let base = topic
             .base_sha
-            .as_deref()
-            .unwrap_or(&self.registration.baseline_sha);
-        if !sha(base) {
+            .clone()
+            .unwrap_or_else(|| self.registration.baseline_sha.clone());
+        if !sha(&base) {
             return Err("invalid_topic_binding");
         }
+        Ok(MergeEvidence {
+            topic,
+            number,
+            head: head.to_owned(),
+            base,
+        })
+    }
+
+    pub(super) async fn current_merge_candidate(
+        &self,
+        access: &ProofAccess<'_>,
+        evidence: &MergeEvidence,
+    ) -> Verification<String> {
+        let MergeEvidence {
+            topic,
+            number,
+            head,
+            base,
+        } = evidence;
+        let (number, head, base) = (*number, head.as_str(), base.as_str());
         let pull = self.fetch_pull(access, number).await?;
         topic.check(&pull, self, number, base, head)?;
         let merge = pull.test_merge_sha()?;
@@ -571,34 +626,107 @@ impl Attempt<'_> {
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
         }
-        if previously_approved == Some(merge) {
-            return Ok(merge.to_owned());
+        Ok(merge.to_owned())
+    }
+
+    pub(super) async fn landed_merge(
+        &self,
+        access: &ProofAccess<'_>,
+        evidence: &MergeEvidence,
+    ) -> Verification<Option<String>> {
+        let canonical = self.fetch_pull(access, evidence.number).await?;
+        if canonical.merged != Some(true) {
+            return Ok(None);
         }
+        evidence
+            .topic
+            .check_identity(&canonical, self, evidence.number, &evidence.head)?;
+        let landed = canonical
+            .merge_commit_sha
+            .as_deref()
+            .filter(|value| sha(value))
+            .ok_or("merge_candidate_mismatch")?;
+        if canonical.state.as_deref() != Some("closed")
+            || landed == evidence.base
+            || landed == evidence.head
+        {
+            return Err("merge_candidate_mismatch");
+        }
+        let prefix = format!("repos/{}", self.slug);
+        let (commit, head, main) = tokio::try_join!(
+            json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{landed}"))),
+            json::<Value>(access.request(
+                Method::GET,
+                &format!("{prefix}/git/commits/{}", evidence.head)
+            )),
+            self.protected_main(access),
+        )?;
+        check_candidate(&commit, &head, &evidence.base, &evidence.head, landed)?;
+        if main != landed {
+            let comparison: Value = json(access.request(
+                Method::GET,
+                &format!("{prefix}/compare/{landed}...{main}?per_page=1"),
+            ))
+            .await?;
+            if comparison["base_commit"]["sha"] != landed
+                || comparison["merge_base_commit"]["sha"] != landed
+            {
+                return Err("merge_candidate_mismatch");
+            }
+        }
+        Ok(Some(landed.to_owned()))
+    }
+
+    pub(super) async fn request_guarded_merge(
+        &self,
+        access: &ProofAccess<'_>,
+        evidence: &MergeEvidence,
+    ) -> MergeRequest {
         let url = format!(
             "https://github.com/{}/actions/runs/{}/attempts/{}",
             self.slug, self.run, self.attempt
         );
-        let response = access
-            .proof_status(
+        let result = tokio::time::timeout(
+            Duration::from_secs(35),
+            access.guarded_merge(
                 &self.registration.installation_id,
                 self.repository,
-                &format!("{prefix}/statuses/{merge}"),
+                self.slug,
+                evidence.number,
+                &evidence.head,
                 &url,
-            )
-            .await
-            .map_err(|error| {
-                if error.is_transport_unavailable()
-                    || error.http_status().is_some_and(temporary_status)
-                {
-                    "github_temporarily_unavailable"
-                } else {
-                    "merge_status_unavailable"
+            ),
+        )
+        .await;
+        let response = match result {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) if !error.proof_merge_unconfirmed() => {
+                return MergeRequest::Rejected("proof_merge_provider_unavailable");
+            }
+            _ => return MergeRequest::Unknown,
+        };
+        match response.status() {
+            StatusCode::OK => {
+                if let Ok(bytes) = bounded(response, MAX_JSON).await {
+                    if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
+                        if result["merged"] == true {
+                            if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
+                                return MergeRequest::Reported(sha.to_owned());
+                            }
+                        }
+                    }
                 }
-            })?;
-        if response.status() != StatusCode::CREATED {
-            return Err(read_status(response.status(), "merge_status_unavailable"));
+                MergeRequest::Unknown
+            }
+            StatusCode::BAD_REQUEST
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::CONFLICT
+            | StatusCode::UNPROCESSABLE_ENTITY => MergeRequest::Rejected("proof_merge_rejected"),
+            _ => MergeRequest::Unknown,
         }
-        Ok(merge.to_owned())
     }
 
     async fn repository_owner(
@@ -1085,6 +1213,19 @@ async fn raw_file(
     bounded(response, MAX_JSON).await
 }
 
+pub(super) struct MergeEvidence {
+    topic: TopicProof,
+    pub number: u64,
+    pub head: String,
+    pub base: String,
+}
+
+pub(super) enum MergeRequest {
+    Reported(String),
+    Rejected(&'static str),
+    Unknown,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TopicProof {
@@ -1105,13 +1246,24 @@ impl TopicProof {
         base: &str,
         head: &str,
     ) -> Verification<()> {
+        if canonical.state.as_deref() != Some("open") || canonical.pull.base.sha != base {
+            return Err("merge_candidate_stale");
+        }
+        self.check_identity(canonical, attempt, number, head)
+    }
+
+    fn check_identity(
+        &self,
+        canonical: &CanonicalPull,
+        attempt: &Attempt<'_>,
+        number: u64,
+        head: &str,
+    ) -> Verification<()> {
         let pull = &canonical.pull;
-        if canonical.state.as_deref() != Some("open")
-            || pull.number != number
+        if pull.number != number
             || pull.id.to_string() != self.pull_id
             || pull.base.repo.id != attempt.repository
             || pull.base.branch != "main"
-            || pull.base.sha != base
             || pull.head.repo.id.to_string() != self.head_repository
             || pull.head.branch != self.head_branch
             || pull.head.sha != head

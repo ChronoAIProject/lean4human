@@ -58,6 +58,31 @@
       }
     }
   },
+  "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge": {
+    "post": {
+      "operationId": "mergeVerifiedProofAttempt",
+      "summary": "Merge the pull request bound to an archived verified proof attempt",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }],
+      "parameters": [
+        { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+        { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]*$" } },
+        { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+        { "in": "header", "name": "X-Chrono-Expected-Subject", "required": false, "description": "Optional browser account check. Omit this header for signed NyxID proxy calls.", "schema": { "type": "string" } }
+      ],
+      "responses": {
+        "200": {
+          "description": "GitHub confirms that the archived base, proof head and validated tree landed in protected main through the original pull request.",
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mergeCommitSha"], "properties": { "mergeCommitSha": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } } } } }
+        },
+        "400": { "description": "The identifier, run or attempt is malformed or the request included a body." },
+        "401": { "description": "Publisher authentication is required." },
+        "403": { "description": "The configured publishing organization requires a current administrator. Browser requests require the same origin." },
+        "404": { "description": "The problem or its verified archive was not found." },
+        "409": { "description": "The candidate changed, GitHub rejected it, or another merge is active for the repository." },
+        "503": { "description": "GitHub, authorization or storage is unavailable, or a sent merge has an unknown result. Repeating the same archived attempt can confirm a landing while the repository lock remains active." }
+      }
+    }
+  },
   "/api/v1/problems/{problemId}/proofs": {
     "get": {
       "operationId": "problemProofHistory",

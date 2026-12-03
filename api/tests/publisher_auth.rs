@@ -2,7 +2,9 @@ use super::*;
 
 const PROOF_REPLAY: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/replay";
-const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
+const PROOF_MERGE: &str =
+    "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/merge";
+const PUBLISHER_OPERATIONS: [(&str, &str, &str); 9] = [
     (PROBLEMS, "get", "listAdminProblems"),
     (PROBLEMS, "post", "createProblemDraft"),
     ("/api/v1/admin/problems/{id}", "get", "readAdminProblem"),
@@ -27,6 +29,11 @@ const PUBLISHER_OPERATIONS: [(&str, &str, &str); 8] = [
         "post",
         "replayProofAttempt",
     ),
+    (
+        "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge",
+        "post",
+        "mergeVerifiedProofAttempt",
+    ),
 ];
 
 #[tokio::test]
@@ -46,6 +53,7 @@ async fn publishing_discovery_requires_authorization() {
             "/api/v1/admin/problems/000000000000000000000001/recover",
         ),
         (M::POST, PROOF_REPLAY),
+        (M::POST, PROOF_MERGE),
     ] {
         expect(&app, method, path, &HeaderMap::new(), json!({}), 401).await;
     }
@@ -304,5 +312,234 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         .await["organizationsError"],
         "organization_sign_in_required"
     );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() {
+    use mongodb::bson::{spec::BinarySubtype, Binary, Document};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    const ID: &str = "L4H-20261201-235959-CDEF-AddZero";
+    const SLUG: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
+    const BASE: &str = "1111111111111111111111111111111111111111";
+    const HEAD: &str = "2222222222222222222222222222222222222222";
+    const TEST_MERGE: &str = "3333333333333333333333333333333333333333";
+    const LANDED: &str = "4444444444444444444444444444444444444444";
+    const TREE: &str = "5555555555555555555555555555555555555555";
+    const DIGEST: &str = "1234123412341234123412341234123412341234123412341234123412341234";
+
+    let landed = Arc::new(AtomicBool::new(false));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let provider = MockServer::start(Router::new().fallback({
+        let (landed, writes) = (landed.clone(), writes.clone());
+        move |request: axum::extract::Request| async move {
+            let path = request.uri().path();
+            let method = request.method().clone();
+            if path == "/api/v1/orgs/publisher/authorization" {
+                assert_eq!(request.headers()["authorization"], "Bearer browser-token");
+                return Json(json!({"id":"publisher","your_role":"admin"})).into_response();
+            }
+            if path == "/oauth/userinfo" {
+                return Json(json!({"sub":"browser-admin"})).into_response();
+            }
+            if path == "/app/installations/20/access_tokens" {
+                assert_eq!(method, M::POST);
+                let input: Value = serde_json::from_slice(
+                    &to_bytes(request.into_body(), 4096).await.unwrap(),
+                ).unwrap();
+                assert_eq!(input["repository_ids"], json!([7]));
+                let tokens = [
+                    (json!({"administration":"write"}), "admin"),
+                    (json!({"statuses":"write"}), "status"),
+                    (json!({"contents":"write"}), "merge"),
+                    (json!({"actions":"read","checks":"read","contents":"read","pull_requests":"read"}), "read"),
+                ];
+                let (_, token) = tokens.into_iter().find(|(permissions, _)| {
+                    input["permissions"] == *permissions
+                }).unwrap();
+                return (StatusCode::CREATED, Json(json!({"token":token}))).into_response();
+            }
+            let prefix = format!("/repos/{SLUG}");
+            let relative = path.strip_prefix(&prefix).expect("topic path");
+            if relative == format!("/statuses/{HEAD}") {
+                assert_eq!(method, M::POST);
+                assert_eq!(request.headers()["authorization"], "Bearer status");
+                let status: Value = serde_json::from_slice(
+                    &to_bytes(request.into_body(), 4096).await.unwrap(),
+                ).unwrap();
+                assert_eq!(status["state"], "success");
+                return StatusCode::CREATED.into_response();
+            }
+            if relative == "/pulls/4/merge" {
+                assert_eq!(method, M::PUT);
+                assert_eq!(request.headers()["authorization"], "Bearer merge");
+                let input: Value = serde_json::from_slice(
+                    &to_bytes(request.into_body(), 4096).await.unwrap(),
+                ).unwrap();
+                assert_eq!(input, json!({"sha":HEAD,"merge_method":"merge"}));
+                writes.fetch_add(1, Ordering::Relaxed);
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            assert_eq!(method, M::GET);
+            assert_eq!(
+                request.headers()["authorization"],
+                if relative.starts_with("/rulesets") { "Bearer admin" } else { "Bearer read" }
+            );
+            let done = landed.load(Ordering::Relaxed);
+            let proof_rules = [
+                json!({"type":"deletion"}),
+                json!({"type":"non_fast_forward"}),
+                json!({"type":"pull_request","parameters":{
+                    "required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,
+                    "require_code_owner_review":false,"require_last_push_approval":false,
+                    "required_review_thread_resolution":false,"allowed_merge_methods":["merge"]
+                }}),
+                json!({"type":"required_status_checks","parameters":{
+                    "strict_required_status_checks_policy":true,"do_not_enforce_on_create":false,
+                    "required_status_checks":[{"context":"Lean4Human proof-only merge","integration_id":10}]
+                }}),
+            ];
+            let update_rule = json!({"type":"update","parameters":{"update_allows_fetch_and_merge":false}});
+            let proof_name = "Lean4Human proof-only main";
+            let update_name = "Lean4Human App-only topic merges";
+            let main_only = json!({"ref_name":{"include":["refs/heads/main"],"exclude":[]}});
+            let result = match relative {
+                "" => json!({"full_name":SLUG,"id":7,"default_branch":"main","private":false}),
+                "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":if done { LANDED } else { BASE }}}),
+                "/pulls/4" => json!({
+                    "id":44,"number":4,"user":{"id":123},"state":if done { "closed" } else {"open"},
+                    "merged":done,"mergeable":!done,"merge_commit_sha":if done { LANDED } else { TEST_MERGE },
+                    "base":{"repo":{"id":7},"ref":"main","sha":BASE},
+                    "head":{"repo":{"id":8},"ref":"proof","sha":HEAD}
+                }),
+                "/rulesets" => json!([{"id":11,"name":proof_name},{"id":12,"name":update_name}]),
+                "/rulesets/11" => json!({"id":11,"name":proof_name,"target":"branch","enforcement":"active",
+                    "bypass_actors":[],"conditions":main_only,"rules":proof_rules}),
+                "/rulesets/12" => json!({"id":12,"name":update_name,"target":"branch","enforcement":"active",
+                    "bypass_actors":[{"actor_id":10,"actor_type":"Integration","bypass_mode":"pull_request"}],
+                    "conditions":main_only,"rules":[update_rule]}),
+                "/rules/branches/main" => {
+                    let mut rules = proof_rules.to_vec();
+                    for rule in &mut rules { rule["ruleset_id"] = json!(11); }
+                    let mut update = update_rule;
+                    update["ruleset_id"] = json!(12);
+                    rules.push(update);
+                    json!(rules)
+                }
+                path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
+                path if path == format!("/git/commits/{TEST_MERGE}") => json!({"sha":TEST_MERGE,"tree":{"sha":TREE},"parents":[{"sha":BASE},{"sha":HEAD}]}),
+                path if path == format!("/git/commits/{LANDED}") => json!({"sha":LANDED,"tree":{"sha":TREE},"parents":[{"sha":BASE},{"sha":HEAD}]}),
+                path if path == format!("/compare/{BASE}...{HEAD}") => json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE}}),
+                _ => panic!("unexpected endpoint {relative}"),
+            };
+            Json(result).into_response()
+        }
+    })).await;
+
+    let mut env = settings();
+    env.extend(crate::provisioning::tests::settings());
+    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("rust_proof_merge_{}", ObjectId::new()),
+    );
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = provider.url.clone();
+    state
+        .problem_provisioner
+        .set_test_origin(provider.url.clone());
+    let config = app.browser.as_ref().unwrap();
+    let expires = now() + 600;
+    app.store.grants().await.unwrap().insert_one(doc! {
+        "_id": "browser-grant", "subject": "browser-admin",
+        "ciphertext": config.seal("grant:browser-admin:browser-grant", "browser-token", expires),
+        "expiresAt": DateTime::from_millis(expires as i64 * 1000)
+    }).await.unwrap();
+    let headers = browser(&app, "browser-admin", Some("browser-grant".into()));
+    let problems = app.store.db.collection::<Document>("proofProblems");
+    let problem = ObjectId::new();
+    problems.insert_one(doc! {
+        "_id": problem,"problemId":ID,"stage":"ready",
+        "repository":{"id":"7","installationId":"20","url":format!("https://github.com/{SLUG}")},
+        "target":{"id":"add-zero","digest":DIGEST,"baselineSha":BASE}
+    }).await.unwrap();
+    let archive = b"already verified original archive";
+    let artifact_digest = format!(
+        "sha256:{}",
+        ring::digest::digest(&ring::digest::SHA256, archive)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let inbox = app.store.proof_attempts().await.unwrap();
+    for run in [2, 3] {
+        inbox.insert_one(doc! {
+            "_id":format!("20:7:{run}:1"),"problemId":ID,
+            "installationId":"20","repositoryId":"7","targetId":"add-zero",
+            "targetDigest":DIGEST,"baselineSha":BASE,"runId":run.to_string(),"runAttempt":1_i64,
+            "verifiedReceipt":{
+                "archive": Binary { subtype: BinarySubtype::Generic, bytes: archive.to_vec() },
+                "citation": {
+                    "verdict":"proved","proofSha":HEAD,"runId":run.to_string(),"runAttempt":1_i64,
+                    "pullRequestNumber":"4","receiptEvidence":{"artifactDigest":&artifact_digest},
+                    "topicProof":{"pullId":"44","headRepository":"8","headBranch":"proof","authorId":"123","baseSha":BASE}
+                }
+            }
+        }).await.unwrap();
+    }
+    let send = |run: u32, body: Body| {
+        let app = app.clone();
+        let headers = headers.clone();
+        async move {
+            let mut request = Request::post(format!(
+                "/api/v1/admin/problems/{ID}/proof-attempts/{run}/1/merge"
+            ))
+            .body(body)
+            .unwrap();
+            request.headers_mut().extend(headers);
+            let response = router(app).oneshot(request).await.unwrap();
+            let (parts, body) = response.into_parts();
+            let data: Value = serde_json::from_slice(&to_bytes(body, 4096).await.unwrap()).unwrap();
+            (parts.status, data)
+        }
+    };
+    assert_eq!(send(2, Body::from("{}")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send(2, Body::empty()).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"proof_merge_outcome_unknown"})
+        )
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+    assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        send(2, Body::empty()).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+
+    landed.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        assert_eq!(
+            send(2, Body::empty()).await,
+            (StatusCode::OK, json!({"mergeCommitSha":LANDED}))
+        );
+    }
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+    let row = problems
+        .find_one(doc! {"_id":problem})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.contains_key("proofMerge"));
     app.store.db.drop().await.unwrap();
 }
