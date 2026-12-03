@@ -1,7 +1,8 @@
 {
   "problems": "Problems",
   "account": "Account",
-  "home": "Lean4Human home",
+  "home": "Home",
+  "brand": "Lean4Human home",
   "nav": "Main navigation",
   "language": "Language",
   "assistantRetry": "Reload to start Nyx assistant"

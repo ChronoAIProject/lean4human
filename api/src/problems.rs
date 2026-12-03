@@ -19,7 +19,7 @@ use utoipa::ToSchema;
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
 const INVALID_RECORD: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
-const MAX_TIME: Duration = Duration::from_secs(3);
+pub(crate) const MAX_TIME: Duration = Duration::from_secs(3);
 const PROOF_PAGE_SIZE: usize = 20;
 const MAX_LEGACY_SUBJECT_CHARS: usize = 80;
 // Eight percent-encoded legacy labels can take 7,680 bytes before keys and other filters.
@@ -33,7 +33,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
+    pub(crate) async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
                 let collection = db.collection_with_options(

@@ -2,16 +2,17 @@ import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
 export const { defaultLocale, locales } = registry
-export const portalPages = ['problems', 'account'] as const
+export const portalPages = ['home', 'problems', 'account'] as const
 export type Page = typeof portalPages[number]
 
 export function pageHref(locale: Locale, page: Page): string {
-  return '/' + locale + '/' + page
+  return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
 function pageAt(path: string) {
-  if (!path || path.startsWith('problems/')) return 'problems'
-  return portalPages.find(page => page === path)
+  if (!path) return 'home'
+  if (path.startsWith('problems/')) return 'problems'
+  return portalPages.find(page => page !== 'home' && page === path)
 }
 
 export function isPortalPath(pathname: string): boolean {
@@ -28,7 +29,8 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
   let path = segments.join('/').replace(/\/$/, '')
   let hash = url.hash
   let search = url.search
-  if (!path && hash) {
+  const fragmentRoute = !path && Boolean(hash)
+  if (fragmentRoute) {
     // Previously published bookmarks stored the route in the fragment on the locale home.
     const [oldPath, filters] = hash.slice(1).split('?', 2)
     if (oldPath && (filters === undefined || oldPath === 'problems') && pageAt(oldPath) && new URL('/' + oldPath, url).pathname === '/' + oldPath) {
@@ -37,8 +39,8 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
     }
     hash = ''
   }
-  const page = pageAt(path)
-  const suffix = '/' + (page && path ? path : 'problems') + search + (page ? hash : '')
+  const page = fragmentRoute && !path ? undefined : pageAt(path)
+  const suffix = '/' + (page ? path : 'problems') + search + (page ? hash : '')
   return { locale, page: page ?? 'problems', suffix }
 }
 

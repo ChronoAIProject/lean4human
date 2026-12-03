@@ -1,7 +1,8 @@
 {
   "problems": "题库",
   "account": "账号",
-  "home": "Lean4Human 首页",
+  "home": "首页",
+  "brand": "Lean4Human 首页",
   "nav": "主导航",
   "language": "语言",
   "assistantRetry": "重新加载以启动 Nyx 助手"

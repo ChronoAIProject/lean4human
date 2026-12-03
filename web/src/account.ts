@@ -8,6 +8,10 @@ export type BrowserSession = {
 
 export const accountChannelName = 'chrono-app:account'
 
+export function expectedSubjectHeader(subject: string) {
+  return { 'X-Chrono-Expected-Subject': encodeURIComponent(subject) }
+}
+
 export function authNotice(marker: string | null): string {
   switch (marker) {
     case 'serviceSignIn':
@@ -24,9 +28,8 @@ export async function requestSession(
 ): Promise<BrowserSession> {
   const response = await request('/api/auth/nyxid/' + action, {
     method: action === 'logout' ? 'POST' : 'GET', credentials: 'same-origin',
-    headers: { Accept: 'application/json', ...(expectedSubject === undefined ? {} : {
-      'X-Chrono-Expected-Subject': encodeURIComponent(expectedSubject),
-    }) }, cache: 'no-store', signal,
+    headers: { Accept: 'application/json', ...(expectedSubject === undefined ? {} : expectedSubjectHeader(expectedSubject)) },
+    cache: 'no-store', signal,
   })
   if (!response.ok) throw new Error('The session API returned HTTP ' + response.status + '.')
   const data = await response.json()
@@ -67,7 +70,7 @@ export async function requestGitHubAccount(
   const response = await request('/api/auth/github/' + endpoint, {
     method: action === 'status' ? 'GET' : action === 'start' ? 'POST' : 'DELETE',
     credentials: 'same-origin',
-    headers: { Accept: 'application/json', 'X-Chrono-Expected-Subject': encodeURIComponent(subject) },
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
     cache: 'no-store',
     signal,
   })
@@ -139,7 +142,7 @@ export async function readContributions(
   const query = cursor === undefined ? '' : '?' + new URLSearchParams({ cursor })
   const response = await request('/api/v1/account/contributions' + query, {
     credentials: 'same-origin', cache: 'no-store', signal,
-    headers: { Accept: 'application/json', 'X-Chrono-Expected-Subject': encodeURIComponent(subject) },
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
   })
   if (response.status === 409) throw new Error('github_binding_changed')
   if (!response.ok) throw new Error('The contributions API returned HTTP ' + response.status + '.')

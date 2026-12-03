@@ -1,0 +1,23 @@
+{
+  "title": "热点问题",
+  "intro": "为你最希望解决的 Lean 问题投票。票数越多，排名越靠前。",
+  "catalog": "浏览全部题目",
+  "signIn": "登录后投票",
+  "sessionError": "无法获取登录状态。",
+  "retry": "重试",
+  "loading": "正在加载热点问题…",
+  "loadError": "无法加载热点问题。",
+  "empty": "目前没有可投票的待解决问题。",
+  "voteCountOne": "{count} 票",
+  "voteCountOther": "{count} 票",
+  "vote": "投票",
+  "voted": "已投票",
+  "pending": "投票中…",
+  "voteFor": "为「{title}」投票",
+  "votedFor": "已为「{title}」投票",
+  "voting": "正在为「{title}」投票",
+  "voteSaved": "投票已记录。",
+  "voteSignIn": "请重新登录后投票。",
+  "problemUnavailable": "这道题已停止接受投票。",
+  "voteError": "无法确认投票结果，可以重试。"
+}

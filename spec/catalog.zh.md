@@ -151,6 +151,14 @@
 - 发布 API 返回建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户先持久保存签名完成事件并确认收件，随后独立核验证据，不受回调截止时间限制。服务重启后继续未完成的核验，证据通过后才登记就绪。管理员仍可主动恢复。
 
+## 浏览热点问题并投票
+
+`lean4human/hot-problem-voting`
+
+- 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。每道题链接到详情，首页提供完整题库入口。
+- 登录 NyxID 后，每个账号可为每道题投一票。同源会话提交投票，并发和重试只计一次。刷新后读回总票数和当前账号的投票状态。
+- 草稿和已证明或已否证的题不能接收新投票。证明与否证继续以已验证的证据为准。[投票 #76](https://github.com/the-omega-institute/lean4human/issues/76)
+
 ## 在公开题库查找 Lean 命题与已验证的证明
 
 `lean4human/public-proof-catalog`

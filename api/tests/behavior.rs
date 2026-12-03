@@ -149,6 +149,11 @@ async fn nyxid_discovery_describes_proxy_calls() {
         paths["/api/v1/problems"]["get"]["operationId"],
         "listProofProblems"
     );
+    assert_eq!(
+        paths["/api/v1/problems/hot"]["get"]["security"],
+        json!([{}])
+    );
+    assert!(paths.get("/api/v1/problems/{problemId}/vote").is_none());
     assert!(paths.get("/api/github/webhook").is_none());
     let thread = &paths["/api/v1/threads/{threadId}"];
     assert_eq!(thread["get"]["operationId"], "getDiscussionThread");
@@ -184,6 +189,10 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
     )
     .await;
     let paths = &contract["paths"];
+    assert_eq!(
+        paths["/api/v1/problems/{problemId}/vote"]["put"]["security"],
+        json!([{"BrowserSession": []}])
+    );
     let list = &paths["/api/v1/problems"]["get"];
     let filter = list["parameters"]
         .as_array()
@@ -981,6 +990,106 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
     expect(&a, M::DELETE, &path, &alice, Value::Null, 204).await;
     expect(&a, M::GET, &path, &guest, Value::Null, 404).await;
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hot_problems_rank_durable_votes_from_verified_accounts() {
+    use mongodb::bson::{doc, DateTime};
+
+    let app = mongo_app().await;
+    let guest = HeaderMap::new();
+    let alice = browser(&app, "alice", None);
+    let bob = browser(&app, "bob", None);
+    let feed = "/api/v1/problems/hot";
+    let newer = "L4H-20261202-120101-ABCD-NewerPublication";
+    let older = "L4H-20261202-120102-ABCD-EarlierPublication";
+    let draft = "L4H-20261202-120103-ABCD-PrivateDraft";
+    let resolved = "L4H-20261202-120104-ABCD-SettledProblem";
+    let ballot = |id| format!("/api/v1/problems/{id}/vote");
+    let baseline = "a".repeat(40);
+    let problems = app.store.db.collection("proofProblems");
+    for (id, stage, published, repository) in [
+        (newer, "ready", 200, "61"),
+        (older, "ready", 100, "62"),
+        (draft, "draft", 400, "63"),
+        (resolved, "ready", 300, "64"),
+    ] {
+        problems
+            .insert_one(doc! {
+                "problemId": id, "stage": stage, "title": id,
+                "publishedAt": DateTime::from_millis(published),
+                "repository": {"id": repository, "installationId": "71"},
+                "target": {"id": "target", "digest": VERIFIED_DIGEST, "baselineSha": &baseline},
+            })
+            .await
+            .unwrap();
+    }
+    let records = app.store.db.collection("proofRecords");
+    let record = |repository, verdict, sha: String| {
+        doc! {
+            "repositoryId": repository, "installationId": "71", "targetId": "target",
+            "targetDigest": VERIFIED_DIGEST, "baselineSha": &baseline,
+            "verdict": verdict, "proofSha": sha, "runId": "81",
+            "runAttempt": 1_i64, "pullRequestNumber": "1",
+            "author": {"githubId": "123", "login": "contributor"},
+            "runUrl": "https://github.com/example/problem/actions/runs/81",
+            "receiptEvidence": verified_receipt_fixture(),
+        }
+    };
+    records
+        .insert_one(record("64", "disproved", "b".repeat(40)))
+        .await
+        .unwrap();
+    let initial = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
+    assert_eq!(
+        initial["problems"],
+        json!([
+            {"problemId":newer,"title":newer,"subjects":[],"voted":false,"voteCount":0},
+            {"problemId":older,"title":older,"subjects":[],"voted":false,"voteCount":0}
+        ])
+    );
+    let path = ballot(older);
+    expect(&app, M::PUT, &path, &guest, Value::Null, 401).await;
+    let mut cross_origin = alice.clone();
+    cross_origin.insert("origin", "https://other.example".parse().unwrap());
+    expect(&app, M::PUT, &path, &cross_origin, Value::Null, 403).await;
+    let mut switched = bob.clone();
+    switched.insert("x-chrono-expected-subject", "alice".parse().unwrap());
+    expect(&app, M::PUT, &path, &switched, Value::Null, 409).await;
+    expect(&app, M::GET, feed, &switched, Value::Null, 409).await;
+    expect(&app, M::PUT, &ballot(draft), &alice, Value::Null, 404).await;
+    expect(&app, M::PUT, &ballot(resolved), &alice, Value::Null, 409).await;
+
+    let responses = futures_util::future::join_all(
+        (0..12).map(|_| call(&app, M::PUT, &path, alice.clone(), Value::Null)),
+    )
+    .await;
+    for (status, _, body) in responses {
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let personal = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
+    assert_eq!(personal["problems"][0]["problemId"], older);
+    assert_eq!(personal["problems"][0]["voteCount"], 1);
+    assert_eq!(personal["problems"][0]["voted"], true);
+    let other = expect(&app, M::GET, feed, &bob, Value::Null, 200).await;
+    assert_eq!(other["problems"][0]["voted"], false);
+    expect(&app, M::PUT, &path, &bob, Value::Null, 204).await;
+    expect(&app, M::PUT, &ballot(newer), &alice, Value::Null, 204).await;
+    let public = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
+    assert_eq!(public["problems"][0]["voteCount"], 2);
+    assert_eq!(public["problems"][0]["voted"], false);
+    assert_eq!(public["problems"][1]["voteCount"], 1);
+
+    records
+        .insert_one(record("62", "proved", "c".repeat(40)))
+        .await
+        .unwrap();
+    let remaining = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
+    assert_eq!(remaining["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["problems"][0]["problemId"], newer);
+    expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
