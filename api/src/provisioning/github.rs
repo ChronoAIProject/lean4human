@@ -509,8 +509,9 @@ impl GitHub {
             .await?;
         let path = format!("repos/{}/rulesets", repository.full_name);
         let app_id = self.app_id.parse::<u64>().map_err(|_| conflict)?;
-        let expected = proof_ruleset(app_id);
-        let read_ruleset = async || -> Result<Option<u64>, Failure> {
+        let proof = proof_ruleset(app_id);
+        let updates = proof_update_ruleset(app_id);
+        let read_ruleset = async |expected: &Value| -> Result<Option<u64>, Failure> {
             let list: Vec<Value> = read(
                 self.request(Method::GET, &path)
                     .bearer_auth(&token)
@@ -524,7 +525,7 @@ impl GitHub {
                 return Err(unavailable.into());
             }
             let mut ids = Vec::new();
-            for row in list.iter().filter(|row| row["name"] == PROOF_RULESET) {
+            for row in list.iter().filter(|row| row["name"] == expected["name"]) {
                 let id = row["id"].as_u64().filter(|id| *id > 0).ok_or(conflict)?;
                 let rule: Value = read(
                     self.request(Method::GET, &format!("{path}/{id}"))
@@ -533,31 +534,33 @@ impl GitHub {
                     unavailable,
                 )
                 .await?;
-                if rule["id"] != id || !matches_proof_ruleset(&rule, &expected) {
+                if rule["id"] != id || !matches_proof_ruleset(&rule, expected) {
                     return Err(conflict.into());
                 }
                 ids.push(id);
             }
             Ok(ids.into_iter().min())
         };
-        let id = if let Some(id) = read_ruleset().await? {
-            id
-        } else {
+        let ensure_ruleset = async |expected: &Value| -> Result<u64, Failure> {
+            if let Some(id) = read_ruleset(expected).await? {
+                return Ok(id);
+            }
             let created: Result<Value, Failure> = read(
                 self.request(Method::POST, &path)
                     .bearer_auth(&token)
-                    .json(&expected),
+                    .json(expected),
                 StatusCode::CREATED,
                 unavailable,
             )
             .await;
             // Reconcile an ambiguous write by reading the actual rule. Preserve the
             // original failure if GitHub cannot yet confirm the desired state.
-            match read_ruleset().await? {
-                Some(id) => id,
-                None => return Err(created.err().unwrap_or_else(|| unavailable.into())),
-            }
+            read_ruleset(expected)
+                .await?
+                .ok_or_else(|| created.err().unwrap_or_else(|| unavailable.into()))
         };
+        let proof_id = ensure_ruleset(&proof).await?;
+        let updates_id = ensure_ruleset(&updates).await?;
         let prefix = format!("repos/{}", repository.full_name);
         let (current, branch, rules): (Repository, Value, Vec<Value>) = tokio::try_join!(
             read(
@@ -581,13 +584,18 @@ impl GitHub {
                 unavailable
             ),
         )?;
-        let effective = expected["rules"].as_array().is_some_and(|expected| {
-            expected.iter().all(|rule| {
-                rules
-                    .iter()
-                    .any(|actual| actual["ruleset_id"] == id && same_rule(actual, rule))
+        let effective = [(proof_id, proof), (updates_id, updates)]
+            .iter()
+            .all(|(id, ruleset)| {
+                ruleset["rules"].as_array().is_some_and(|expected| {
+                    expected.iter().all(|rule| {
+                        rules
+                            .iter()
+                            .any(|actual| actual["ruleset_id"] == *id && same_rule(actual, rule))
+                    })
+                })
             })
-        });
+            && proof_id != updates_id;
         if current.id != repository.id
             || current.full_name != repository.full_name
             || current.private
@@ -598,7 +606,7 @@ impl GitHub {
         {
             return Err(conflict.into());
         }
-        Ok(id)
+        Ok(proof_id)
     }
 
     pub(super) async fn target_access(

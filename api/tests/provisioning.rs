@@ -90,6 +90,7 @@ pub(crate) struct Mock {
     repository: Option<Value>,
     template_disabled: bool,
     pub(crate) proof_ruleset: Option<Value>,
+    proof_update_ruleset: Option<Value>,
     pub(crate) proof_rule_writes: usize,
     pub(crate) lose_rule_response: bool,
     template_default_branch: Option<&'static str>,
@@ -353,6 +354,7 @@ pub(crate) async fn mock_github(
             );
             let mut listed = vec![json!({"id": 23, "name": "Legacy workflows"})];
             listed.extend(mock.proof_ruleset.clone());
+            listed.extend(mock.proof_update_ruleset.clone());
             Json(listed).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/rules/branches/main") => {
@@ -365,23 +367,49 @@ pub(crate) async fn mock_github(
             for rule in &mut rules {
                 rule["ruleset_id"] = json!(24);
             }
+            let mut update_rules = mock.proof_update_ruleset.as_ref().unwrap()["rules"]
+                .as_array()
+                .unwrap()
+                .clone();
+            for rule in &mut update_rules {
+                rule["ruleset_id"] = json!(25);
+            }
+            rules.extend(update_rules);
             Json(rules).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets/24") => {
             assert_eq!(auth, "Bearer mock-rules-token");
             Json(mock.proof_ruleset.clone().unwrap()).into_response()
         }
+        ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets/25") => {
+            assert_eq!(auth, "Bearer mock-rules-token");
+            Json(mock.proof_update_ruleset.clone().unwrap()).into_response()
+        }
         ("POST", p) if p == format!("/repos/lean4human/{name}/rulesets") => {
             assert_eq!(auth, "Bearer mock-rules-token");
-            assert!(mock.proof_ruleset.is_none());
             let mut rule: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rule["target"], "branch");
             assert_eq!(rule["enforcement"], "active");
-            assert_eq!(rule["bypass_actors"], json!([]));
             assert_eq!(
                 rule["conditions"]["ref_name"],
                 json!({"include":["refs/heads/main"],"exclude":[]})
             );
+            if rule["name"] == "Lean4Human App-only topic merges" {
+                assert!(mock.proof_update_ruleset.is_none());
+                assert_eq!(
+                    rule["bypass_actors"],
+                    json!([{
+                        "actor_id": 10, "actor_type": "Integration", "bypass_mode": "pull_request"
+                    }])
+                );
+                assert_eq!(rule["rules"].as_array().unwrap().len(), 1);
+                assert_eq!(rule["rules"][0]["type"], "update");
+                rule["id"] = json!(25);
+                mock.proof_update_ruleset = Some(rule.clone());
+                return (StatusCode::CREATED, Json(rule)).into_response();
+            }
+            assert!(mock.proof_ruleset.is_none());
+            assert_eq!(rule["bypass_actors"], json!([]));
             let rules = rule["rules"].as_array().unwrap();
             assert!(rules.iter().any(|rule| rule["type"] == "pull_request"
                 && rule["parameters"]["allowed_merge_methods"] == json!(["merge"])));
