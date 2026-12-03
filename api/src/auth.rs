@@ -72,17 +72,9 @@ fn account(lang: Option<&str>, status: Option<&str>) -> String {
     account_return(lang, "auth", status)
 }
 pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option<&str>) -> String {
-    let registry: Value =
-        serde_json::from_str(include_str!("../../locales.json")).expect("locale registry");
     let lang = lang
-        .filter(|l| {
-            registry["locales"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["code"] == *l)
-        })
-        .unwrap_or(registry["defaultLocale"].as_str().unwrap());
+        .and_then(registered_locale)
+        .unwrap_or(&LOCALES.default_locale);
     format!(
         "/{lang}/account{}",
         status

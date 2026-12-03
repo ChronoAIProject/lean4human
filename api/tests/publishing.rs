@@ -218,6 +218,27 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let error = publish_revision(&app, &headers, &format!("{missing_path}/publish"), 1, 400).await;
     assert_eq!(error["error"], "statement_slug_required");
     localized["statementSlug"] = json!("LocalizedProposition");
+    localized["translations"] = json!({
+        "en": {"title": "Local proposition", "source": "English source"},
+        "zh": {"statement": "局部命题的陈述"}
+    });
+    for bad in [
+        json!({"unregistered": {"title": "Invalid locale"}}),
+        json!({"zh": {"leanStatement": "True"}}),
+        json!({"en": {"title": "x".repeat(321)}}),
+    ] {
+        let mut invalid_content = localized.clone();
+        invalid_content["translations"] = bad;
+        expect(
+            &app,
+            M::PUT,
+            &missing_path,
+            &headers,
+            json!({"revision": 1, "content": invalid_content}),
+            400,
+        )
+        .await;
+    }
     let with_phrase = expect(
         &app,
         M::PUT,
@@ -227,10 +248,45 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
+    assert_eq!(
+        with_phrase["content"]["translations"],
+        localized["translations"]
+    );
     assert!(with_phrase["problemIdPreview"]
         .as_str()
         .unwrap()
         .ends_with("-LocalizedProposition"));
+    for (suffix, expected_statement) in [
+        ("", &localized["statement"]),
+        ("?locale=zh", &localized["translations"]["zh"]["statement"]),
+    ] {
+        let reopened = expect(
+            &app,
+            M::GET,
+            &format!("{missing_path}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(reopened["content"], with_phrase["content"]);
+        assert_eq!(
+            reopened["preview"],
+            json!({
+                "title": "Local proposition", "statement": expected_statement,
+                "source": "English source", "assumptions": localized["assumptions"]
+            })
+        );
+    }
+    expect(
+        &app,
+        M::GET,
+        &format!("{missing_path}?locale=unregistered"),
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
     let reset = expect(
         &app,
         M::PUT,
@@ -241,6 +297,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
+    assert_eq!(reset["content"]["translations"], json!({}));
 
     // These two drafts share a UTC second and their last four hex characters.
     let first_id = ObjectId::parse_str("6b0f5f7f0123456789a1cdef").unwrap();
@@ -432,6 +489,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         &headers,
         json!({
             "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
+            "translations": {
+                "en": {"assumptions": "Constant velocity"},
+                "zh": {"title": "位移", "statement": "位移可相加。", "source": "  "}
+            },
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4"}]
         }),
         200,
@@ -533,6 +594,94 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(public["problemId"], first_name);
     assert_eq!(public["source"], revised["content"]["source"]);
     assert_eq!(public["references"], edited["content"]["references"]);
+    assert_eq!(public["assumptions"], "Constant velocity");
+    let detail_url = format!("/api/v1/problems/{first_name}");
+    let translated = expect(
+        &restarted,
+        M::GET,
+        &format!("{detail_url}?locale=zh"),
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(translated["title"], "位移");
+    assert_eq!(translated["statement"], "位移可相加。");
+    for field in [
+        "problemId",
+        "source",
+        "assumptions",
+        "leanStatement",
+        "target",
+        "references",
+        "proofs",
+    ] {
+        assert_eq!(translated[field], public[field]);
+    }
+    let english = expect(
+        &restarted,
+        M::GET,
+        &format!("{detail_url}?locale=en"),
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(english, public);
+    let found = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems?locale=zh&q=%E4%BD%8D%E7%A7%BB",
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(found["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(found["problems"][0]["problemId"], first_name);
+    assert_eq!(found["problems"][0]["title"], "位移");
+    let mut metadata = json!({
+        "revision": 3, "title": edited["title"],
+        "subjects": edited["content"]["subjects"], "references": edited["content"]["references"]
+    });
+    let preserved = expect(
+        &restarted,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        metadata.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        preserved["content"]["translations"],
+        edited["content"]["translations"]
+    );
+    metadata["translations"] = json!({});
+    expect(
+        &restarted,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        metadata.clone(),
+        409,
+    )
+    .await;
+    metadata["revision"] = preserved["revision"].clone();
+    let cleared = expect(&restarted, M::PATCH, &meta_path, &headers, metadata, 200).await;
+    assert_eq!(cleared["content"]["translations"], json!({}));
+    let original = expect(
+        &restarted,
+        M::GET,
+        &format!("{detail_url}?locale=zh"),
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(original["title"], edited["title"]);
+    assert_eq!(original["statement"], revised["content"]["statement"]);
+    assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
     let midnight_path = format!("{PROBLEMS}/{midnight_id}");
     restarted
         .store

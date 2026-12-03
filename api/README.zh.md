@@ -127,6 +127,10 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 保存 webhook 后，API 在同一个 GitHub 提交中改绑空的 Mathesis 工作区并写入冻结发布输入。App 安装需要 Contents 写入权限。初始化仅为已核验的题目仓库 ID 申请权限，通过 `createCommitOnBranch` 按原分支提交核对后写入。提交修改 `lean/targets.json`、根目录和 `lean/engineering/` 下两个 `.chrono-harness/template-answers.yml` 的仓库身份，并新增 `lean/preparation/portal-publication/README.md`（标题、原始陈述、来源、假设与准备说明）及该目录下的 `Target.lean`。冻结的标题、原始陈述、来源和假设也会写入仓库 README，后面保留模板说明。目标仓有 FILEMAP 时，同一提交登记两个新建的准备文件。恢复时按固定提交核对文件，记录已核验的 GitHub 提交，供发布接口返回。等待准入的旧版工作区可按已核验的当前分支提交补写缺失的发布文件和登记，并保留已有文件及已保存的准备链接。[模板维护约定](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [Mathesis 命题准备指南](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/lean/PROPOSITION.md) · [GitHub 原子提交](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch)
 
+管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、学科、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
+
+公开列表和详情也接受 `locale`，默认英文。每个字段依次取所选语言、英文和原文。例如 `GET /api/v1/problems?locale=zh&q=偶数` 按题名搜索并返回中文结果。两种语言共用题号、Lean 输入与证明记录。
+
 发布 API 接收两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。
 
 首次发布时，API 使用固定版本的 Mathesis 检查即将写入 GitHub 的 `Target.lean`。检查失败时返回 HTTP 400，`error` 为 `invalid_lean_target`，`diagnostic` 为验证器的原始消息。管理员可以编辑草稿后提交修正的版本。题仓工作流随后执行 Lean 演绎检查。

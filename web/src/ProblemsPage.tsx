@@ -40,7 +40,7 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
 export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
   const route = problemRoute(url)
   if (route.rawIdentifier !== undefined) {
-    return <ProblemArticle key={route.identifier ?? 'missing'} identifier={route.identifier} locale={locale} contribute={route.contribute} />
+    return <ProblemArticle key={url.pathname} identifier={route.identifier} locale={locale} contribute={route.contribute} />
   }
   return <ProblemIndex locale={locale} filters={route.filters} />
 }
@@ -142,7 +142,7 @@ function SubjectPicker({ locale, filters, available }: {
 
 function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
-  const [load] = useState(() => (signal: AbortSignal) => browseProblems(filters, signal))
+  const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, filters, signal))
   const { result, retry } = useCatalogRequest<ProblemPage>(load)
   const reset: ProblemFilters = { status: 'all', q: '', subjects: [] }
   if (!result) return <div className="catalog-message" role="status"><p>{t.loading}</p></div>
@@ -191,7 +191,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
 function ProblemArticle({ identifier, locale, contribute }: { identifier?: string; locale: Locale; contribute: boolean }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
-    identifier ? readProblem(identifier, signal) : Promise.reject(new CatalogError(404)))
+    identifier ? readProblem(locale, identifier, signal) : Promise.reject(new CatalogError(404)))
   const { result, retry } = useCatalogRequest(load)
   const back = <a className="catalog-back" href={pageHref(locale, 'problems')}><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
   if (!result || 'error' in result) {
@@ -319,7 +319,7 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     setLoading(true)
     setFailed(false)
     try {
-      const next = await readProblem(problem.problemId, request.signal,
+      const next = await readProblem(locale, problem.problemId, request.signal,
         disproof ? { disproofBefore: cursor } : { proofBefore: cursor })
       if (request.signal.aborted) return
       setProofs(previous => [...previous, ...(disproof ? next.disproofs : next.proofs)])

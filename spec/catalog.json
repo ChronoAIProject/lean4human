@@ -149,6 +149,7 @@
         "When publishing, freeze the draft ObjectId UTC date and time, a collision-checked uppercase hex suffix of at least four characters and an English phrase describing the proposition into a single repo-safe permanent ID. Use only the frozen ID to address a published proposition. The first successful publish starts repository provisioning after the freeze. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
         "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
+        "Administrators can save translations of title, statement, assumptions and source by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
         "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
       ],
@@ -156,7 +157,8 @@
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/5",
         "https://github.com/the-omega-institute/lean4human/issues/14",
-        "https://github.com/the-omega-institute/lean4human/issues/15"
+        "https://github.com/the-omega-institute/lean4human/issues/15",
+        "https://github.com/the-omega-institute/lean4human/issues/75"
       ]
     },
     {
@@ -175,14 +177,16 @@
       "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
-        "Through a stable locale link, read the frozen statement, assumptions, full Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
+        "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
+        "Through a stable locale link, read the statement, assumptions, frozen Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
         "From a published problem, open a localized contribution page. Copy a prompt that identifies the actual repository, pinned target and solution file. Open the repository and follow the steps to fork, clone, validate a solution locally and submit a pull request.",
         "Show proved or disproved for a matching verified receipt of P or its negation, bound to the registered installation, repository, target ID, digest and baseline SHA. Link to the verified commit and original run. A failed run leaves the claim unresolved in the absence of prior evidence. The first real published problem and its baseline require repository initialization."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/7",
         "https://github.com/the-omega-institute/lean4human/issues/14",
-        "https://github.com/the-omega-institute/lean4human/issues/15"
+        "https://github.com/the-omega-institute/lean4human/issues/15",
+        "https://github.com/the-omega-institute/lean4human/issues/75"
       ]
     },
     {
