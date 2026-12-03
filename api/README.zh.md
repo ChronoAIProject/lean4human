@@ -98,7 +98,7 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 ## 讨论空间
 
-打开 `/zh/discussions` 可进入讨论区。列表、详情和评论读取都根据数据库中保存的话题所有者和可见范围判定。签名代理主体可以按资源权限发帖、回复和修改。浏览器写入时核对已登录会话及本站来源，删除需要该浏览器会话。
+客户端通过 `/api/v1` 下的讨论接口访问讨论。列表、详情和评论读取都根据数据库中保存的话题所有者和可见范围判定。签名代理主体可以按资源权限发帖、回复和修改。浏览器写入时核对已登录会话及本站来源，删除需要该浏览器会话。
 
 | 空间 | 谁能读取 | 谁能参与 |
 | --- | --- | --- |
@@ -108,7 +108,6 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 私有或内部话题已有评论时不能直接改为公开。想保留受限回复时，可另发公开话题。原有受限评论全部删除后，也可以公开原话题。收窄可见范围后，话题和评论同步受限。服务端在每次修改时重新检查当前权限和可见范围，旧标签页同样受此限制。
 
-助手工具匿名读取公开内容时不携带 Cookie。要通过助手读取私有内容或写入，需连接官方 NyxID 中属于当前网页登录用户的个人助手 Key。浏览器发送 `X-Chrono-Expected-Subject` 将获准的请求绑定到已观察的账户。API 检查官方发现地址并与当前已登录主体比较，不匹配时返回 `409 account_changed`。通过助手删除时，页面展示要删除的目标和可见范围，请访客确认。话题修改、评论写入以及由助手发起的删除会使用 `expectedVisibility` 检测可见范围变化。[助手工具怎样核对身份](../docs/identity.zh.md#让助手操作门户)
 
 API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其评论放在同一文档，使独立 MongoDB 实例也能以原子操作核对可见范围并写入。每个话题最多 1,000 条评论，每条最多 2,000 个 Unicode 码点。空数据库的 `GET /api/v1/threads?space=public` 返回空列表。每次代理调用都核对签名主体。签名主体与所属组织匹配时可读取组织内部话题。需要组织角色的写入还须转发 NyxID 访问令牌，API 核对令牌主体并查询当前成员角色。成员可在组织内部发帖和编辑自己的话题，管理员可以代表组织公开话题。上面的服务登记默认关闭访问令牌转发。网页写入使用浏览器会话。[浏览器 OAuth](oauth.zh.md) · [MongoDB 配置](../infra/chrono-cd/README.zh.md#mongodb)
 
@@ -126,10 +125,10 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 将 `PUBLIC_BASE_URL` 设为门户的 HTTPS 来源，由 API 密钥存储注入 `GITHUB_REPOSITORY_WEBHOOK_SECRET`。核对仓库身份和初始树后，服务另行签发仅对该仓库 ID 有 Webhooks 写入权限的令牌，并向门户的 `/api/github/webhook` 配置启用的 JSON `workflow_run` webhook。投递 URL 携带发布标识，重试可据此在原仓找回 webhook 并重新写入签名密钥。发现配置冲突时，发布保留在 `configuring_workflow_hook` 并记录错误。[仓库 webhook](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
 
-保存 webhook 后，API 在同一个 GitHub 提交中改绑空的 Mathesis 工作区并写入冻结发布输入。App 安装需要 Contents 写入权限。初始化仅为已核验的题目仓库 ID 申请权限，通过 `createCommitOnBranch` 按原分支提交核对后写入。提交修改 `lean/targets.json`、根目录和 `lean/engineering/` 下两个 `.chrono-harness/template-answers.yml` 的仓库身份，并新增 `lean/preparation/portal-publication/README.md`（标题、原始陈述、来源、假设与准备说明）及该目录下的 `Target.lean`。冻结的标题、原始陈述、来源和假设也会写入仓库 README，后面保留模板说明。目标仓有 FILEMAP 时，同一提交登记两个新建的准备文件。恢复时按固定提交核对文件，记录已核验的 GitHub 提交，供后台「在 GitHub 上打开冻结的发布输入」直接访问。等待准入的旧版工作区可按已核验的当前分支提交补写缺失的发布文件和登记，并保留已有文件及已保存的准备链接。[模板维护约定](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [Mathesis 命题准备指南](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/lean/PROPOSITION.md) · [GitHub 原子提交](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch)
+保存 webhook 后，API 在同一个 GitHub 提交中改绑空的 Mathesis 工作区并写入冻结发布输入。App 安装需要 Contents 写入权限。初始化仅为已核验的题目仓库 ID 申请权限，通过 `createCommitOnBranch` 按原分支提交核对后写入。提交修改 `lean/targets.json`、根目录和 `lean/engineering/` 下两个 `.chrono-harness/template-answers.yml` 的仓库身份，并新增 `lean/preparation/portal-publication/README.md`（标题、原始陈述、来源、假设与准备说明）及该目录下的 `Target.lean`。冻结的标题、原始陈述、来源和假设也会写入仓库 README，后面保留模板说明。目标仓有 FILEMAP 时，同一提交登记两个新建的准备文件。恢复时按固定提交核对文件，记录已核验的 GitHub 提交，供发布接口返回。等待准入的旧版工作区可按已核验的当前分支提交补写缺失的发布文件和登记，并保留已有文件及已保存的准备链接。[模板维护约定](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [Mathesis 命题准备指南](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/lean/PROPOSITION.md) · [GitHub 原子提交](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch)
 
-后台提供两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。上传文件可以原样保留行尾及末尾换行。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。后台新草稿默认采用封闭命题模式，可以直接发布已保存的版本，也可以先预览。
+发布 API 接收两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。
 
 首次发布时，API 使用固定版本的 Mathesis 检查即将写入 GitHub 的 `Target.lean`。检查失败时返回 HTTP 400，`error` 为 `invalid_lean_target`，`diagnostic` 为验证器的原始消息。管理员可以编辑草稿后提交修正的版本。题仓工作流随后执行 Lean 演绎检查。
 
-准备目录提供候选 Lean 文件和管理员提供的原文。维护者需补齐原始稿件文件、有效提案、独立来源审核、受保护分支的维护者 PR 和 Mathesis 默认分支演绎证据，才可结束准备状态。由于原生准备中的目标条目也需要完整来源信息，新工作区的严格登记表保持为空。证据齐全后，点击「继续发布」会核对登记的开放命题是否与候选 Lean 文件字节一致，并核验来源、准入合入提交以及 `paper-elaboration-<commit>` 资产和原运行尝试。空仓、准备中的目标或缺演绎证据时仍为 `awaiting_target`。冲突会显示保存的失败步骤。核验成功时，目标与 `ready` 同时写入数据库，公开题库链接到固定 Target.lean 和 GitHub 贡献编辑器。常规证明 PR 按受信工作流核验。公开证明状态以核验后的 `proved` 回执为准。
+准备目录提供候选 Lean 文件和管理员提供的原文。维护者需补齐原始稿件文件、有效提案、独立来源审核、受保护分支的维护者 PR 和 Mathesis 默认分支演绎证据，才可结束准备状态。由于原生准备中的目标条目也需要完整来源信息，新工作区的严格登记表保持为空。证据齐全后，恢复接口会核对登记的开放命题是否与候选 Lean 文件字节一致，并核验来源、准入合入提交以及 `paper-elaboration-<commit>` 资产和原运行尝试。空仓、准备中的目标或缺演绎证据时仍为 `awaiting_target`。冲突会显示保存的失败步骤。核验成功时，目标与 `ready` 同时写入数据库，公开题库链接到固定 Target.lean 和 GitHub 贡献编辑器。常规证明 PR 按受信工作流核验。公开证明状态以核验后的 `proved` 回执为准。
