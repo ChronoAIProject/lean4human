@@ -301,7 +301,9 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let topic = self.check_topic(app, access, run, pull, &identity).await?;
+            let topic = self
+                .check_topic(app, access, run, pull, &identity, true)
+                .await?;
             self.check_policy_change(access, &identity).await?;
             let citation = doc! {
                 "verdict": POLICY_UPGRADE,
@@ -313,7 +315,7 @@ impl Attempt<'_> {
                 "receiptEvidence": {
                     "workflowKind": TOPIC_SOURCE,
                     "workflowRevision": &identity.base,
-                    "checkerRevision": CHECKER,
+                    "checkerRevision": &identity.harness_revision,
                     "artifactId": artifact.id.to_string(),
                     "artifactDigest": artifact.digest.as_deref(),
                 },
@@ -326,7 +328,7 @@ impl Attempt<'_> {
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let topic = if run.topic_workflow() {
             Some(
-                self.check_topic(app, access, run, pull, &evidence.identity)
+                self.check_topic(app, access, run, pull, &evidence.identity, false)
                     .await?,
             )
         } else {
@@ -373,6 +375,7 @@ impl Attempt<'_> {
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
+        policy_upgrade: bool,
     ) -> Verification<TopicProof> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
@@ -388,7 +391,7 @@ impl Attempt<'_> {
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?;
             if self
-                .repository_owner(access, inbox, &identity.base)
+                .repository_owner(access, inbox, &identity.base, policy_upgrade)
                 .await?
                 .is_some_and(|owner| owner != author_id)
             {
@@ -409,7 +412,11 @@ impl Attempt<'_> {
         access: &ProofAccess<'_>,
         identity: &Identity,
     ) -> Verification<()> {
-        let paths = [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW];
+        let paths: &[_] = if identity.harness_revision == CHECKER {
+            &[TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+        } else {
+            &[TARGET_REGISTRY]
+        };
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -423,7 +430,7 @@ impl Attempt<'_> {
                 &format!("{prefix}/git/trees/{head}?recursive=1"),
             )),
         )?;
-        check_upgrade_paths(&comparison, &tree, base, &paths)?;
+        check_upgrade_paths(&comparison, &tree, base, paths)?;
         let (original, candidate, proof_workflow, publish_workflow) = tokio::try_join!(
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
@@ -436,7 +443,7 @@ impl Attempt<'_> {
         {
             return Err(INVALID_UPGRADE);
         }
-        check_upgrade_registry(&original, &candidate)
+        check_upgrade_registry(&original, &candidate, &identity.harness_revision)
     }
 
     async fn fetch_pull(
@@ -599,6 +606,7 @@ impl Attempt<'_> {
         access: &ProofAccess<'_>,
         inbox: &Collection<Document>,
         base: &str,
+        policy_upgrade: bool,
     ) -> Verification<Option<String>> {
         let admission = self.registration.baseline_sha.as_str();
         let prefix = format!("repos/{}", self.slug);
@@ -641,7 +649,7 @@ impl Attempt<'_> {
             }
             current = previous.sha.clone();
         }
-        let mut upgraded = false;
+        let mut prior_upgrade = None;
         for (merge, previous, head) in merges.into_iter().rev() {
             let pull = self.merged_pull(access, &prefix, &merge).await?;
             if !sha(&head) {
@@ -660,20 +668,36 @@ impl Attempt<'_> {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1})
+                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1})
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?
                 .ok_or(OWNER_UNVERIFIED)?;
-            let verdict = evidence
+            let citation = evidence
                 .get_document("verifiedReceipt")
                 .and_then(|row| row.get_document("citation"))
-                .and_then(|row| row.get_str("verdict"))
                 .map_err(|_| OWNER_UNVERIFIED)?;
+            let verdict = citation.get_str("verdict").map_err(|_| OWNER_UNVERIFIED)?;
             match verdict {
+                "proved" | "disproved" if prior_upgrade == Some(CHECKER) => {
+                    return Err(OWNER_UNVERIFIED);
+                }
                 "proved" | "disproved" => return Ok(Some(owner)),
-                POLICY_UPGRADE if !upgraded => upgraded = true,
+                POLICY_UPGRADE => {
+                    let checker = citation
+                        .get_document("receiptEvidence")
+                        .and_then(|row| row.get_str("checkerRevision"))
+                        .map_err(|_| OWNER_UNVERIFIED)?;
+                    prior_upgrade = match (prior_upgrade, checker) {
+                        (None, CHECKER) => Some(CHECKER),
+                        (Some(CHECKER), UPDATE_CHECKER) => Some(UPDATE_CHECKER),
+                        _ => return Err(OWNER_UNVERIFIED),
+                    };
+                }
                 _ => return Err(OWNER_UNVERIFIED),
             }
+        }
+        if prior_upgrade == Some(CHECKER) && !policy_upgrade {
+            return Err("topic_policy_upgrade_pending");
         }
         Ok(None)
     }
@@ -1611,7 +1635,9 @@ fn check_upgrade_archive(
         || identity.repository != attempt.slug
         || identity.head != run.head_sha
         || !sha(&identity.base)
-        || identity.harness_revision != CHECKER
+        || !matches!(identity.harness_revision.as_str(), CHECKER | UPDATE_CHECKER)
+        || identity.harness_revision == UPDATE_CHECKER
+            && identity.base == attempt.registration.baseline_sha
         || identity.contributor_id == 0
         || identity.contributor.is_empty()
         || identity.pull_request == 0
@@ -1671,22 +1697,30 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-fn check_upgrade_registry(original: &[u8], candidate: &[u8]) -> Verification<()> {
+fn check_upgrade_registry(original: &[u8], candidate: &[u8], checker: &str) -> Verification<()> {
     let mut expected: Value = serde_json::from_slice(original).map_err(|_| INVALID_UPGRADE)?;
     let candidate: Value = serde_json::from_slice(candidate).map_err(|_| INVALID_UPGRADE)?;
     let expected_registry = expected.as_object_mut().ok_or(INVALID_UPGRADE)?;
     if expected_registry
         .get("harness_revision")
         .and_then(Value::as_str)
-        != Some(CHECKER)
-        || expected_registry
-            .get("allow_solution_updates")
-            .is_some_and(|value| value != false)
+        != Some(checker)
     {
         return Err(INVALID_UPGRADE);
     }
-    expected_registry.insert("harness_revision".into(), json!(UPDATE_CHECKER));
-    expected_registry.insert("allow_solution_updates".into(), json!(true));
+    match checker {
+        CHECKER if !expected_registry.contains_key("allow_solution_updates") => {
+            expected_registry.insert("harness_revision".into(), json!(UPDATE_CHECKER));
+        }
+        UPDATE_CHECKER
+            if expected_registry
+                .get("allow_solution_updates")
+                .is_none_or(|value| value == false) =>
+        {
+            expected_registry.insert("allow_solution_updates".into(), json!(true));
+        }
+        _ => return Err(INVALID_UPGRADE),
+    }
     if candidate != expected {
         return Err(INVALID_UPGRADE);
     }
