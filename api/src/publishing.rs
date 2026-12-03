@@ -185,14 +185,14 @@ impl Content {
         Ok(self)
     }
 
-    fn frozen(self) -> Result<Document> {
+    fn frozen(self) -> Result<Frozen> {
         if self.title.is_empty()
             || self.statement.trim().is_empty()
             || self.lean_statement.trim().is_empty()
         {
             return Err(invalid("incomplete_problem"));
         }
-        document(&Frozen {
+        Ok(Frozen {
             title: self.title,
             statement: self.statement,
             source: self.source,
@@ -484,9 +484,16 @@ async fn publish(
     if !problem_ids::valid_slug(&slug) {
         return Err(invalid("invalid_statement_slug"));
     }
+    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
+        )
+            .into_response());
+    }
     let publication = doc! {
         "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
-        "frozen": frozen, "publishedAt": DateTime::now(),
+        "frozen": document(&frozen)?, "publishedAt": DateTime::now(),
         "publishedBy": publisher.subject,
     };
     let updated = a

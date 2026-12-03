@@ -130,4 +130,6 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 后台提供两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。上传文件可以原样保留行尾及末尾换行。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。后台新草稿默认采用封闭命题模式，可以直接发布已保存的版本，也可以先预览。
 
+首次发布时，API 使用固定版本的 Mathesis 检查即将写入 GitHub 的 `Target.lean`。检查失败时返回 HTTP 400，`error` 为 `invalid_lean_target`，`diagnostic` 为验证器的原始消息。管理员可以编辑草稿后提交修正的版本。题仓工作流随后执行 Lean 演绎检查。
+
 准备目录提供候选 Lean 文件和管理员提供的原文。维护者需补齐原始稿件文件、有效提案、独立来源审核、受保护分支的维护者 PR 和 Mathesis 默认分支演绎证据，才可结束准备状态。由于原生准备中的目标条目也需要完整来源信息，新工作区的严格登记表保持为空。证据齐全后，点击「继续发布」会核对登记的开放命题是否与候选 Lean 文件字节一致，并核验来源、准入合入提交以及 `paper-elaboration-<commit>` 资产和原运行尝试。空仓、准备中的目标或缺演绎证据时仍为 `awaiting_target`。冲突会显示保存的失败步骤。核验成功时，目标与 `ready` 同时写入数据库，公开题库链接到固定 Target.lean 和 GitHub 贡献编辑器。常规证明 PR 按受信工作流核验。公开证明状态以核验后的 `proved` 回执为准。
