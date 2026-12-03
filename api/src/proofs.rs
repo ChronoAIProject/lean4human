@@ -4,6 +4,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query},
 };
 use futures_util::TryStreamExt;
+use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{doc, serialize_to_document, Binary, Bson, DateTime, Document};
 use mongodb::{
     options::{Collation, Hint, ReturnDocument},
@@ -41,6 +42,11 @@ const BAD_REGISTRY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "invalid_proof_registration",
 );
+const MERGE_UNKNOWN: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "proof_merge_outcome_unknown",
+);
+const MERGE_LOCKED: ApiError = ApiError(StatusCode::CONFLICT, "proof_merge_in_progress");
 
 #[derive(Deserialize)]
 struct GithubId {
@@ -837,16 +843,7 @@ async fn process(
         }
         if let Some(receipt) = saved.get("verifiedReceipt") {
             let receipt = receipt.as_document().ok_or(CHANGED)?;
-            let citation = receipt.get_document("citation").map_err(|_| CHANGED)?;
-            let archive = receipt.get_binary_generic("archive").map_err(|_| CHANGED)?;
-            let evidence = citation
-                .get_document("receiptEvidence")
-                .map_err(|_| CHANGED)?;
-            if evidence.get_str("artifactDigest").ok()
-                != Some(&format!("sha256:{}", receipt::hash(archive)))
-            {
-                return Err(CHANGED);
-            }
+            let citation = archived_citation(receipt)?;
             let outcome = publish_receipt(app, attempt, citation.clone()).await?;
             if signed_workflow.is_none() {
                 let mut update = key;
@@ -1004,6 +1001,20 @@ async fn publish_receipt(
     })
 }
 
+fn archived_citation(record: &Document) -> Result<&Document> {
+    let citation = record.get_document("citation").map_err(|_| CHANGED)?;
+    let archive = record.get_binary_generic("archive").map_err(|_| CHANGED)?;
+    let evidence = citation
+        .get_document("receiptEvidence")
+        .map_err(|_| CHANGED)?;
+    if evidence.get_str("artifactDigest").ok()
+        != Some(&format!("sha256:{}", receipt::hash(archive)))
+    {
+        return Err(CHANGED);
+    }
+    Ok(citation)
+}
+
 async fn reconcile_merge_status(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1123,19 +1134,7 @@ async fn replay_attempt(
     Path((identifier, run, attempt)): Path<(String, u64, i64)>,
 ) -> Result<Json<ReceiptStatus>> {
     auth::publisher(&app, &headers, axum::http::Method::POST).await?;
-    if run == 0 || attempt <= 0 {
-        return Err(invalid("invalid_proof_attempt"));
-    }
-    let filter =
-        ready_problem_filter(&identifier).ok_or_else(|| invalid("invalid_proof_attempt"))?;
-    let problem = app
-        .store
-        .db
-        .collection::<Document>("proofProblems")
-        .find_one(filter)
-        .collation(identifier_collation())
-        .await?
-        .ok_or(MISSING)?;
+    let problem = ready_attempt_problem(&app, &identifier, run, attempt).await?;
     let registration = Registration::read(&problem)?;
     let url = registered_repository_url(&problem)?;
     let attempt = receipt::Attempt {
@@ -1155,6 +1154,226 @@ async fn replay_attempt(
         queue_archived_merge_replay(&app, &attempt).await?;
     }
     Ok(Json(status))
+}
+
+async fn ready_attempt_problem(
+    app: &App,
+    identifier: &str,
+    run: u64,
+    attempt: i64,
+) -> Result<Document> {
+    if run == 0 || attempt <= 0 {
+        return Err(invalid("invalid_proof_attempt"));
+    }
+    let filter =
+        ready_problem_filter(identifier).ok_or_else(|| invalid("invalid_proof_attempt"))?;
+    app.store
+        .db
+        .collection::<Document>("proofProblems")
+        .find_one(filter)
+        .collation(identifier_collation())
+        .await?
+        .ok_or(MISSING)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LandedProof {
+    merge_commit_sha: String,
+}
+
+async fn merge_attempt(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((identifier, run, number)): Path<(String, u64, i64)>,
+    body: Bytes,
+) -> Result<Json<LandedProof>> {
+    auth::publisher(&app, &headers, axum::http::Method::POST).await?;
+    if !body.is_empty() {
+        return Err(invalid("unexpected_proof_merge_body"));
+    }
+    let problem = ready_attempt_problem(&app, &identifier, run, number).await?;
+    let registration = Registration::read(&problem)?;
+    let url = registered_repository_url(&problem)?;
+    let attempt = receipt::Attempt {
+        registration: &registration,
+        slug: url.path().trim_start_matches('/'),
+        repository: registration
+            .repository_id
+            .parse()
+            .map_err(|_| BAD_REGISTRY)?,
+        run,
+        attempt: number,
+    };
+    if ready_repository(&app, attempt.repository)
+        .await?
+        .and_then(|row| row.get_object_id("_id").ok())
+        != problem.get_object_id("_id").ok()
+    {
+        return Err(CHANGED);
+    }
+    let mut archived = attempt.inbox_binding();
+    let key = attempt.key();
+    archived.insert("_id", &key);
+    archived.insert(
+        "verifiedReceipt.citation.topicProof",
+        doc! {"$type": "object"},
+    );
+    let inbox = app.store.proof_attempts().await?;
+    let row = receipt_storage(inbox.find_one(archived))
+        .await??
+        .ok_or(MISSING)?;
+    let record = row.get_document("verifiedReceipt").map_err(|_| CHANGED)?;
+    let citation = archived_citation(record)?;
+    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
+    if (verdict != receipt::POLICY_UPGRADE && ProofVerdict::parse(verdict).is_none())
+        || citation.get_str("runId").ok() != Some(&run.to_string())
+        || citation.get_i64("runAttempt").ok() != Some(number)
+    {
+        return Err(CHANGED);
+    }
+    let evidence = attempt
+        .merge_evidence(citation)
+        .map_err(merge_check_error)?;
+    let access = app
+        .problem_provisioner
+        .proof_access(&registration.installation_id, attempt.repository)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "proof_merge_provider_unavailable",
+            )
+        })?;
+    let problems = app.store.problems().await?;
+    let mut snapshot = problems::ready();
+    snapshot.extend(doc! {
+        "_id": problem.get_object_id("_id").map_err(|_| BAD_REGISTRY)?,
+        "problemId": &identifier,
+        "repository.id": &registration.repository_id,
+        "repository.installationId": &registration.installation_id,
+        "target.id": &registration.target_id,
+        "target.digest": &registration.target_digest,
+        "target.baselineSha": &registration.baseline_sha,
+    });
+    let current = receipt_storage(
+        problems
+            .find_one(snapshot.clone())
+            .projection(doc! {"proofMerge": 1}),
+    )
+    .await??
+    .ok_or(CHANGED)?;
+    let active = current.get_document("proofMerge").ok();
+    if active.is_some_and(|active| active.get_str("attemptKey").ok() != Some(key.as_str())) {
+        return Err(MERGE_LOCKED);
+    }
+    if let Some(merge_commit_sha) =
+        attempt
+            .landed_merge(&access, &evidence)
+            .await
+            .map_err(|error| {
+                if active.is_some() {
+                    MERGE_UNKNOWN
+                } else {
+                    merge_check_error(error)
+                }
+            })?
+    {
+        if let Some(active) = active {
+            if active.get_str("base").ok() != Some(evidence.base.as_str())
+                || active.get_str("head").ok() != Some(evidence.head.as_str())
+                || active
+                    .get_str("reportedSha")
+                    .is_ok_and(|reported| reported != merge_commit_sha)
+            {
+                return Err(MERGE_UNKNOWN);
+            }
+            release_proof_merge(
+                problems,
+                snapshot,
+                active.get_object_id("id").map_err(|_| CHANGED)?,
+            )
+            .await?;
+        }
+        return Ok(Json(LandedProof { merge_commit_sha }));
+    }
+    if active.is_some() {
+        return Err(MERGE_UNKNOWN);
+    }
+    let lock = ObjectId::new();
+    let mut unlocked = snapshot.clone();
+    unlocked.insert("proofMerge", doc! {"$exists": false});
+    if receipt_storage(problems.update_one(
+        unlocked,
+        doc! {"$set": {"proofMerge": {
+            "id": lock,
+            "attemptKey": &key,
+            "base": &evidence.base,
+            "head": &evidence.head,
+        }}},
+    ))
+    .await??
+    .matched_count
+        != 1
+    {
+        return Err(MERGE_LOCKED);
+    }
+    // Check the protected base only once the repository lock is held.
+    if let Err(reason) = attempt.current_merge_candidate(&access, &evidence).await {
+        release_proof_merge(problems, snapshot, lock).await?;
+        return Err(merge_check_error(reason));
+    }
+    let result = attempt.request_guarded_merge(&access, &evidence).await;
+    let expected = match result {
+        receipt::MergeRequest::Rejected(reason) => {
+            release_proof_merge(problems, snapshot, lock).await?;
+            return Err(merge_check_error(reason));
+        }
+        receipt::MergeRequest::Reported(commit) => {
+            let mut active = snapshot.clone();
+            active.insert("proofMerge.id", lock);
+            receipt_storage(
+                problems.update_one(active, doc! {"$set": {"proofMerge.reportedSha": &commit}}),
+            )
+            .await??;
+            Some(commit)
+        }
+        receipt::MergeRequest::Unknown => None,
+    };
+    let merge_commit_sha = attempt
+        .landed_merge(&access, &evidence)
+        .await
+        .map_err(|_| MERGE_UNKNOWN)?
+        .ok_or(MERGE_UNKNOWN)?;
+    if expected
+        .as_ref()
+        .is_some_and(|expected| expected != &merge_commit_sha)
+    {
+        return Err(MERGE_UNKNOWN);
+    }
+    release_proof_merge(problems, snapshot, lock).await?;
+    Ok(Json(LandedProof { merge_commit_sha }))
+}
+
+async fn release_proof_merge(
+    problems: &Collection<Document>,
+    mut snapshot: Document,
+    lock: ObjectId,
+) -> Result<()> {
+    snapshot.insert("proofMerge.id", lock);
+    receipt_storage(problems.update_one(snapshot, doc! {"$unset": {"proofMerge": ""}})).await??;
+    Ok(())
+}
+
+fn merge_check_error(reason: &'static str) -> ApiError {
+    let status = if reason == "github_temporarily_unavailable"
+        || reason == "proof_merge_provider_unavailable"
+    {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::CONFLICT
+    };
+    ApiError(status, reason)
 }
 
 #[derive(Deserialize)]
@@ -1460,6 +1679,10 @@ pub(crate) fn routes() -> Router<App> {
         .route(
             "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay",
             post(replay_attempt),
+        )
+        .route(
+            "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge",
+            post(merge_attempt),
         )
 }
 

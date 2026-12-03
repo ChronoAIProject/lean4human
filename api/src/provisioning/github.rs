@@ -9,6 +9,7 @@ pub const ORGANIZATION: &str = "lean4human";
 pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
 pub(crate) const PROOF_GATE_CONTEXT: &str = "Lean4Human proof-only merge";
 const PROOF_RULESET: &str = "Lean4Human proof-only main";
+const PROOF_UPDATE_RULESET: &str = "Lean4Human App-only topic merges";
 const WORKFLOW_EVENT: &str = "workflow_run";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -62,6 +63,7 @@ pub enum FailureCode {
     TargetPropositionMismatch,
     ProofRulesetUnavailable,
     ProofRulesetConflict,
+    ProofMergeUnconfirmed,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -95,6 +97,10 @@ impl Failure {
 
     pub(crate) fn is_transport_unavailable(&self) -> bool {
         self.transport_unavailable
+    }
+
+    pub(crate) fn proof_merge_unconfirmed(&self) -> bool {
+        self.code == FailureCode::ProofMergeUnconfirmed
     }
 
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
@@ -351,6 +357,161 @@ impl ProofAccess<'_> {
             })
     }
 
+    pub(crate) async fn guarded_merge(
+        &self,
+        installation: &str,
+        repository: u64,
+        slug: &str,
+        number: u64,
+        revisions: (&str, &str),
+        status_url: &str,
+    ) -> Result<Response, Failure> {
+        let (base, head) = revisions;
+        let conflict = FailureCode::ProofRulesetConflict;
+        let unavailable = FailureCode::ProofRulesetUnavailable;
+        if number == 0
+            || !valid_sha(base)
+            || !valid_sha(head)
+            || !slug.strip_prefix("lean4human/").is_some_and(|name| {
+                !name.is_empty()
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                    && name != "."
+                    && name != ".."
+            })
+        {
+            return Err(conflict.into());
+        }
+        self.check_merge_rules(installation, repository, slug)
+            .await?;
+        let prefix = format!("repos/{slug}");
+        let pull_path = format!("{prefix}/pulls/{number}");
+        let status = self
+            .proof_status(
+                installation,
+                repository,
+                &format!("{prefix}/statuses/{head}"),
+                status_url,
+            )
+            .await?;
+        if status.status() != StatusCode::CREATED {
+            return Err(Failure::response(unavailable, &status));
+        }
+        let token = self
+            .github
+            .repository_token(installation, repository, json!({"contents": "write"}))
+            .await?;
+        let pull: Value = read(
+            self.request(Method::GET, &pull_path),
+            StatusCode::OK,
+            unavailable,
+        )
+        .await?;
+        if pull["number"] != number
+            || pull["base"]["repo"]["id"] != repository
+            || pull["base"]["ref"] != "main"
+            || pull["base"]["sha"] != base
+            || pull["state"] != "open"
+            || pull["head"]["sha"] != head
+        {
+            return Err(conflict.into());
+        }
+        self.github
+            .request(Method::PUT, &format!("{pull_path}/merge"))
+            .bearer_auth(token)
+            .json(&json!({"sha": head, "merge_method": "merge"}))
+            .send()
+            .await
+            .map_err(|error| {
+                Failure::from(FailureCode::ProofMergeUnconfirmed).with_transport_error(error)
+            })
+    }
+
+    async fn check_merge_rules(
+        &self,
+        installation: &str,
+        repository: u64,
+        slug: &str,
+    ) -> Result<(), Failure> {
+        let conflict = FailureCode::ProofRulesetConflict;
+        let unavailable = FailureCode::ProofRulesetUnavailable;
+        let app_id = self.github.app_id.parse::<u64>().map_err(|_| conflict)?;
+        // GitHub omits bypass actors when the credential cannot edit the ruleset.
+        let admin = self
+            .github
+            .repository_token(installation, repository, json!({"administration": "write"}))
+            .await?;
+        let prefix = format!("repos/{slug}");
+        let rulesets = format!("{prefix}/rulesets");
+        let (repo, list, effective): (Value, Vec<Value>, Vec<Value>) = tokio::try_join!(
+            read(
+                self.request(Method::GET, &prefix),
+                StatusCode::OK,
+                unavailable
+            ),
+            read(
+                self.github
+                    .request(Method::GET, &rulesets)
+                    .bearer_auth(&admin)
+                    .query(&[("includes_parents", "false"), ("per_page", "100")]),
+                StatusCode::OK,
+                unavailable,
+            ),
+            read(
+                self.request(
+                    Method::GET,
+                    &format!("{prefix}/rules/branches/main?per_page=100")
+                ),
+                StatusCode::OK,
+                unavailable,
+            ),
+        )?;
+        if repo["id"] != repository
+            || repo["full_name"] != slug
+            || repo["private"] != false
+            || repo["default_branch"] != "main"
+            || list.len() >= 100
+            || effective.len() >= 100
+        {
+            return Err(conflict.into());
+        }
+        let verify = |expected: Value| {
+            let (list, effective, rulesets, admin) = (&list, &effective, &rulesets, &admin);
+            async move {
+                let mut candidates = list.iter().filter(|row| row["name"] == expected["name"]);
+                let id = candidates
+                    .next()
+                    .and_then(|row| row["id"].as_u64())
+                    .filter(|id| *id > 0)
+                    .ok_or(conflict)?;
+                if candidates.next().is_some() {
+                    return Err(conflict.into());
+                }
+                let actual: Value = read(
+                    self.github
+                        .request(Method::GET, &format!("{rulesets}/{id}"))
+                        .bearer_auth(admin),
+                    StatusCode::OK,
+                    unavailable,
+                )
+                .await?;
+                if actual["id"] != id
+                    || !matches_proof_ruleset(&actual, &expected)
+                    || !ruleset_effective(effective, id, &expected)
+                {
+                    return Err(conflict.into());
+                }
+                Ok::<_, Failure>(())
+            }
+        };
+        tokio::try_join!(
+            verify(proof_ruleset(app_id)),
+            verify(proof_update_ruleset(app_id))
+        )?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn is_test_origin(&self, url: &Url) -> bool {
         self.github.origin.scheme() == "http" && self.github.origin.origin() == url.origin()
@@ -384,6 +545,27 @@ fn proof_ruleset(app_id: u64) -> Value {
     })
 }
 
+fn proof_update_ruleset(app_id: u64) -> Value {
+    json!({
+        "name": PROOF_UPDATE_RULESET,
+        "target": "branch",
+        "enforcement": "active",
+        "bypass_actors": [{"actor_id": app_id, "actor_type": "Integration", "bypass_mode": "pull_request"}],
+        "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        "rules": [{"type": "update", "parameters": {"update_allows_fetch_and_merge": false}}]
+    })
+}
+
+fn ruleset_effective(rules: &[Value], id: u64, expected: &Value) -> bool {
+    expected["rules"].as_array().is_some_and(|expected| {
+        expected.iter().all(|rule| {
+            rules
+                .iter()
+                .any(|actual| actual["ruleset_id"] == id && same_rule(actual, rule))
+        })
+    })
+}
+
 fn matches_proof_ruleset(actual: &Value, expected: &Value) -> bool {
     let (Some(actual_rules), Some(expected_rules)) =
         (actual["rules"].as_array(), expected["rules"].as_array())
@@ -410,8 +592,10 @@ fn same_rule(actual: &Value, expected: &Value) -> bool {
         && expected["parameters"].as_object().is_none_or(|params| {
             params.iter().all(|(key, value)| {
                 &actual["parameters"][key] == value
-                    || key == "do_not_enforce_on_create"
-                        && value == false
+                    || matches!(
+                        key.as_str(),
+                        "do_not_enforce_on_create" | "update_allows_fetch_and_merge"
+                    ) && value == false
                         && actual["parameters"].get(key).is_none()
             })
         })
@@ -509,8 +693,9 @@ impl GitHub {
             .await?;
         let path = format!("repos/{}/rulesets", repository.full_name);
         let app_id = self.app_id.parse::<u64>().map_err(|_| conflict)?;
-        let expected = proof_ruleset(app_id);
-        let read_ruleset = async || -> Result<Option<u64>, Failure> {
+        let proof = proof_ruleset(app_id);
+        let updates = proof_update_ruleset(app_id);
+        let read_ruleset = async |expected: &Value| -> Result<Option<u64>, Failure> {
             let list: Vec<Value> = read(
                 self.request(Method::GET, &path)
                     .bearer_auth(&token)
@@ -524,7 +709,7 @@ impl GitHub {
                 return Err(unavailable.into());
             }
             let mut ids = Vec::new();
-            for row in list.iter().filter(|row| row["name"] == PROOF_RULESET) {
+            for row in list.iter().filter(|row| row["name"] == expected["name"]) {
                 let id = row["id"].as_u64().filter(|id| *id > 0).ok_or(conflict)?;
                 let rule: Value = read(
                     self.request(Method::GET, &format!("{path}/{id}"))
@@ -533,31 +718,33 @@ impl GitHub {
                     unavailable,
                 )
                 .await?;
-                if rule["id"] != id || !matches_proof_ruleset(&rule, &expected) {
+                if rule["id"] != id || !matches_proof_ruleset(&rule, expected) {
                     return Err(conflict.into());
                 }
                 ids.push(id);
             }
             Ok(ids.into_iter().min())
         };
-        let id = if let Some(id) = read_ruleset().await? {
-            id
-        } else {
+        let ensure_ruleset = async |expected: &Value| -> Result<u64, Failure> {
+            if let Some(id) = read_ruleset(expected).await? {
+                return Ok(id);
+            }
             let created: Result<Value, Failure> = read(
                 self.request(Method::POST, &path)
                     .bearer_auth(&token)
-                    .json(&expected),
+                    .json(expected),
                 StatusCode::CREATED,
                 unavailable,
             )
             .await;
             // Reconcile an ambiguous write by reading the actual rule. Preserve the
             // original failure if GitHub cannot yet confirm the desired state.
-            match read_ruleset().await? {
-                Some(id) => id,
-                None => return Err(created.err().unwrap_or_else(|| unavailable.into())),
-            }
+            read_ruleset(expected)
+                .await?
+                .ok_or_else(|| created.err().unwrap_or_else(|| unavailable.into()))
         };
+        let proof_id = ensure_ruleset(&proof).await?;
+        let updates_id = ensure_ruleset(&updates).await?;
         let prefix = format!("repos/{}", repository.full_name);
         let (current, branch, rules): (Repository, Value, Vec<Value>) = tokio::try_join!(
             read(
@@ -581,13 +768,18 @@ impl GitHub {
                 unavailable
             ),
         )?;
-        let effective = expected["rules"].as_array().is_some_and(|expected| {
-            expected.iter().all(|rule| {
-                rules
-                    .iter()
-                    .any(|actual| actual["ruleset_id"] == id && same_rule(actual, rule))
+        let effective = [(proof_id, proof), (updates_id, updates)]
+            .iter()
+            .all(|(id, ruleset)| {
+                ruleset["rules"].as_array().is_some_and(|expected| {
+                    expected.iter().all(|rule| {
+                        rules
+                            .iter()
+                            .any(|actual| actual["ruleset_id"] == *id && same_rule(actual, rule))
+                    })
+                })
             })
-        });
+            && proof_id != updates_id;
         if current.id != repository.id
             || current.full_name != repository.full_name
             || current.private
@@ -598,7 +790,7 @@ impl GitHub {
         {
             return Err(conflict.into());
         }
-        Ok(id)
+        Ok(proof_id)
     }
 
     pub(super) async fn target_access(
@@ -1062,5 +1254,51 @@ pub(super) async fn decode<T: DeserializeOwned>(
             .map_err(|cause| failure.with_transport_error(cause))
     } else {
         Err(failure)
+    }
+}
+
+#[cfg(test)]
+mod proof_merge_rules_tests {
+    use super::*;
+
+    #[test]
+    fn app_only_rule_requires_pull_request_bypass_and_an_effective_update_restriction() {
+        let expected = proof_update_ruleset(6015688);
+        let mut actual = json!({
+            "id": 28676781,
+            "name": "Lean4Human App-only topic merges",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [{
+                "actor_id": 6015688,
+                "actor_type": "Integration",
+                "bypass_mode": "pull_request"
+            }],
+            "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+            "rules": [{"type": "update"}]
+        });
+        let mut effective = vec![json!({
+            "type": "update",
+            "ruleset_id": 28676781,
+        })];
+        assert!(matches_proof_ruleset(&actual, &expected));
+        assert!(ruleset_effective(&effective, 28676781, &expected));
+        assert!(!ruleset_effective(&effective, 28614949, &expected));
+        assert!(!ruleset_effective(&[], 28676781, &expected));
+
+        let fetch_merge = json!({"update_allows_fetch_and_merge": true});
+        actual["rules"][0]["parameters"] = fetch_merge.clone();
+        effective[0]["parameters"] = fetch_merge;
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        assert!(!ruleset_effective(&effective, 28676781, &expected));
+
+        actual["rules"][0]["parameters"] = json!({"update_allows_fetch_and_merge": false});
+        actual["bypass_actors"][0]["bypass_mode"] = json!("always");
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        actual["bypass_actors"][0]["bypass_mode"] = json!("pull_request");
+        actual["bypass_actors"][0]["actor_id"] = json!(123);
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        actual["bypass_actors"] = Value::Null;
+        assert!(!matches_proof_ruleset(&actual, &expected));
     }
 }
