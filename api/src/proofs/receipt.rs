@@ -504,6 +504,7 @@ impl Attempt<'_> {
         &self,
         access: &ProofAccess<'_>,
         citation: &Document,
+        previously_approved: Option<&str>,
     ) -> Verification<String> {
         let topic: TopicProof = mongodb::bson::deserialize_from_document(
             citation
@@ -562,6 +563,9 @@ impl Attempt<'_> {
         topic.check(&current, self, number, base, head)?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
+        }
+        if previously_approved == Some(merge) {
+            return Ok(merge.to_owned());
         }
         let url = format!(
             "https://github.com/{}/actions/runs/{}/attempts/{}",

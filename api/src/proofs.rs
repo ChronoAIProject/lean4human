@@ -1017,7 +1017,7 @@ async fn reconcile_merge_status(
     let Some(row) = receipt_storage(
         inbox
             .find_one_and_update(claim.clone(), doc! {"$inc": {"mergeClaims": 1}})
-            .projection(doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1}),
+            .projection(doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1, "mergeCommitSha": 1}),
     )
     .await??
     else {
@@ -1042,7 +1042,9 @@ async fn reconcile_merge_status(
                     "installation_read_unavailable"
                 }
             })?;
-        attempt.publish_merge_status(&access, citation).await
+        attempt
+            .publish_merge_status(&access, citation, row.get_str("mergeCommitSha").ok())
+            .await
     };
     let outcome = if attempts < RECEIPT_MAX_CLAIMS {
         tokio::time::timeout(Duration::from_secs(35), publish)
@@ -1097,7 +1099,6 @@ async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) 
         "_id": attempt.key(),
         "verifiedReceipt.citation.topicProof": {"$exists": true},
         "receiptDueAt": {"$exists": false},
-        "mergeStatus": {"$ne": "success"},
     });
     let inbox = app.store.proof_attempts().await?;
     let update = doc! {
