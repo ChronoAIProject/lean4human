@@ -1,3 +1,4 @@
+import type { Locale } from './locale.ts'
 import { validProblemId } from './problems.ts'
 
 export type BrowserSession = {
@@ -137,10 +138,11 @@ function isContribution(row: Partial<Contribution> | null): row is Contribution 
 
 export async function readContributions(
   subject: string, githubId: string,
-  { cursor, signal, request = fetch }: { cursor?: string; signal?: AbortSignal; request?: typeof fetch } = {},
+  { locale, cursor, signal, request = fetch }: { locale: Locale; cursor?: string; signal?: AbortSignal; request?: typeof fetch },
 ): Promise<ContributionPage> {
-  const query = cursor === undefined ? '' : '?' + new URLSearchParams({ cursor })
-  const response = await request('/api/v1/account/contributions' + query, {
+  const query = new URLSearchParams({ locale })
+  if (cursor !== undefined) query.set('cursor', cursor)
+  const response = await request('/api/v1/account/contributions?' + query, {
     credentials: 'same-origin', cache: 'no-store', signal,
     headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
   })
