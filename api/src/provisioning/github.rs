@@ -363,12 +363,14 @@ impl ProofAccess<'_> {
         repository: u64,
         slug: &str,
         number: u64,
-        head: &str,
+        revisions: (&str, &str),
         status_url: &str,
     ) -> Result<Response, Failure> {
+        let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
         let unavailable = FailureCode::ProofRulesetUnavailable;
         if number == 0
+            || !valid_sha(base)
             || !valid_sha(head)
             || !slug.strip_prefix("lean4human/").is_some_and(|name| {
                 !name.is_empty()
@@ -409,6 +411,7 @@ impl ProofAccess<'_> {
         if pull["number"] != number
             || pull["base"]["repo"]["id"] != repository
             || pull["base"]["ref"] != "main"
+            || pull["base"]["sha"] != base
             || pull["state"] != "open"
             || pull["head"]["sha"] != head
         {

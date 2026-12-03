@@ -693,7 +693,7 @@ impl Attempt<'_> {
                 self.repository,
                 self.slug,
                 evidence.number,
-                &evidence.head,
+                (&evidence.base, &evidence.head),
                 &url,
             ),
         )
