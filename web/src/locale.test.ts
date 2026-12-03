@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemFormula, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
 import type { ProblemDetail } from './problems.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -111,6 +111,23 @@ const problem: ProblemDetail = {
   target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
   proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
 }
+
+test('the detail formula requires the same problem and pinned target', () => {
+  const formula = {
+    problemId: problem.problemId,
+    targetId: problem.target.id,
+    baselineSha: problem.target.baselineSha,
+    digest: problem.target.digest,
+    latex: String.raw`2 \in 2\mathbb{N}`,
+  }
+  const otherProblem = { ...formula, problemId: 'L4H-20261202-120102-ABCD-FourIsEven', latex: '4 = 2 + 2' }
+  assert.equal(problemFormula(problem, [otherProblem, formula]), formula.latex)
+  assert.equal(problemFormula(problem, []), undefined)
+  assert.equal(problemFormula(problem, [otherProblem]), undefined)
+  assert.equal(problemFormula(problem, [{ ...formula, targetId: 'two-is-odd' }]), undefined)
+  assert.equal(problemFormula(problem, [{ ...formula, baselineSha: 'c'.repeat(40) }]), undefined)
+  assert.equal(problemFormula(problem, [{ ...formula, digest: 'd'.repeat(64) }]), undefined)
+})
 
 test('contribution links preserve their problem and page when switching languages', () => {
   const href = contributionHref('en', problem.problemId)

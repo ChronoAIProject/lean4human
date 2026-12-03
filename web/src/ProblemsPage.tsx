@@ -6,9 +6,10 @@ import {
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
+import problemFormulas from './problemFormulas.json'
 import {
   addSubjectFilter, browseProblems, CatalogError, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, maxSubjectFilters,
-  problemHref, problemRoute, readProblem, readSubjects, statusFilters,
+  problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -236,6 +237,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   }
   const problem = result.data
   if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
+  const formula = problemFormula(problem, problemFormulas)
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
@@ -250,6 +252,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       <div className="problem-paper">
         <section><h2>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><ProblemMath text={problem.assumptions} /></section>}
+        {formula && <section><h2>{t.formula}</h2><ProblemMath text={String.raw`\[${formula}\]`} /></section>}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>

@@ -31,6 +31,7 @@
   "missing": "Problem not found",
   "statement": "Problem statement",
   "assumptions": "Assumptions",
+  "formula": "Mathematical formula",
   "lean": "Lean statement",
   "pinnedSource": "View pinned Lean source",
   "sources": "Sources and references",
