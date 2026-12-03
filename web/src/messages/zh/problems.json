@@ -1,7 +1,6 @@
 {
-  "title": "开放证明题库",
-  "intro": "探索用 Lean 形式化的研究问题。查找题目、阅读假设，并前往对应仓库贡献证明。",
-  "browse": "浏览题库",
+  "title": "命题题库",
+  "browse": "跳至结果",
   "index": "题目索引",
   "filters": "题库筛选",
   "status": "证明状态",
@@ -35,7 +34,6 @@
   "lean": "Lean 陈述",
   "pinnedSource": "查看固定版本的 Lean 源文件",
   "sources": "来源与参考文献",
-  "participate": "参与证明",
   "contributeProof": "开始证明",
   "backToProblem": "返回题目",
   "agentHeading": "使用编程 Agent",
@@ -61,5 +59,7 @@
   "disprovedEmpty": "暂无已有验证否证的题目。",
   "disproofHistory": "已验证的否证",
   "pullRequest": "拉取请求",
-  "moreDisproofs": "更多否证提交"
+  "moreDisproofs": "更多否证提交",
+  "proposition": "命题",
+  "repositoryHeading": "题目仓库"
 }
