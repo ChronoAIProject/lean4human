@@ -23,7 +23,7 @@ const ANSWERS: [&str; 2] = [
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
 pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
-pub(crate) const UPDATE_CHECKER: &str = "53dd94610c76ff14611372fbc27fe2c0596305d7";
+pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -44,8 +44,8 @@ const PAPER_POLICIES: [PaperPolicy; 2] = [
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
-        proof_digest: "c8d86f83cd68a58dd4dd4d20a61ad4e4471575e575169e27478c0f586d41d5dc",
-        publish_digest: "2e05503a6befa45fda63b7792c469e0e00072abecd159d1588d19295339b3f61",
+        proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
+        publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
         allow_solution_updates: true,
     },
 ];
