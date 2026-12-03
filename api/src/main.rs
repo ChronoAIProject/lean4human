@@ -45,6 +45,21 @@ fn registered_locale(code: &str) -> Option<&'static str> {
         .map(|locale| locale.code.as_str())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocaleQuery {
+    locale: Option<String>,
+}
+
+impl LocaleQuery {
+    fn resolve(&self) -> Result<&'static str> {
+        match self.locale.as_deref() {
+            Some(code) => registered_locale(code).ok_or_else(|| invalid("invalid_problem_locale")),
+            None => Ok(&LOCALES.default_locale),
+        }
+    }
+}
+
 fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
     std::iter::once(locale)
         .chain((locale != LOCALES.default_locale).then_some(LOCALES.default_locale.as_str()))

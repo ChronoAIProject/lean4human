@@ -445,23 +445,14 @@ fn admin_filter() -> Document {
     doc! {"$or": [doc! {"stage": "draft"}, problem_ids::assigned_filter()]}
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreviewQuery {
-    locale: Option<String>,
-}
-
 async fn read(
     State(a): State<App>,
     h: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<PreviewQuery>,
+    Query(query): Query<LocaleQuery>,
 ) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET).await?;
-    let locale = match query.locale.as_deref() {
-        Some(code) => registered_locale(code).ok_or_else(|| invalid("invalid_problem_locale"))?,
-        None => &LOCALES.default_locale,
-    };
+    let locale = query.resolve()?;
     localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
 

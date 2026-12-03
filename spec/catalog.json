@@ -194,7 +194,7 @@
       "title": "Find and vote for hot problems",
       "behavior": "Visitors use the bilingual home page to find published Lean problems that the community wants solved. A signed-in NyxID account can vote once per problem.",
       "acceptance": [
-        "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Link each entry to its problem detail and offer access to the full catalog.",
+        "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Show titles in the selected language, falling back to English and then the original title. Link each entry to its problem detail and offer access to the full catalog.",
         "Use a same-origin NyxID browser session to record a vote. Concurrent submissions and retries by the same account count once. The home page reads the public total and restores the current account's voted state after a reload.",
         "Reject votes on unpublished or resolved problems. Proof and disproof continue to come from verified evidence."
       ],

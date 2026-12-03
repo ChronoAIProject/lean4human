@@ -9,8 +9,8 @@ const subject = 'Ada/甲'
 test('the public feed works without a session cookie and preserves its ranking', async () => {
   const signal = new AbortController().signal
   const problems = [row, { ...row, problemId: 'L4H-20261202-120103-FEDC-ThreeIsOdd', voteCount: 2 }]
-  assert.deepEqual(await readHotProblems(null, signal, async (url, init) => {
-    assert.equal(url, '/api/v1/problems/hot')
+  assert.deepEqual(await readHotProblems('zh', null, signal, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/hot?locale=zh')
     assert.equal(init?.signal, signal)
     assert.equal(init?.credentials, 'omit')
     assert.equal(init?.cache, 'no-store')
@@ -21,8 +21,8 @@ test('the public feed works without a session cookie and preserves its ranking',
 
 test('a signed-in feed is bound to the current account and exposes the recorded vote', async () => {
   const voted = { ...row, voted: true }
-  assert.deepEqual(await readHotProblems(subject, new AbortController().signal, async (url, init) => {
-    assert.equal(url, '/api/v1/problems/hot')
+  assert.deepEqual(await readHotProblems('en', subject, new AbortController().signal, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/hot?locale=en')
     assert.equal(init?.credentials, 'same-origin')
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
     return Response.json({ problems: [voted] })
@@ -33,7 +33,8 @@ test('an expired or changed browser account can still read public votes', async 
   const signal = new AbortController().signal
   for (const status of [401, 409]) {
     const credentials: Array<RequestCredentials | undefined> = []
-    const result = await readHotProblems(subject, signal, async (_, init) => {
+    const result = await readHotProblems('zh', subject, signal, async (url, init) => {
+      assert.equal(url, '/api/v1/problems/hot?locale=zh')
       credentials.push(init?.credentials)
       if (init?.credentials === 'same-origin') return new Response(null, { status })
       return Response.json({ problems: [row] })
@@ -46,7 +47,7 @@ test('an expired or changed browser account can still read public votes', async 
 test('the feed rejects invalid identifiers or inconsistent vote counts before rendering', async () => {
   const signal = new AbortController().signal
   for (const change of [{ problemId: '1' }, { voteCount: -1 }, { voteCount: 2.5 }, { voted: true, voteCount: 0 }]) {
-    await assert.rejects(readHotProblems(null, signal, async () => Response.json({ problems: [{ ...row, ...change }] })),
+    await assert.rejects(readHotProblems('zh', null, signal, async () => Response.json({ problems: [{ ...row, ...change }] })),
       /Unexpected hot problems response/)
   }
 })

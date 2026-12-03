@@ -198,7 +198,7 @@ impl Browse {
     }
 }
 
-fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
+pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
     let paths: Vec<Bson> = display_locales(locale)
         .map(|code| Bson::String(format!("$translations.{code}.{field}")))
         .chain(std::iter::once(original.into()))

@@ -1,4 +1,5 @@
 import { expectedSubjectHeader } from './account.ts'
+import type { Locale } from './locale.ts'
 import { CatalogError, validProblemId } from './problems.ts'
 
 export type HotProblem = {
@@ -20,9 +21,10 @@ function isHotProblem(row: Partial<HotProblem> | null): row is HotProblem {
 }
 
 export async function readHotProblems(
-  subject: string | null, signal: AbortSignal, request = fetch,
+  locale: Locale, subject: string | null, signal: AbortSignal, request = fetch,
 ): Promise<{ problems: HotProblem[]; requiresSignIn: boolean }> {
-  const read = (expectedSubject: string | null) => request(problems + '/hot', {
+  const url = problems + '/hot?' + new URLSearchParams({ locale })
+  const read = (expectedSubject: string | null) => request(url, {
     headers: { Accept: 'application/json', ...(expectedSubject === null ? {} : expectedSubjectHeader(expectedSubject)) },
     credentials: expectedSubject === null ? 'omit' : 'same-origin',
     cache: 'no-store',
