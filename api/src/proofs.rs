@@ -1280,6 +1280,14 @@ async fn merge_attempt(
             })?
     {
         if let Some(active) = active {
+            if active.get_str("base").ok() != Some(evidence.base.as_str())
+                || active.get_str("head").ok() != Some(evidence.head.as_str())
+                || active
+                    .get_str("reportedSha")
+                    .is_ok_and(|reported| reported != merge_commit_sha)
+            {
+                return Err(MERGE_UNKNOWN);
+            }
             release_proof_merge(
                 problems,
                 snapshot,
@@ -1292,10 +1300,6 @@ async fn merge_attempt(
     if active.is_some() {
         return Err(MERGE_UNKNOWN);
     }
-    attempt
-        .current_merge_candidate(&access, &evidence)
-        .await
-        .map_err(merge_check_error)?;
     let lock = ObjectId::new();
     let mut unlocked = snapshot.clone();
     unlocked.insert("proofMerge", doc! {"$exists": false});
@@ -1314,7 +1318,7 @@ async fn merge_attempt(
     {
         return Err(MERGE_LOCKED);
     }
-    // A competing request can finish after our first read and before the lock.
+    // Check the protected base only once the repository lock is held.
     if let Err(reason) = attempt.current_merge_candidate(&access, &evidence).await {
         release_proof_merge(problems, snapshot, lock).await?;
         return Err(merge_check_error(reason));
@@ -1325,7 +1329,15 @@ async fn merge_attempt(
             release_proof_merge(problems, snapshot, lock).await?;
             return Err(merge_check_error(reason));
         }
-        receipt::MergeRequest::Reported(commit) => Some(commit),
+        receipt::MergeRequest::Reported(commit) => {
+            let mut active = snapshot.clone();
+            active.insert("proofMerge.id", lock);
+            receipt_storage(
+                problems.update_one(active, doc! {"$set": {"proofMerge.reportedSha": &commit}}),
+            )
+            .await??;
+            Some(commit)
+        }
         receipt::MergeRequest::Unknown => None,
     };
     let merge_commit_sha = attempt
