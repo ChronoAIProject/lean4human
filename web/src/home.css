@@ -71,7 +71,7 @@
   .home-hero, .home-directory { grid-template-columns: minmax(0, 1fr); }
   .home-hero { padding-block: 27px; gap: 24px; }
   .home-introduction h1 { font-size: clamp(46px, 11vw, 62px); margin-block: 13px 10px; }
-  .home-introduction h1 em { display: inline; }
+  .home-introduction h1 em { display: inline-block; }
   .home-summary { font-size: 15px; }
   .home-catalog.primary-button { margin-top: 15px; }
   .home-graph { aspect-ratio: 2.25; }
