@@ -11,6 +11,7 @@ mod provisioning;
 mod publishing;
 mod replay;
 mod store;
+mod votes;
 
 use axum::{
     extract::State,
@@ -78,6 +79,7 @@ pub struct Application {
     pub problem_provisioner: provisioning::ProblemProvisioner,
     store: store::Store,
     public_problems: problems::PublicProblems,
+    problem_votes: votes::ProblemVotes,
     account_contributions: contributions::AccountContributions,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
@@ -148,6 +150,7 @@ impl Application {
             identity: identity::Verifier::new(env, &store.db, agent_service.as_ref())?,
             store,
             public_problems: problems::PublicProblems::default(),
+            problem_votes: votes::ProblemVotes::default(),
             account_contributions: contributions::AccountContributions::default(),
         }))
     }
@@ -162,6 +165,7 @@ fn router(app: App) -> Router {
         .merge(github::routes())
         .merge(discussions::routes())
         .merge(problems::routes())
+        .merge(votes::routes())
         .merge(publishing::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .merge(proofs::routes())

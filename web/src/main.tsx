@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, LibraryBig, UserRound } from 'lucide-react'
+import { ArrowUpRight, House, LibraryBig, UserRound } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
+import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Account } from './AccountPage'
 import { useBrowserAccount } from './useBrowserAccount'
@@ -22,7 +23,7 @@ import './styles.css'
 import './navigation.css'
 
 const languageKey = 'chrono-app:language'
-const pageIcons = { problems: LibraryBig, account: UserRound }
+const pageIcons = { home: House, problems: LibraryBig, account: UserRound }
 
 function readRoute() {
   let saved: string | null = null
@@ -41,7 +42,7 @@ function Application() {
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const title = t[page]
-  const account = useBrowserAccount(base?.assistant === true || page === 'account')
+  const account = useBrowserAccount(base?.assistant === true || page === 'account' || page === 'home')
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && base?.agentService)
@@ -120,7 +121,7 @@ function Application() {
     navigateTo(link.pathname + link.search + link.hash)
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
-      <a className="brand portal-brand" href={pageHref(locale, 'problems')} aria-label={t.home}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
+      <a className="brand portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
       <nav className="main-nav" aria-label={t.nav}>
         {portalPages.map(id => {
           const Icon = pageIcons[id]
@@ -133,7 +134,8 @@ function Application() {
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
       </div>
     </div></header>
-    {page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
+    {page === 'home' ? <HomePage locale={locale} account={account} />
+      : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
       : <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
     <footer className="footer"><span>Lean4Human</span><a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} /></a></footer>

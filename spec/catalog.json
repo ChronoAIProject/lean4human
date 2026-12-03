@@ -166,15 +166,15 @@
       "title": "Localize the website and repository guides",
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
-        "The catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "Home, catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
         "Use English for the default repository guides, including AGENTS.md and CLAUDE.md after setup. Link to their Simplified Chinese editions. Adding a language requires a registry entry and translated resources without application logic changes.",
-        "The website serves the catalog, including problem details, and the account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
+        "The website serves the home page, catalog, problem details and account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]
     },
     {
       "id": "lean4human/public-proof-catalog",
       "title": "Find a published Lean problem and its verified proof evidence",
-      "behavior": "Anonymous visitors land on a bilingual problem catalog and share permanent locale links keyed by the published proposition ID.",
+      "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
         "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
@@ -187,6 +187,19 @@
         "https://github.com/the-omega-institute/lean4human/issues/14",
         "https://github.com/the-omega-institute/lean4human/issues/15",
         "https://github.com/the-omega-institute/lean4human/issues/75"
+      ]
+    },
+    {
+      "id": "lean4human/hot-problem-voting",
+      "title": "Find and vote for hot problems",
+      "behavior": "Visitors use the bilingual home page to find published Lean problems that the community wants solved. A signed-in NyxID account can vote once per problem.",
+      "acceptance": [
+        "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Link each entry to its problem detail and offer access to the full catalog.",
+        "Use a same-origin NyxID browser session to record a vote. Concurrent submissions and retries by the same account count once. The home page reads the public total and restores the current account's voted state after a reload.",
+        "Reject votes on unpublished or resolved problems. Proof and disproof continue to come from verified evidence."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/76"
       ]
     },
     {

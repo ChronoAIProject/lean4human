@@ -1,0 +1,23 @@
+{
+  "title": "Hot problems",
+  "intro": "Vote for the Lean problems you most want solved. The problems with the most votes appear first.",
+  "catalog": "Browse all problems",
+  "signIn": "Sign in to vote",
+  "sessionError": "Could not check your sign-in status.",
+  "retry": "Try again",
+  "loading": "Loading hot problems…",
+  "loadError": "Could not load hot problems.",
+  "empty": "There are no open problems to vote on yet.",
+  "voteCountOne": "{count} vote",
+  "voteCountOther": "{count} votes",
+  "vote": "Vote",
+  "voted": "Voted",
+  "pending": "Voting…",
+  "voteFor": "Vote for {title}",
+  "votedFor": "Voted for {title}",
+  "voting": "Voting for {title}",
+  "voteSaved": "Your vote was recorded.",
+  "voteSignIn": "Sign in again to vote.",
+  "problemUnavailable": "This problem is no longer open for voting.",
+  "voteError": "Could not confirm your vote. You can try again."
+}

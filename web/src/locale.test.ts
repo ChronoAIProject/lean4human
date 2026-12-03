@@ -63,9 +63,11 @@ function catalogRoute(href: string) {
   return problemRoute(new URL(href, 'https://app.test'))
 }
 
-test('the catalog is the default and a canonical problem link survives a locale switch', () => {
+test('the homepage is the default and a canonical problem link survives a locale switch', () => {
   const root = new URL('https://app.test/')
-  assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'problems', suffix: '/problems' })
+  assert.deepEqual(resolveRoute(root, null), { locale: 'en', page: 'home', suffix: '/' })
+  assert.deepEqual(resolveRoute(new URL('/zh', root), 'en'), { locale: 'zh', page: 'home', suffix: '/' })
+  assert.equal(languageLocation(new URL('/en/?source=link', root), 'zh'), '/zh/?source=link')
   const problemId = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
   const detail = new URL(problemHref('en', problemId), root)
   const translated = new URL(languageLocation(detail, 'zh'), detail)
@@ -81,7 +83,7 @@ test('the catalog is the default and a canonical problem link survives a locale 
 test('both catalog entry points expose the same status filters and default to open problems', () => {
   assert.deepEqual(statusFilters, ['unproved', 'proved', 'disproved', 'all'])
   for (const [locale, other] of [['en', 'zh'], ['zh', 'en']] as const) {
-    const entry = new URL(`https://app.test/${locale}/`)
+    const entry = new URL(`https://app.test/${locale}/problems`)
     assert.deepEqual(resolveRoute(entry, other), { locale, page: 'problems', suffix: '/problems' })
     const initial = problemRoute(entry).filters
     assert.equal(initial.status, 'unproved')
