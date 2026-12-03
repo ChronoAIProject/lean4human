@@ -194,6 +194,7 @@
 .problem-math .katex { overflow-wrap: normal; }
 .problem-math .katex-display { overflow: auto hidden; padding-block: .22em; }
 .problem-math--wrap .katex-display > .katex { white-space: normal; text-align: start; }
+.problem-math--wrap .katex-newline { margin-block-start: .38em; }
 .problem-paper pre, .contribution-steps pre, .contribution-prompt {
   overflow: auto;
   padding: 10px 12px;
