@@ -213,6 +213,9 @@
 .problem-paper section + section { margin-top: 28px; padding-top: 26px; border-top: 1px solid var(--line); }
 .problem-paper h2, .problem-sidebar h2 { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; font-size: 20px; font-weight: 650; }
 .problem-paper p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.7; }
+.problem-math { overflow-x: auto; }
+.problem-math .katex { overflow-wrap: normal; }
+.problem-math .katex-display { overflow: auto hidden; padding-block: 0.2em; }
 .problem-paper pre {
   margin: 0 0 12px;
   padding: 18px;
