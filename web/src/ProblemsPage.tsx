@@ -254,6 +254,14 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
   const prompt = contributionPrompt(problem, t.promptIntroduction, t.promptInstructions)
+  const cloneCommands = [
+    'git clone YOUR_FORK_URL lean4human-proof',
+    'cd lean4human-proof',
+    'git remote add upstream ' + problem.repository.url,
+    'git fetch upstream',
+    'git remote set-head upstream --auto',
+    'git switch -c lean-proof upstream/HEAD',
+  ].join('\n')
   const promptField = useRef<HTMLTextAreaElement>(null)
   const [copyStatus, setCopyStatus] = useState('')
 
@@ -295,9 +303,9 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
           {t.repository}<ArrowUpRight size={15} aria-hidden="true" />
         </a>
         <ol className="contribution-steps">
-          <li>{t.cloneStep}<pre><code>git clone YOUR_FORK_URL</code></pre></li>
+          <li>{t.cloneStep}<pre><code>{cloneCommands}</code></pre></li>
           <li>{t.solutionStep} <code>{problem.target.proofPath}</code></li>
-          <li>{t.pullRequestStep}</li>
+          <li>{t.pushStep}<pre><code>git push -u origin lean-proof</code></pre><p>{t.pullRequestStep}</p></li>
         </ol>
       </section>
     </div>
