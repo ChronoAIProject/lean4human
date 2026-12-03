@@ -151,8 +151,12 @@ fn normalize_translations(translations: &mut Translations) -> Result<()> {
             *field = field.trim().to_owned();
         }
     }
-    translations.retain(|_, text| !(text.title.is_empty() && text.statement.is_empty()
-        && text.source.is_empty() && text.assumptions.is_empty()));
+    translations.retain(|_, text| {
+        !(text.title.is_empty()
+            && text.statement.is_empty()
+            && text.source.is_empty()
+            && text.assumptions.is_empty())
+    });
     Ok(())
 }
 
@@ -289,6 +293,10 @@ fn summary(row: &Document) -> Result<Value> {
 }
 
 fn view(row: Document) -> Result<Json<Value>> {
+    localized_view(row, &LOCALES.default_locale)
+}
+
+fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     let mut content = content(&row)?;
     let preview = if row.get_str("stage").ok() == Some("draft") {
@@ -306,7 +314,23 @@ fn view(row: Document) -> Result<Json<Value>> {
         None
     };
     value["problemIdPreview"] = json!(preview);
-    value["content"] = serde_json::to_value(content).map_err(|_| BAD_DATA)?;
+    let content = serde_json::to_value(content).map_err(|_| BAD_DATA)?;
+    let frozen = row.get_document("frozen").ok();
+    let mut preview = serde_json::Map::new();
+    for field in ["title", "statement", "source", "assumptions"] {
+        let translated =
+            display_locales(locale).find_map(|code| content["translations"][code][field].as_str());
+        let frozen_text = frozen
+            .filter(|_| field != "title")
+            .and_then(|input| input.get_str(field).ok());
+        let text = translated
+            .or(frozen_text)
+            .or_else(|| content[field].as_str())
+            .ok_or(BAD_DATA)?;
+        preview.insert(field.to_owned(), json!(text));
+    }
+    value["preview"] = Value::Object(preview);
+    value["content"] = content;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
     value["provisioning"] = row
         .get_document("provisioning")
@@ -421,9 +445,24 @@ fn admin_filter() -> Document {
     doc! {"$or": [doc! {"stage": "draft"}, problem_ids::assigned_filter()]}
 }
 
-async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewQuery {
+    locale: Option<String>,
+}
+
+async fn read(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<PreviewQuery>,
+) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET).await?;
-    view(load(&a, parse_id(&id)?).await?)
+    let locale = match query.locale.as_deref() {
+        Some(code) => registered_locale(code).ok_or_else(|| invalid("invalid_problem_locale"))?,
+        None => &LOCALES.default_locale,
+    };
+    localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
 
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {

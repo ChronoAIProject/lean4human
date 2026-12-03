@@ -1015,6 +1015,13 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         }
     };
     let mut first = make_problem(proved, "ready", "Preservation [v2]", VERIFIED_DIGEST);
+    first.insert(
+        "translations",
+        doc! {
+            "en": {"title": "Preservation theorem", "assumptions": "A is a finite set"},
+            "zh": {"title": "保持定理", "statement": "设 A 为集合。"},
+        },
+    );
     first.insert("subjects", vec!["Computing", "Physics"]);
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2"},
@@ -1168,7 +1175,38 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         .await
         .unwrap();
     let detail = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
-    assert_eq!(detail["title"], "Revised title");
+    assert_eq!(detail["title"], "Preservation theorem");
+    assert_eq!(detail["statement"], "Let A be …");
+    let chinese = expect(
+        &app,
+        M::GET,
+        &format!("{path}?locale=zh"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(chinese["title"], "保持定理");
+    assert_eq!(chinese["statement"], "设 A 为集合。");
+    assert_eq!(chinese["assumptions"], "A is a finite set");
+    assert_eq!(chinese["source"], "Research note");
+    for query in [
+        "locale=zh&locale=en",
+        "locale=unregistered",
+        "locale=zh.title",
+    ] {
+        for endpoint in [list, &path] {
+            expect(
+                &app,
+                M::GET,
+                &format!("{endpoint}?{query}"),
+                &headers,
+                Value::Null,
+                400,
+            )
+            .await;
+        }
+    }
     assert_eq!(detail["status"], "proved");
     assert_eq!(detail["proofs"].as_array().unwrap().len(), 1);
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);

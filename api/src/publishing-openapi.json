@@ -37,9 +37,11 @@
       "get": {
         "summary": "Open a saved problem",
         "operationId": "readAdminProblem",
+        "parameters": [{"in": "query", "name": "locale", "schema": {"type": "string"}, "description": "Site locale for the preview, default English. Each missing field falls back to English and then to the original text."}],
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
-          "200": {"description": "The current revision and editable content.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "400": {"description": "Invalid preview locale or query."},
+          "200": {"description": "The current revision, editable original and translations, and localized preview.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -111,7 +113,7 @@
     "/api/v1/admin/problems/{id}/metadata": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "patch": {
-        "summary": "Correct the title, subjects, and references of a published problem",
+        "summary": "Correct the title, translations, subjects and references of a published problem",
         "operationId": "editProblemMetadata",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
@@ -172,10 +174,27 @@
         "required": ["citation"],
         "additionalProperties": false
       },
+      "ProblemTranslation": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "maxLength": 320},
+          "statement": {"type": "string", "maxLength": 32768},
+          "source": {"type": "string", "maxLength": 8192},
+          "assumptions": {"type": "string", "maxLength": 32768}
+        },
+        "additionalProperties": false,
+        "description": "Translated display text. Each limit also applies to UTF-8 bytes. Fields containing only whitespace use the fallback text."
+      },
+      "ProblemTranslations": {
+        "type": "object",
+        "additionalProperties": {"$ref": "#/components/schemas/ProblemTranslation"},
+        "description": "Translations keyed by registered site locale, such as en and zh. Each field is optional."
+      },
       "ProblemDraftContent": {
         "type": "object",
         "properties": {
           "title": {"type": "string", "maxLength": 320},
+          "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads show a title-derived suggestion when available. Send null or omit to derive it from the title. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
           "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Empty is accepted."},
@@ -199,6 +218,7 @@
         "type": "object",
         "properties": {
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990},
+          "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves the saved set."},
           "title": {"type": "string", "maxLength": 320},
           "subjects": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
@@ -228,12 +248,13 @@
           "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
+          "preview": {"allOf": [{"$ref": "#/components/schemas/ProblemTranslation"}], "required": ["title", "statement", "source", "assumptions"], "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},
           "publishedRevision": {"type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "The originally published revision, when assigned."},
           "provisioning": {"$ref": "#/components/schemas/AdminProblemProvisioning"},
           "repository": {"$ref": "#/components/schemas/AdminProblemRepository"},
           "error": {"type": "string", "const": "provisioning_unavailable"}
         },
-        "required": ["id", "revision", "problemId", "problemIdPreview", "stage", "title", "content", "publishedRevision", "provisioning", "repository"],
+        "required": ["id", "revision", "problemId", "problemIdPreview", "stage", "title", "content", "preview", "publishedRevision", "provisioning", "repository"],
         "additionalProperties": false
       },
       "AdminProblemPartial": {

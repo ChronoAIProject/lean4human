@@ -198,10 +198,6 @@ impl Browse {
     }
 }
 
-fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
-    std::iter::once(locale).chain((locale != LOCALES.default_locale).then_some(LOCALES.default_locale.as_str()))
-}
-
 fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
     let paths: Vec<Bson> = display_locales(locale)
         .map(|code| Bson::String(format!("$translations.{code}.{field}")))

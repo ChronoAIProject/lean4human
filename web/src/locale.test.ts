@@ -117,8 +117,8 @@ test('catalog list and detail accept the initial status and both terminal outcom
     const summary = { problemId: detail.problemId, title: detail.title, subjects: detail.subjects, status }
     const page = { problems: [summary], nextBefore: null, previousAfter: null }
     const filters = catalogRoute(catalogHref('en', { status, q: '', subjects: [] })).filters
-    assert.deepEqual(await browseProblems(filters, signal, async () => Response.json(page)), page)
-    assert.deepEqual(await readProblem(detail.problemId, signal, undefined, async () => Response.json(detail)), detail)
+    assert.deepEqual(await browseProblems('en', filters, signal, async () => Response.json(page)), page)
+    assert.deepEqual(await readProblem('en', detail.problemId, signal, undefined, async () => Response.json(detail)), detail)
   }
 })
 
@@ -128,9 +128,30 @@ test('catalog list and detail reject unsupported verdicts before rendering', asy
   const summary = { problemId: problem.problemId, title: problem.title, subjects: problem.subjects, status: problem.status }
   for (const status of ['conflicting', 'all', undefined]) {
     const page = { problems: [summary, { ...summary, status }], nextBefore: null, previousAfter: null }
-    await assert.rejects(browseProblems(filters, signal, async () => Response.json(page)), /unsupported proof status/)
-    await assert.rejects(readProblem(problem.problemId, signal, undefined,
+    await assert.rejects(browseProblems('en', filters, signal, async () => Response.json(page)), /unsupported proof status/)
+    await assert.rejects(readProblem('en', problem.problemId, signal, undefined,
       async () => Response.json({ ...problem, status })), /unsupported proof status/)
+  }
+})
+
+test('problem detail and evidence pages fetch the selected language for the same identifier', async () => {
+  const signal = new AbortController().signal
+  const origin = new URL(problemHref('en', problem.problemId), 'https://app.test')
+  for (const [language, cursors] of [
+    ['en', undefined], ['zh', undefined], ['zh', { proofBefore: 'a'.repeat(40) }], ['zh', { disproofBefore: 'b'.repeat(40) }],
+  ] as const) {
+    const url = new URL(languageLocation(origin, language), origin)
+    const { locale } = resolveRoute(url, null)
+    const { identifier } = problemRoute(url)
+    assert.equal(identifier, problem.problemId)
+    const response = { ...problem, title: language === 'zh' ? '二是偶数' : problem.title }
+    const detail = await readProblem(locale, identifier, signal, cursors, async input => {
+      const requested = new URL(String(input), origin)
+      assert.equal(requested.pathname, '/api/v1/problems/' + problem.problemId)
+      assert.deepEqual(Object.fromEntries(requested.searchParams), { locale: language, ...cursors })
+      return Response.json(response)
+    })
+    assert.deepEqual(detail, response)
   }
 })
 
@@ -161,11 +182,11 @@ test('catalog search sends each subject once and preserves the exact search iden
   assert.equal(localized.hash, '')
   const controller = new AbortController()
   const request: typeof fetch = async (url, options) => {
-    assert.equal(url, '/api/v1/problems?status=all&q=L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo&subject=Physics&subject=Statistics&before=L4H-20261202-120103-FEDCBA-AnotherStatement')
+    assert.equal(url, '/api/v1/problems?locale=zh&status=all&q=L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo&subject=Physics&subject=Statistics&before=L4H-20261202-120103-FEDCBA-AnotherStatement')
     assert.equal(options?.signal, controller.signal)
     return Response.json({ problems: [], nextBefore: null, previousAfter: null })
   }
-  assert.deepEqual(await browseProblems(problemRoute(localized).filters, controller.signal, request),
+  assert.deepEqual(await browseProblems(resolveRoute(localized, 'en').locale, problemRoute(localized).filters, controller.signal, request),
     { problems: [], nextBefore: null, previousAfter: null })
 })
 
@@ -190,7 +211,7 @@ test('published subject links and the picker send complete long names', async ()
       assert.equal(options?.signal, signal)
       return Response.json({ problems: [], nextBefore: null, previousAfter: null })
     }
-    await browseProblems(catalogRoute(href).filters, signal, request)
+    await browseProblems('en', catalogRoute(href).filters, signal, request)
   }
 
   const legacyName = '🧮'.repeat(80)

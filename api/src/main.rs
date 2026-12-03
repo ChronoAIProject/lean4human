@@ -37,7 +37,16 @@ static LOCALES: std::sync::LazyLock<LocaleRegistry> = std::sync::LazyLock::new(|
 });
 
 fn registered_locale(code: &str) -> Option<&'static str> {
-    LOCALES.locales.iter().find(|locale| locale.code == code).map(|locale| locale.code.as_str())
+    LOCALES
+        .locales
+        .iter()
+        .find(|locale| locale.code == code)
+        .map(|locale| locale.code.as_str())
+}
+
+fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(locale)
+        .chain((locale != LOCALES.default_locale).then_some(LOCALES.default_locale.as_str()))
 }
 
 type Settings = HashMap<String, String>;

@@ -82,8 +82,9 @@ export function problemRoute(url: URL) {
   return { rawIdentifier, identifier: canonicalId(rawIdentifier), filters }
 }
 
-function filterQuery(filters: ProblemFilters) {
+function filterQuery(filters: ProblemFilters, locale?: Locale) {
   const params = new URLSearchParams()
+  if (locale) params.set('locale', locale)
   if (filters.status !== 'unproved') params.set('status', filters.status)
   if (filters.q) params.set('q', filters.q)
   for (const subject of filters.subjects) params.append('subject', subject)
@@ -131,17 +132,17 @@ function validateProofStatus(status: unknown) {
   }
 }
 
-export async function browseProblems(filters: ProblemFilters, signal: AbortSignal, request = fetch) {
-  const page = await get<ProblemPage>(endpoint + filterQuery(filters), signal, request)
+export async function browseProblems(locale: Locale, filters: ProblemFilters, signal: AbortSignal, request = fetch) {
+  const page = await get<ProblemPage>(endpoint + filterQuery(filters, locale), signal, request)
   for (const problem of page.problems) validateProofStatus(problem?.status)
   return page
 }
 
 export async function readProblem(
-  identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
+  locale: Locale, identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
 ) {
-  const query = cursors ? '?' + new URLSearchParams(cursors) : ''
-  const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + query, signal, request)
+  const query = new URLSearchParams({ locale, ...cursors })
+  const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + '?' + query, signal, request)
   validateProofStatus(problem?.status)
   return problem
 }

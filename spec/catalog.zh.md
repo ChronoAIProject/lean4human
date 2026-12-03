@@ -146,7 +146,8 @@
 - 各学科共用命题仓名格式。首次发布时，服务端从草稿 ObjectId 生成 UTC 日期时间与至少四位的十六进制短尾码，冻结英文命题短句和完整题号。发生碰撞时原子延长尾码。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。公开查询仅接受正式题号。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
 - 学科按独立标签保存，可直接录入新标签。来源可用原创说明或自由文本。结构化文献可保存书目信息、DOI、带版本的 arXiv ID、公开链接和原文位置。
-- 已编号命题可按当前版本修正显示题名、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
+- 管理员可按站点登记的语言保存题名、陈述、假设和来源的译文，并按所选语言预览已保存草稿。
+- 已编号命题可按当前版本修正显示题名、译文、学科和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
 - 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用正式题号原样建仓，并保留 `frozen` 供初始化使用。
 - 发布 API 返回建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户先持久保存签名完成事件并确认收件，随后独立核验证据，不受回调截止时间限制。服务重启后继续未完成的核验，证据通过后才登记就绪。管理员仍可主动恢复。
@@ -156,5 +157,6 @@
 `lean4human/public-proof-catalog`
 
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，选一个或多个学科，按证明状态和分页浏览。默认展示待证明题，只有已就绪的题可被访问。
-- 访客可分享带语言和题号的永久链接。详情显示冻结的题目原文、假设、完整 Lean 陈述和自由文本来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件及默认分支的证明提交入口。
+- 题库默认显示英文。每个缺译字段回退到英文，再回退到原文。搜索可匹配所选语言、英文或原文标题中的文字，以及完整题号。[多语言题目 #75](https://github.com/the-omega-institute/lean4human/issues/75)
+- 访客可分享带语言和题号的永久链接。详情显示题面、假设、冻结的 Lean 陈述和来源，以及当前学科、引文和原文定位，并链接仓库及固定提交中的目标文件及默认分支的证明提交入口。
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
