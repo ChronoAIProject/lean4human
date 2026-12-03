@@ -13,11 +13,28 @@ export type ProblemFilters = {
   after?: string
 }
 
-type Summary = {
+type SubjectFields = {
+  subjects: string[]
+  subjectKeys: string[]
+}
+
+export function subjectOptions({ subjects, subjectKeys }: SubjectFields) {
+  const repeated = new Set<string>()
+  const seen = new Set<string>()
+  for (const subject of subjects) {
+    if (seen.has(subject)) repeated.add(subject)
+    seen.add(subject)
+  }
+  return subjectKeys.map((key, index) => {
+    const label = subjects[index]
+    return { key, label: repeated.has(label) ? label + ' (' + key + ')' : label }
+  })
+}
+
+type Summary = SubjectFields & {
   problemId: string
   title: string
   status: ProofStatus
-  subjects: string[]
 }
 
 export type ProblemPage = {
@@ -135,21 +152,14 @@ export function contributionHref(locale: Locale, identifier: string) {
   return problemHref(locale, identifier) + contributionSuffix
 }
 
-export function contributionPrompt(problem: ProblemDetail, introduction: string, instructions: string) {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>) {
   const { problemId, repository, target } = problem
-  return [
-    introduction,
-    '',
-    'Problem: ' + problemId,
-    'Repository: ' + repository.url,
-    'Target ID: ' + target.id,
-    'Baseline commit: ' + target.baselineSha,
-    'Pinned target: ' + repository.sourceUrl,
-    'Target file: ' + target.sourcePath,
-    'Solution file: ' + target.proofPath,
-    '',
-    instructions,
-  ].join('\n')
+  const values: Record<string, string> = {
+    problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
+    sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
+  }
+  const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
+  return [copy.promptIntroduction, fields, copy.promptInstructions].join('\n\n')
 }
 
 export class CatalogError extends Error {
@@ -188,6 +198,8 @@ export async function readProblem(
   return problem
 }
 
-export function readSubjects(signal: AbortSignal, request = fetch) {
-  return get<{ subjects: string[] }>(endpoint + '/subjects', signal, request)
+export async function readSubjects(locale: Locale, selected: string[], signal: AbortSignal, request = fetch) {
+  const query = new URLSearchParams({ locale })
+  for (const key of selected) query.append('subject', key)
+  return subjectOptions(await get<SubjectFields>(endpoint + '/subjects?' + query, signal, request))
 }

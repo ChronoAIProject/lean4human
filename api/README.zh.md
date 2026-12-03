@@ -129,6 +129,10 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、学科、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
+新增学科时，在 `subjects` 中填写稳定的英文名称，如 `Physics`。在 `translations.zh` 中加入 `"subjects": [{"key": "Physics", "label": "物理学"}]`，即可显示中文学科名。旧学科若以「物理学」为键，可保留该键，在 `translations.en` 中补上英文名。每条文献可单独填写译文，例如 `{"citation": "Motion", "locator": "Chapter 2", "translations": {"zh": {"citation": "运动", "locator": "第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
+
+题库、详情、热门榜单和学科目录中的 `subjects` 返回显示名称，`subjectKeys` 按相同顺序返回筛选键。筛选或分享链接时，每个所选键使用一个 `subject` 查询参数。通过 `GET /api/v1/problems/subjects?locale=zh&subject=Physics`，可以在学科建议中读回已选名称。账户贡献接口也接受 `locale` 来选择题名语言。
+
 公开列表和详情也接受 `locale`，默认英文。每个字段依次取所选语言、英文和原文。例如 `GET /api/v1/problems?locale=zh&q=偶数` 按题名搜索并返回中文结果。两种语言共用题号、Lean 输入与证明记录。
 
 发布 API 接收两种 Lean 输入格式。封闭命题模式（`leanInputKind: "proposition"`）接受 `∀ n : Nat, n + 0 = n` 等 Prop 表达式。门户在表达式前加上 `import Mathlib\n\ndef wishpool_target_prop : Prop := (\n`，在末尾附加 `\n)\n`，生成确定的 `Target.lean`。完整文件模式（`leanInputKind: "file"`）接收完整 UTF-8 文件，包含 Mathlib 导入、允许的定义及 `def wishpool_target_prop : Prop := ...`。已有输入和省略 `leanInputKind` 的 API 请求均使用完整文件模式。原始输入及格式随发布版本冻结。

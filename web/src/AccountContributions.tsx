@@ -10,30 +10,30 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
 }) {
   const copy = messages(locale, 'account')
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
-  const [page, setPage] = useState<ContributionPage | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [result, setResult] = useState<{ locale: Locale; page: ContributionPage | null } | null>(null)
+  const page = result?.locale === locale ? result.page : null
+  const failed = result?.locale === locale && result.page === null
   const [attempt, setAttempt] = useState(0)
   const cursor = cursors.at(-1)
   const next = page?.nextCursor
 
   useEffect(() => {
     const controller = new AbortController()
-    void readContributions(subject, githubId, { cursor, signal: controller.signal }).then(result => {
-      if (!controller.signal.aborted) setPage(result)
+    void readContributions(subject, githubId, { locale, cursor, signal: controller.signal }).then(page => {
+      if (!controller.signal.aborted) setResult({ locale, page })
     }).catch(cause => {
       if (controller.signal.aborted) return
       if (cause instanceof Error && cause.message === 'github_binding_changed') {
         bindingChanged()
       } else {
-        setFailed(true)
+        setResult({ locale, page: null })
       }
     })
     return () => controller.abort()
-  }, [subject, githubId, cursor, attempt, bindingChanged])
+  }, [subject, githubId, locale, cursor, attempt, bindingChanged])
 
   function goTo(nextCursors: (string | undefined)[]) {
-    setPage(null)
-    setFailed(false)
+    setResult(null)
     setCursors(nextCursors)
   }
 
@@ -42,7 +42,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
     <div className="account-body">
       {failed ? <>
         <p role="alert">{copy.contributionsError}</p>
-        <button className="secondary-button" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>
+        <button className="secondary-button" onClick={() => { setResult(null); setAttempt(value => value + 1) }}>
           {copy.contributionsRetry}
         </button>
       </> : !page ? <p role="status">{copy.contributionsLoading}</p>

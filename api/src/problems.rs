@@ -114,6 +114,19 @@ fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::P
     Ok(url::form_urlencoded::parse(raw.as_bytes()))
 }
 
+fn push_subject(subjects: &mut Vec<String>, value: &str) -> Result<()> {
+    let subject = value.trim();
+    if subject.is_empty()
+        || subjects.len() == 8
+        || (subject.len() > MAX_SUBJECT_BYTES && subject.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
+        || subject.chars().any(char::is_control)
+    {
+        return Err(INVALID_QUERY);
+    }
+    subjects.push(subject.to_owned());
+    Ok(())
+}
+
 impl Browse {
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
@@ -142,18 +155,7 @@ impl Browse {
                 }
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
-                "subject" => {
-                    let subject = value.trim();
-                    if subject.is_empty()
-                        || browse.subjects.len() == 8
-                        || (subject.len() > MAX_SUBJECT_BYTES
-                            && subject.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
-                        || subject.chars().any(char::is_control)
-                    {
-                        return Err(INVALID_QUERY);
-                    }
-                    browse.subjects.push(subject.to_owned());
-                }
+                "subject" => push_subject(&mut browse.subjects, &value)?,
                 "before" | "after" if crate::problem_ids::valid(&value) => {
                     let cursor = if key == "before" {
                         &mut browse.before
@@ -206,6 +208,27 @@ pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -
     doc! {"$ifNull": paths}.into()
 }
 
+// A subject is an exact string value. Even keys containing dots or dollar signs are data.
+fn subject_translation(locale: &str, key: &str) -> Document {
+    let entries = format!("$translations.{locale}.subjects");
+    doc! {"$let": {
+        "vars": {"entry": {"$arrayElemAt": [{"$filter": {
+            "input": entries, "as": "entry", "cond": {"$eq": ["$$entry.key", key]}
+        }}, 0]}},
+        "in": "$$entry.label"
+    }}
+}
+
+pub(crate) fn translated_subjects(locale: &str) -> Document {
+    let labels: Vec<Bson> = display_locales(locale)
+        .map(|code| Bson::Document(subject_translation(code, "$$key")))
+        .chain(std::iter::once(Bson::from("$$key")))
+        .collect();
+    doc! {"$map": {
+        "input": {"$ifNull": ["$subjects", []]}, "as": "key", "in": {"$ifNull": labels}
+    }}
+}
+
 fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
@@ -231,8 +254,8 @@ pub(crate) fn ready() -> Document {
 struct SummaryRow {
     problem_id: String,
     title: String,
-    #[serde(default)]
-    subjects: Vec<String>,
+    #[serde(flatten)]
+    subjects: Subjects,
     status: ProofStatus,
 }
 
@@ -242,7 +265,8 @@ struct ProblemSummary {
     /// Permanent, exact-case proposition identifier.
     problem_id: String,
     title: String,
-    subjects: Vec<String>,
+    #[serde(flatten)]
+    subjects: Subjects,
     status: ProofStatus,
 }
 
@@ -280,7 +304,7 @@ struct ProblemPage {
         ("locale" = Option<String>, Query, description = "Registered site language for display and translated title search. Defaults to English. Missing fields use English, then original text."),
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
-        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated subject names, matched by union. Each name can be up to 192 UTF-8 bytes or 80 Unicode characters."),
+        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("before" = Option<String>, Query, description = "Canonical problemId for the next page. Use with the same filters"),
         ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
@@ -316,7 +340,10 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         pipeline.extend([doc! {"$match": {"status": status}}, limit]);
     }
     pipeline.push(
-        doc! {"$project": {"_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"), "subjects": 1, "status": 1}},
+        doc! {"$project": {
+            "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
+            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "status": 1
+        }},
     );
     let mut rows: Vec<SummaryRow> = collection
         .aggregate(pipeline)
@@ -357,49 +384,83 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Subjects {
+    /// Display labels in the requested locale, in the same order as subjectKeys.
     subjects: Vec<String>,
+    /// Stable original names to pass as subject filters in any language.
+    subject_keys: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct SubjectRow {
     #[serde(rename = "_id")]
-    name: String,
+    key: String,
+    label: String,
 }
 
-/// List up to 100 subject names used by published problems.
+/// List up to 100 subject keys used by published problems and their localized labels.
 #[utoipa::path(get, path = "/api/v1/problems/subjects", operation_id = "listProofSubjects",
-    responses((status = 200, body = Subjects), (status = 503, description = "Catalog unavailable"))
+    params(
+        ("locale" = Option<String>, Query, description = "Registered display language. Defaults to English."),
+        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Include up to eight selected stable keys before filling the remaining options.")
+    ),
+    responses((status = 200, body = Subjects), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-async fn subjects(State(app): State<App>) -> Result<Json<Subjects>> {
+async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
+    let mut locale = None;
+    let mut selected = Vec::new();
+    for (key, value) in params(raw.as_deref(), MAX_BROWSE_QUERY_BYTES)? {
+        match key.as_ref() {
+            "locale" if locale.is_none() => {
+                locale = Some(registered_locale(&value).ok_or(INVALID_QUERY)?)
+            }
+            "subject" => push_subject(&mut selected, &value)?,
+            _ => return Err(INVALID_QUERY),
+        }
+    }
+    // Any ready problem can supply a label for its key. Prefer the requested language
+    // across all of them, then English. Within one language choose a deterministic label.
+    let mut group = doc! {"_id": "$subjects"};
+    let mut labels = Vec::new();
+    for code in display_locales(locale.unwrap_or(&LOCALES.default_locale)) {
+        let field = format!("label_{code}");
+        labels.push(format!("${field}"));
+        group.insert(field, doc! {"$max": subject_translation(code, "$subjects")});
+    }
+    labels.push("$_id".to_owned());
     let collection = app.public_problems.collection(&app.store.db).await?;
     let pipeline = [
-        doc! { "$match": ready() },
-        doc! { "$unwind": "$subjects" },
-        doc! { "$match": { "subjects": { "$type": "string", "$ne": "" } } },
-        doc! { "$group": { "_id": "$subjects" } },
-        doc! { "$sort": { "_id": 1 } },
-        doc! { "$limit": 100 },
+        doc! {"$match": ready()},
+        doc! {"$unwind": "$subjects"},
+        doc! {"$match": {"subjects": {"$type": "string", "$ne": ""}}},
+        doc! {"$group": group},
+        doc! {"$project": {"label": {"$ifNull": labels}, "selected": {"$in": ["$_id", {"$literal": selected}]}}},
+        doc! {"$sort": {"selected": -1, "_id": 1}},
+        doc! {"$limit": 100},
     ];
     let rows: Vec<SubjectRow> = collection
         .aggregate(pipeline)
         .with_type()
+        .collation(catalog_collation())
         .max_time(MAX_TIME)
         .await?
         .try_collect()
         .await?;
+    let (subject_keys, subjects) = rows.into_iter().map(|row| (row.key, row.label)).unzip();
     Ok(Json(Subjects {
-        subjects: rows.into_iter().map(|row| row.name).collect(),
+        subject_keys,
+        subjects,
     }))
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
-struct Reference {
-    citation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    locator: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Reference {
+    pub(crate) citation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -443,10 +504,10 @@ struct DetailRow {
     source: String,
     assumptions: String,
     lean_statement: String,
+    #[serde(flatten)]
+    subjects: Subjects,
     #[serde(default)]
-    subjects: Vec<String>,
-    #[serde(default)]
-    references: Vec<Reference>,
+    references: Vec<publishing::Reference>,
     repository: RepositoryRow,
     target: Target,
     verdict: Option<ProofVerdict>,
@@ -471,7 +532,8 @@ struct ProblemDetail {
     source: String,
     assumptions: String,
     lean_statement: String,
-    subjects: Vec<String>,
+    #[serde(flatten)]
+    subjects: Subjects,
     references: Vec<Reference>,
     repository: Repository,
     target: Target,
@@ -654,7 +716,7 @@ async fn detail(
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-                "subjects": 1, "references": 1,
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
                 "verdict": decision_verdict()
             }},
@@ -726,7 +788,8 @@ async fn detail(
     let references = row
         .references
         .into_iter()
-        .map(|mut reference| {
+        .map(|reference| {
+            let mut reference = reference.localized(locale);
             reference.url = reference
                 .url
                 .as_deref()

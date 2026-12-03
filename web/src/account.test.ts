@@ -99,8 +99,8 @@ test('contribution pages use the signed-in browser session and the returned curs
   const signal = new AbortController().signal
   const data = { githubId, contributions: [proof], nextCursor: '9007199254740995:42' }
   assert.deepEqual(await readContributions('Ada/甲', githubId, {
-    cursor: '800:9', signal, request: async (url, init) => {
-      assert.equal(url, '/api/v1/account/contributions?cursor=800%3A9')
+    locale: 'zh', cursor: '800:9', signal, request: async (url, init) => {
+      assert.equal(url, '/api/v1/account/contributions?locale=zh&cursor=800%3A9')
       assert.equal(init?.credentials, 'same-origin')
       assert.equal(init?.cache, 'no-store')
       assert.equal(init?.signal, signal)
@@ -113,7 +113,7 @@ test('contribution pages use the signed-in browser session and the returned curs
 })
 
 test('a stale binding or malformed positive proof cannot reach the account UI', async () => {
-  const read = (data: unknown) => readContributions('ada', githubId, { request: async () => Response.json(data) })
+  const read = (data: unknown) => readContributions('ada', githubId, { locale: 'en', request: async () => Response.json(data) })
   for (const identity of [null, '777']) {
     await assert.rejects(read({ githubId: identity, contributions: [], nextCursor: null }), /github_binding_changed/)
   }
@@ -130,6 +130,6 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
     await assert.rejects(read({ githubId, contributions: [contribution], nextCursor: null }), /Unexpected contribution/)
   }
   await assert.rejects(readContributions('ada', githubId, {
-    request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
+    locale: 'en', request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
   }), /401/)
 })

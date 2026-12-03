@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemFormula, problemHref, problemRoute, readProblem, statusFilters } from './problems.ts'
+import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters } from './problems.ts'
+import enProblems from './messages/en/problems.json' with { type: 'json' }
+import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -101,7 +103,7 @@ test('both catalog entry points expose the same status filters and default to op
 
 const problem: ProblemDetail = {
   problemId: 'L4H-20261202-120102-ABCD-TwoIsEven',
-  title: 'Two is even', status: 'unproved', subjects: ['Arithmetic'],
+  title: 'Two is even', status: 'unproved', subjects: ['Arithmetic'], subjectKeys: ['算术'],
   statement: 'Two is even.', source: '', assumptions: '', leanStatement: 'Even (2 : Nat)', references: [],
   repository: {
     id: '42', url: 'https://github.com/example/two-is-even',
@@ -144,14 +146,40 @@ test('contribution links preserve their problem and page when switching language
   assert.equal(catalogRoute(contributionHref('en', 'L4H-000001')).identifier, undefined)
 })
 
-test('the agent prompt identifies the exact target and uses the registered solution path', () => {
-  const prompt = contributionPrompt(problem, 'Work locally.', 'Run the repository checks.')
-  for (const value of [problem.problemId, problem.repository.url, problem.repository.sourceUrl,
-    problem.target.id, problem.target.baselineSha, problem.target.sourcePath, problem.target.proofPath]) {
-    assert.ok(prompt.includes(value), value)
+test('the copied prompt uses the selected language for every field and preserves the target values', () => {
+  const values = [problem.problemId, problem.repository.url, problem.target.id, problem.target.baselineSha,
+    problem.repository.sourceUrl, problem.target.sourcePath, problem.target.proofPath]
+  for (const [copy, labels] of [
+    [enProblems, ['Problem: ', 'Repository: ', 'Target ID: ', 'Baseline commit: ', 'Pinned target: ', 'Target file: ', 'Solution file: ']],
+    [zhProblems, ['题号：', '仓库：', '目标标识：', '基线提交：', '固定目标：', '目标文件：', '解答文件：']],
+  ] as const) {
+    assert.equal(contributionPrompt(problem, copy), [
+      copy.promptIntroduction, '', ...labels.map((label, index) => label + values[index]), '', copy.promptInstructions,
+    ].join('\n'))
   }
-  assert.ok(prompt.startsWith('Work locally.'))
-  assert.ok(prompt.endsWith('Run the repository checks.'))
+})
+
+test('localized subject choices distinguish equal labels and keep filter keys across language changes', async () => {
+  const signal = new AbortController().signal
+  const keys = ['数论', 'arithmetic', 'legacy.$1']
+  const selected = keys.slice(1)
+  const origin = new URL('https://app.test/')
+  const available = await readSubjects('en', selected, signal, async (url, init) => {
+    const request = new URL(String(url), origin)
+    assert.equal(request.pathname, '/api/v1/problems/subjects')
+    assert.equal(request.searchParams.get('locale'), 'en')
+    assert.deepEqual(request.searchParams.getAll('subject'), selected)
+    assert.equal(init?.signal, signal)
+    return Response.json({ subjects: ['Number theory', 'Number theory', 'Older classification'], subjectKeys: keys })
+  })
+  assert.deepEqual(available.map(option => option.label), [
+    'Number theory (数论)', 'Number theory (arithmetic)', 'Older classification',
+  ])
+  for (const [index, option] of available.entries()) {
+    const href = addSubjectFilter('en', catalogRoute('/en/problems').filters, option.key)!
+    const translated = new URL(languageLocation(new URL(href, origin), 'zh'), origin)
+    assert.deepEqual(problemRoute(translated).filters.subjects, [keys[index]])
+  }
 })
 
 test('catalog list and detail accept the initial status and both terminal outcomes', async () => {

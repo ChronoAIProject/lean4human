@@ -9,7 +9,7 @@ import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addSubjectFilter, browseProblems, CatalogError, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, maxSubjectFilters,
-  problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters,
+  problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters, subjectOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
 import './problems.css'
@@ -48,15 +48,6 @@ export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
 
 function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
-  const [available, setAvailable] = useState<string[]>([])
-  useEffect(() => {
-    const request = new AbortController()
-    void readSubjects(request.signal).then(
-      data => { if (!request.signal.aborted) setAvailable(data.subjects) },
-      () => { /* Exact subject entry remains available. */ },
-    )
-    return () => request.abort()
-  }, [])
   const start = { ...filters, before: undefined, after: undefined }
   const activeQuery = catalogHref(locale, filters)
   return <main className="problem-index catalog-frame">
@@ -78,7 +69,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
           })}
         </nav>
       </div>
-      <SubjectPicker key={JSON.stringify(filters.subjects)} locale={locale} filters={start} available={available} />
+      <SubjectPicker key={JSON.stringify([locale, filters.subjects])} locale={locale} filters={start} />
     </aside>
     <section className="catalog-results" id="catalog-results" tabIndex={-1} aria-label={t.index}>
       <CatalogResults key={activeQuery} locale={locale} filters={filters} />
@@ -101,31 +92,44 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
   </form>
 }
 
-function SubjectPicker({ locale, filters, available }: {
-  locale: Locale; filters: ProblemFilters; available: string[]
-}) {
+function SubjectPicker({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
+  const [load] = useState(() => (signal: AbortSignal) => readSubjects(locale, filters.subjects, signal))
+  const { result } = useCatalogRequest(load)
+  const available = result && 'data' in result ? result.data : []
+  const [selection, setSelection] = useState('')
   const [subject, setSubject] = useState('')
-  const href = addSubjectFilter(locale, filters, subject)
+  const manual = !available.length || selection === 'manual'
+  const key = manual ? subject : selection.slice('key:'.length)
+  const href = addSubjectFilter(locale, filters, key)
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (href) navigateTo(href)
   }
   return <div className="catalog-subjects">
-    <h2><label htmlFor="catalog-subject">{t.subjects}</label></h2>
+    <h2 id="catalog-subject-heading">{t.subjects}</h2>
     {filters.subjects.length < maxSubjectFilters && <form className="catalog-subject-form" onSubmit={add}>
-      <input id="catalog-subject" list="catalog-subject-options" placeholder={t.subjectHint}
-        maxLength={maxSubjectBytes} value={subject} onChange={event => setSubject(event.target.value)} />
-      <datalist id="catalog-subject-options">
-        {available.filter(name => !filters.subjects.includes(name)).map(name => <option key={name} value={name} />)}
-      </datalist>
+      <div className="catalog-subject-control">
+        {available.length > 0 && <select aria-labelledby="catalog-subject-heading" value={selection}
+          onChange={event => setSelection(event.target.value)}>
+          <option value="" disabled>{t.subjectHint}</option>
+          {available.filter(({ key }) => !filters.subjects.includes(key)).map(({ key, label }) =>
+            <option key={key} value={'key:' + key}>{label}</option>)}
+          <option value="manual">{t.subjectExact}</option>
+        </select>}
+        {manual && <input aria-label={t.subjectExact} placeholder={t.subjectHint} maxLength={maxSubjectBytes}
+          value={subject} onChange={event => { setSubject(event.target.value); setSelection('manual') }} />}
+      </div>
       <button type="submit" disabled={!href}>{t.add}</button>
     </form>}
     {filters.subjects.length > 0 && <ul className="catalog-tags">
-      {filters.subjects.map(name => <li key={name}><a
-        aria-label={t.remove.replace('{subject}', name)}
-        href={catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== name) })}
-      >{name}<X size={12} aria-hidden="true" /></a></li>)}
+      {filters.subjects.map(key => {
+        const label = available.find(option => option.key === key)?.label ?? key
+        return <li key={key}><a aria-label={t.remove.replace('{subject}', () => label)}
+          href={catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== key) })}>
+          {label}<X size={12} aria-hidden="true" />
+        </a></li>
+      })}
     </ul>}
   </div>
 }
@@ -166,9 +170,9 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
           <span className="catalog-identifier">{problem.problemId}</span>
         </a>
         {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
-          {problem.subjects.map(subject => <li key={subject}><a
-            href={catalogHref(locale, { ...filters, subjects: [subject], before: undefined, after: undefined })}
-          >{subject}</a></li>)}
+          {subjectOptions(problem).map(({ key, label }) => <li key={key}><a
+            href={catalogHref(locale, { ...filters, subjects: [key], before: undefined, after: undefined })}
+          >{label}</a></li>)}
         </ul>}
         <Status status={problem.status} text={t[problem.status]} />
       </li>)}
@@ -248,7 +252,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
         <Status status={problem.status} text={t[problem.status]} />
         <span className="catalog-identifier">{problem.problemId}</span>
         {problem.subjects.length > 0 && <ul className="catalog-tags">
-          {problem.subjects.map(subject => <li key={subject}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
+          {subjectOptions(problem).map(({ key, label }) => <li key={key}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [key] })}>{label}</a></li>)}
         </ul>}
       </div>
     </header>
@@ -288,7 +292,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
 
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
-  const prompt = contributionPrompt(problem, t.promptIntroduction, t.promptInstructions)
+  const prompt = contributionPrompt(problem, t)
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',

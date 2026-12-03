@@ -1045,7 +1045,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .update_one(
             doc! {"problemId": newer},
             doc! {"$set": {
-                "translations": {"en": {"title": "New release"}, "zh": {"title": "新题"}}
+                "subjects": ["运动学"],
+                "translations": {"en": {"title": "New release", "subjects": [{"key": "运动学", "label": "Kinematics"}]},
+                                 "zh": {"title": "新题", "subjects": [{"key": "运动学", "label": "运动学"}]}}
             }},
         )
         .await
@@ -1063,13 +1065,18 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":"New release","subjects":[],"voted":false,"voteCount":0},
-            {"problemId":older,"title":"Earlier release","subjects":[],"voted":false,"voteCount":0}
+            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"voted":false,"voteCount":0},
+            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"voted":false,"voteCount":0}
         ])
     );
     let chinese_feed = format!("{feed}?locale=zh");
     let chinese = expect(&app, M::GET, &chinese_feed, &guest, Value::Null, 200).await;
     assert_eq!(chinese["problems"][0]["title"], "新题");
+    assert_eq!(chinese["problems"][0]["subjects"], json!(["运动学"]));
+    assert_eq!(
+        chinese["problems"][0]["subjectKeys"],
+        initial["problems"][0]["subjectKeys"]
+    );
     assert_eq!(chinese["problems"][1]["title"], "Earlier release");
     expect(
         &app,
@@ -1159,18 +1166,25 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     first.insert(
         "translations",
         doc! {
-            "en": {"title": "Preservation theorem", "assumptions": "A is a finite set"},
-            "zh": {"title": "保持定理", "statement": "设 A 为集合。"},
+            "en": {"title": "Preservation theorem", "assumptions": "A is a finite set",
+                   "subjects": [{"key": "Computing", "label": "Computer science"}, {"key": "$legacy.Math", "label": "Discrete mathematics"}]},
+            "zh": {"title": "保持定理", "statement": "设 A 为集合。",
+                   "subjects": [{"key": "$legacy.Math", "label": "离散数学"}, {"key": "Physics", "label": "物理学"}]},
         },
     );
-    first.insert("subjects", vec!["Computing", "Physics"]);
+    first.insert("subjects", vec!["Computing", "Physics", "$legacy.Math"]);
     first.insert("references", vec![
-        doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2"},
+        doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2",
+              "translations": {"en": {"citation": "ArXiv preprint"}, "zh": {"locator": "引理 2"}}},
         doc! {"citation": "Research notes", "locator": "page 7"},
     ]);
     let unverified_digest = "d".repeat(64);
     let mut second = make_problem(open_id, "ready", "Untyped subject", &unverified_digest);
     second.insert("subjects", vec!["Physics"]);
+    second.insert(
+        "translations",
+        doc! {"en": {"subjects": [{"key": "Physics", "label": "Physical science"}]}},
+    );
     problems
         .insert_many([
             first,
@@ -1293,7 +1307,47 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         200,
     )
     .await;
-    assert_eq!(subjects["subjects"], json!(["Computing", "Physics"]));
+    assert_eq!(
+        subjects["subjects"],
+        json!([
+            "Discrete mathematics",
+            "Computer science",
+            "Physical science"
+        ])
+    );
+    assert_eq!(
+        subjects["subjectKeys"],
+        json!(["$legacy.Math", "Computing", "Physics"])
+    );
+    let options = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/subjects?locale=zh",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        options["subjects"],
+        json!(["离散数学", "Computer science", "物理学"])
+    );
+    assert_eq!(options["subjectKeys"], subjects["subjectKeys"]);
+    let by_key = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?status=all&locale=zh&subject=%24legacy.Math",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(by_key["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(by_key["problems"][0]["problemId"], proved);
+    assert_eq!(
+        by_key["problems"][0]["subjects"],
+        json!(["Computer science", "物理学", "离散数学"])
+    );
     for q in ["%5Bv2%5D", proved] {
         let found = expect(
             &app,
@@ -1331,12 +1385,29 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(chinese["statement"], "设 A 为集合。");
     assert_eq!(chinese["assumptions"], "A is a finite set");
     assert_eq!(chinese["source"], "Research note");
+    assert_eq!(
+        chinese["subjectKeys"],
+        json!(["Computing", "Physics", "$legacy.Math"])
+    );
+    assert_eq!(chinese["subjects"], by_key["problems"][0]["subjects"]);
+    assert_eq!(detail["subjectKeys"], chinese["subjectKeys"]);
+    assert_eq!(
+        detail["subjects"],
+        json!(["Computer science", "Physics", "Discrete mathematics"])
+    );
+    assert_eq!(
+        chinese["references"][0],
+        json!({"citation": "ArXiv preprint", "locator": "引理 2", "url": "https://arxiv.org/abs/1234.56789v2"})
+    );
+    assert_eq!(detail["references"][0]["citation"], "ArXiv preprint");
+    assert_eq!(detail["target"], chinese["target"]);
+    assert_eq!(detail["proofs"], chinese["proofs"]);
     for query in [
         "locale=zh&locale=en",
         "locale=unregistered",
         "locale=zh.title",
     ] {
-        for endpoint in [list, &path] {
+        for endpoint in [list, &path, "/api/v1/problems/subjects"] {
             expect(
                 &app,
                 M::GET,
@@ -1421,6 +1492,28 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     )
     .await;
     assert_eq!(bad["error"], "invalid_catalog_query");
+
+    // The selected subject on an existing link can be outside the first 100 suggestions.
+    for batch in 0..4 {
+        let keys: Vec<_> = (batch * 25..(batch + 1) * 25)
+            .map(|n| format!("A{n:03}"))
+            .collect();
+        problems
+            .insert_one(doc! {
+                "stage": "ready", "problemId": format!("L4H-20261202-120101-ACDC-Batch{batch}"),
+                "subjects": keys
+            })
+            .await
+            .unwrap();
+    }
+    let path = "/api/v1/problems/subjects?locale=zh&subject=Physics&subject=%24legacy.Math";
+    let selected = expect(&app, M::GET, path, &headers, Value::Null, 200).await;
+    let keys = selected["subjectKeys"].as_array().unwrap();
+    let labels = selected["subjects"].as_array().unwrap();
+    assert_eq!(keys.len(), 100);
+    assert_eq!(labels.len(), keys.len());
+    assert_eq!(&keys[..2], &[json!("$legacy.Math"), json!("Physics")]);
+    assert_eq!(&labels[..2], &[json!("离散数学"), json!("物理学")]);
     app.store.db.drop().await.unwrap();
 }
 

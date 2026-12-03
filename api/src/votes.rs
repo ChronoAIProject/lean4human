@@ -3,6 +3,7 @@ use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
         catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
+        translated_subjects, Subjects,
     },
     proofs::{decision_verdict, with_proof_decision},
 };
@@ -68,8 +69,8 @@ fn voter_key(session: &VerifiedBrowserSession) -> String {
 struct HotProblem {
     problem_id: String,
     title: String,
-    #[serde(default)]
-    subjects: Vec<String>,
+    #[serde(flatten)]
+    subjects: Subjects,
     vote_count: u64,
     voted: bool,
 }
@@ -82,7 +83,7 @@ struct HotProblems {
 /// List up to 20 unresolved published problems by vote count and publication time.
 #[utoipa::path(get, path = "/api/v1/problems/hot", operation_id = "listHotProblems",
     security((), ("BrowserSession" = [])),
-    params(("locale" = Option<String>, Query, description = "Registered site language for titles. Defaults to English. Missing translations use English, then the original title."),
+    params(("locale" = Option<String>, Query, description = "Registered site language for titles and subject labels. Defaults to English. Missing fields use English, then the original text."),
         ("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")),
     responses((status = 200, body = HotProblems), (status = 400, description = "Invalid language query"), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
@@ -105,7 +106,10 @@ async fn hot(
             doc! {"$match": ready()},
             with_proof_decision(),
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
-            doc! {"$project": {"_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"), "subjects": 1, "publishedAt": 1}},
+            doc! {"$project": {
+                "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "publishedAt": 1
+            }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
                 "pipeline": [{"$group": {

@@ -9,6 +9,7 @@ use mongodb::{
     options::ReturnDocument,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 
 const PAGE_SIZE: usize = 20;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
@@ -41,15 +42,53 @@ fn input<T>(body: Body<T>) -> Result<T> {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Reference {
+pub(crate) struct Reference {
     citation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     locator: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    translations: BTreeMap<String, ReferenceTranslation>,
 }
 
-type Translations = std::collections::BTreeMap<String, Translation>;
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ReferenceTranslation {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    citation: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    locator: String,
+}
+
+impl Reference {
+    pub(crate) fn localized(&self, locale: &str) -> problems::Reference {
+        let translations =
+            || display_locales(locale).filter_map(|code| self.translations.get(code));
+        problems::Reference {
+            citation: translations()
+                .map(|text| &text.citation)
+                .find(|text| !text.is_empty())
+                .unwrap_or(&self.citation)
+                .clone(),
+            locator: translations()
+                .map(|text| &text.locator)
+                .find(|text| !text.is_empty())
+                .or(self.locator.as_ref())
+                .cloned(),
+            url: self.url.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubjectLabel {
+    key: String,
+    label: String,
+}
+
+type Translations = BTreeMap<String, Translation>;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -62,6 +101,8 @@ struct Translation {
     source: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     assumptions: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    subjects: Vec<SubjectLabel>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -136,7 +177,22 @@ fn validate_text(text: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
-fn normalize_translations(translations: &mut Translations) -> Result<()> {
+fn normalize_translation(text: &mut String, limit: usize) -> Result<()> {
+    validate_text(text, limit)?;
+    *text = text.trim().to_owned();
+    Ok(())
+}
+
+fn normalize_subject(subject: &mut String) -> Result<()> {
+    *subject = subject.trim().to_owned();
+    validate_text(subject, MAX_SUBJECT_BYTES)?;
+    if subject.is_empty() || subject.chars().any(char::is_control) {
+        return Err(invalid("invalid_subject"));
+    }
+    Ok(())
+}
+
+fn normalize_translations(translations: &mut Translations, subjects: &[String]) -> Result<()> {
     for (locale, text) in translations.iter_mut() {
         if registered_locale(locale).is_none() {
             return Err(invalid("invalid_problem_locale"));
@@ -147,15 +203,23 @@ fn normalize_translations(translations: &mut Translations) -> Result<()> {
             (&mut text.source, 8192),
             (&mut text.assumptions, 32 * 1024),
         ] {
-            validate_text(field, limit)?;
-            *field = field.trim().to_owned();
+            normalize_translation(field, limit)?;
+        }
+        let mut keys = HashSet::new();
+        for subject in &mut text.subjects {
+            normalize_subject(&mut subject.key)?;
+            normalize_subject(&mut subject.label)?;
+            if !subjects.contains(&subject.key) || !keys.insert(&subject.key) {
+                return Err(invalid("invalid_subject_translation"));
+            }
         }
     }
     translations.retain(|_, text| {
         !(text.title.is_empty()
             && text.statement.is_empty()
             && text.source.is_empty()
-            && text.assumptions.is_empty())
+            && text.assumptions.is_empty()
+            && text.subjects.is_empty())
     });
     Ok(())
 }
@@ -170,16 +234,22 @@ fn normalize_metadata(
     if subjects.len() > 32 || references.len() > 32 {
         return Err(invalid("too_many_subjects_or_references"));
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for subject in subjects.iter_mut() {
-        *subject = subject.trim().to_owned();
-        validate_text(subject, MAX_SUBJECT_BYTES)?;
-        if subject.is_empty() || subject.chars().any(char::is_control) {
-            return Err(invalid("invalid_subject"));
-        }
+        normalize_subject(subject)?;
     }
     subjects.retain(|subject| seen.insert(subject.clone()));
     for reference in references {
+        for (locale, text) in &mut reference.translations {
+            if registered_locale(locale).is_none() {
+                return Err(invalid("invalid_problem_locale"));
+            }
+            normalize_translation(&mut text.citation, 2048)?;
+            normalize_translation(&mut text.locator, 512)?;
+        }
+        reference
+            .translations
+            .retain(|_, text| !text.citation.is_empty() || !text.locator.is_empty());
         reference.citation = reference.citation.trim().to_owned();
         validate_text(&reference.citation, 2048)?;
         if reference.citation.is_empty() {
@@ -212,8 +282,8 @@ fn normalize_metadata(
 
 impl Content {
     fn normalized(mut self) -> Result<Self> {
-        normalize_translations(&mut self.translations)?;
         normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
+        normalize_translations(&mut self.translations, &self.subjects)?;
         if self
             .statement_slug
             .as_deref()
@@ -314,9 +384,26 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         None
     };
     value["problemIdPreview"] = json!(preview);
+    let subjects: Vec<_> = content
+        .subjects
+        .iter()
+        .map(|key| {
+            display_locales(locale)
+                .filter_map(|code| content.translations.get(code))
+                .find_map(|text| text.subjects.iter().find(|subject| &subject.key == key))
+                .map_or(key, |subject| &subject.label)
+        })
+        .collect();
+    let references: Vec<_> = content
+        .references
+        .iter()
+        .map(|reference| reference.localized(locale))
+        .collect();
+    let mut preview = serde_json::Map::new();
+    preview.insert("subjects".into(), json!(subjects));
+    preview.insert("references".into(), json!(references));
     let content = serde_json::to_value(content).map_err(|_| BAD_DATA)?;
     let frozen = row.get_document("frozen").ok();
-    let mut preview = serde_json::Map::new();
     for field in ["title", "statement", "source", "assumptions"] {
         let translated =
             display_locales(locale).find_map(|code| content["translations"][code][field].as_str());
@@ -329,6 +416,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
             .ok_or(BAD_DATA)?;
         preview.insert(field.to_owned(), json!(text));
     }
+    value["title"] = preview["title"].clone();
     value["preview"] = Value::Object(preview);
     value["content"] = content;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
@@ -392,10 +480,12 @@ fn revision_filter(id: ObjectId, revision: i64) -> Result<Document> {
 #[serde(deny_unknown_fields)]
 struct Page {
     before: Option<String>,
+    locale: Option<String>,
 }
 
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET).await?;
+    let locale = LocaleQuery { locale: q.locale }.resolve()?;
     let mut filter = admin_filter();
     if let Some(id) = q.before {
         filter.insert("_id", doc! {"$lt": parse_id(&id)?});
@@ -406,7 +496,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
         .await?
         .find(filter)
         .projection(doc! {
-            "revision": 1, "problemId": 1, "stage": 1, "title": 1,
+            "revision": 1, "problemId": 1, "stage": 1, "title": problems::translated(locale, "title", "$title"),
         })
         .sort(doc! {"_id": -1})
         .limit((PAGE_SIZE + 1) as i64)
@@ -505,12 +595,23 @@ async fn edit_metadata(
     );
     filter.extend(problem_ids::assigned_filter());
     normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
-    if let Some(translations) = &mut input.translations {
-        normalize_translations(translations)?;
-    }
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
     }
+    // Older metadata clients omit translations. Keep the saved text and labels of surviving keys.
+    let mut translations = if let Some(translations) = input.translations.take() {
+        translations
+    } else {
+        let saved = load(&a, id).await?;
+        let mut translations = content(&saved)?.translations;
+        for text in translations.values_mut() {
+            text.subjects
+                .retain(|subject| input.subjects.contains(&subject.key));
+        }
+        translations
+    };
+    normalize_translations(&mut translations, &input.subjects)?;
+    input.translations = Some(translations);
     edit(&a, filter, document(&input)?, id).await
 }
 
