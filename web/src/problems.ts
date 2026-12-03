@@ -48,6 +48,23 @@ export type ProblemDetail = Summary & {
   nextDisproofBefore: string | null
 }
 
+type ProblemFormula = {
+  problemId: string
+  targetId: string
+  baselineSha: string
+  digest: string
+  latex: string
+}
+
+export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'problemId' | 'target'>, formulas: readonly ProblemFormula[]) {
+  return formulas.find(formula =>
+    formula.problemId === problemId &&
+    formula.targetId === target.id &&
+    formula.baselineSha === target.baselineSha &&
+    formula.digest === target.digest
+  )?.latex
+}
+
 const endpoint = '/api/v1/problems'
 const contributionSuffix = '/contribute'
 export const maxSubjectFilters = 8

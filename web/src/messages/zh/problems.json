@@ -31,6 +31,7 @@
   "missing": "找不到题目",
   "statement": "问题原文",
   "assumptions": "假设",
+  "formula": "数学公式",
   "lean": "Lean 陈述",
   "pinnedSource": "查看固定版本的 Lean 源文件",
   "sources": "来源与参考文献",

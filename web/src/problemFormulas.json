@@ -1,0 +1,9 @@
+[
+  {
+    "problemId": "L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample",
+    "targetId": "detlefs-counterexample",
+    "baselineSha": "b8acb914bb481f01aabc507b6beff038859cc00b",
+    "digest": "4cc7b2cf9a93c4fcbf9809fe29c2ae9c3fe0a2612b03d71bddb8dfe723c635e0",
+    "latex": "\\neg \\left(\\forall n\\in\\mathbb{N},\\ 0 < n \\Rightarrow \\left(\\left(\\forall p\\in\\mathbb{N},\\ \\operatorname{Prime}\\left(p\\right) \\Rightarrow \\left(p \\mid n \\Rightarrow 13 \\le p\\right)\\right) \\Leftrightarrow n^{24} \\bmod 2310 = 1 \\lor \\left(n^{24} \\bmod 2310 = 421 \\lor \\left(n^{24} \\bmod 2310 = 631 \\lor n^{24} \\bmod 2310 = 841\\right)\\right)\\right)\\right)"
+  }
+]
