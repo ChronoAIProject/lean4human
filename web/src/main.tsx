@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, Origami, UserRound } from 'lucide-react'
+import { ArrowUpRight, LibraryBig, UserRound } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
@@ -32,7 +32,6 @@ function readRoute() {
   const target = '/' + route.locale + route.suffix
   if (new URL(target, url).href !== url.href) history.replaceState(history.state, '', target)
   document.documentElement.lang = route.locale
-  try { localStorage.setItem(languageKey, route.locale) } catch { /* Storage is optional. */ }
   return route
 }
 
@@ -85,6 +84,7 @@ function Application() {
   }, [])
 
   function selectLanguage(next: Locale) {
+    try { localStorage.setItem(languageKey, next) } catch { /* Language URLs work without storage. */ }
     if (locale === next) return
     navigateTo(languageLocation(new URL(location.href), next))
   }
@@ -121,7 +121,7 @@ function Application() {
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
       <a className="portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}>
-        <span className="brand-mark"><Origami size={24} strokeWidth={1.65} aria-hidden="true" /></span>Lean4Human
+        <span className="brand-mark"><LibraryBig size={19} strokeWidth={2} aria-hidden="true" /></span>Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
         {portalPages.filter(id => id !== 'account').map(id =>
