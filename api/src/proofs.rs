@@ -978,16 +978,21 @@ async fn publish_receipt(
     attempt: &receipt::Attempt<'_>,
     mut citation: Document,
 ) -> Result<ReceiptStatus> {
-    let verdict = citation
-        .get_str("verdict")
-        .ok()
-        .and_then(ProofVerdict::parse)
-        .ok_or(CHANGED)?;
     if citation.get_str("runId").ok() != Some(&attempt.run.to_string())
         || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
     {
         return Err(CHANGED);
     }
+    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
+    if verdict == receipt::POLICY_UPGRADE {
+        citation.get_document("topicProof").map_err(|_| CHANGED)?;
+        return Ok(ReceiptStatus {
+            status: receipt::POLICY_UPGRADE,
+            reason: None,
+            merge_pending: true,
+        });
+    }
+    let verdict = ProofVerdict::parse(verdict).ok_or(CHANGED)?;
     let merge_pending = citation.remove("topicProof").is_some();
     citation.insert("problemId", &attempt.registration.problem_id);
     app.store

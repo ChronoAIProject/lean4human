@@ -99,15 +99,43 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
             "report_digest": hash(b"original kernel result")
         }
     });
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in [
+    zip_artifact([
         ("plan.json", serde_json::to_vec(&plan).unwrap()),
         (
             "proof-output/receipt.json",
             serde_json::to_vec(&receipt).unwrap(),
         ),
         ("proof-output/kernel.log", log.to_vec()),
-    ] {
+    ])
+}
+
+fn upgrade_archive(fixture: &Value, identity: Value) -> Vec<u8> {
+    let plan = json!({
+        "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": true,
+        "shards": [],
+    });
+    let elaboration = json!({
+        "schema": "mathesis.target-elaboration.v1",
+        "closed_prop_guard": true,
+        "environment": fixture["registry"]["environment"],
+        "targets": {TARGET: DIGEST},
+        "checked_at": "2026-12-01T23:46:00Z",
+        "environment_files": {
+            "lake-manifest.json": DIGEST, "lakefile.toml": DIGEST, "lean-toolchain": DIGEST
+        },
+    });
+    zip_artifact([
+        ("plan.json", serde_json::to_vec(&plan).unwrap()),
+        (
+            "proof-output/elaboration.json",
+            serde_json::to_vec(&elaboration).unwrap(),
+        ),
+    ])
+}
+
+fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         writer.start_file(name, opts).unwrap();
@@ -309,6 +337,7 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
     let upload = UploadWindow {
         started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
         completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
+        policy_upgrade: false,
     };
     let artifacts = |items: Vec<Value>| -> Artifacts {
         serde_json::from_value(json!({"total_count": items.len(), "artifacts": items})).unwrap()
@@ -1507,13 +1536,19 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "owner_failed_lean",
         "outsider_update",
         "unverified_first_merge",
+        "policy_upgrade",
+        "policy_upgrade_extra_change",
+        "first_proof_after_upgrade",
     ] {
         let base = match scenario {
             "owner_update" | "owner_failed_lean" | "outsider_update" | "unverified_first_merge" => {
                 NEW_BASE
             }
+            "first_proof_after_upgrade" => FIRST_MERGE,
             _ => BASE,
         };
+        let upgrade = matches!(scenario, "policy_upgrade" | "policy_upgrade_extra_change");
+        let after_upgrade = scenario == "first_proof_after_upgrade";
         let contributor = if matches!(scenario, "outsider_update" | "unmerged_prior_proof") {
             999
         } else {
@@ -1522,19 +1557,28 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let mut identity = original_identity();
         identity["base"] = json!(base);
         identity["contributor_id"] = json!(contributor);
-        let checker = if base == NEW_BASE {
+        let checker = if base != BASE {
             provisioning::UPDATE_CHECKER
         } else {
             CHECKER
         };
         identity["harness_revision"] = json!(checker);
-        let bytes = archive_with_identity(&fixture, "proved", b"original kernel result", identity);
+        let bytes = if upgrade {
+            upgrade_archive(&fixture, identity)
+        } else {
+            archive_with_identity(&fixture, "proved", b"original kernel result", identity)
+        };
         let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
         artifact["name"] = json!("paper-proof-4-1");
         let mut canonical = canonical.clone();
         canonical["base"]["sha"] = json!(base);
         canonical["user"]["id"] = json!(contributor);
         let mut run = run.clone();
+        if upgrade {
+            canonical["head"]["repo"]["id"] = json!(REPOSITORY);
+            run["head_repository"]["id"] = json!(REPOSITORY);
+            artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
+        }
         if scenario == "owner_failed_lean" {
             run["conclusion"] = json!("failure");
         }
@@ -1595,7 +1639,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { FIRST_MERGE } else { base }}}),
                     "/activity" => {
                         assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"));
-                        json!([{"ref":MAIN_REF,"before":if base == BASE { TREE } else { FIRST_MERGE },"after":base,"timestamp":
+                        json!([{"ref":MAIN_REF,"before":if base == NEW_BASE { FIRST_MERGE } else { TREE },"after":base,"timestamp":
                             if scenario == "late_activity" { "2026-12-01T23:41:00Z" } else { "2026-12-01T23:39:00Z" }}])
                     }
                     "/pulls/4" => {
@@ -1611,6 +1655,20 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         "tree":{"sha":if scenario == "wrong_tree" { LATER_HEAD } else { TREE }},
                         "parents":[{"sha":base},{"sha":HEAD}]}),
                     path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
+                    path if upgrade && path == format!("/git/trees/{HEAD}") => {
+                        assert_eq!(query.as_deref(), Some("recursive=1"));
+                        let entries = [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+                            .map(|path| json!({"path":path,"mode":"100644","type":"blob"}));
+                        json!({"truncated":false,"tree":entries})
+                    }
+                    path if upgrade && path == format!("/compare/{BASE}...{HEAD}") => {
+                        let mut files = [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+                            .map(|path| json!({"filename":path,"status":"modified"})).to_vec();
+                        if scenario == "policy_upgrade_extra_change" {
+                            files.push(json!({"filename":"lean/environment/lean-toolchain","status":"modified"}));
+                        }
+                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE},"files":files})
+                    }
                     path if path == format!("/compare/{base}...{HEAD}") =>
                         json!({"base_commit":{"sha":base},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { base }}}),
                     path if base == NEW_BASE && path == format!("/compare/{BASE}...{NEW_BASE}") => {
@@ -1627,14 +1685,26 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                             ]
                         })
                     }
-                    path if base == NEW_BASE && path == format!("/commits/{FIRST_MERGE}/pulls") => {
+                    path if after_upgrade && path == format!("/compare/{BASE}...{FIRST_MERGE}") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100&page=1"));
+                        json!({
+                            "base_commit":{"sha":BASE},
+                            "merge_base_commit":{"sha":BASE},
+                            "total_commits":2,
+                            "commits":[
+                                {"sha":FIRST_HEAD,"parents":[{"sha":BASE}]},
+                                {"sha":FIRST_MERGE,"parents":[{"sha":BASE},{"sha":FIRST_HEAD}]}
+                            ]
+                        })
+                    }
+                    path if base != BASE && path == format!("/commits/{FIRST_MERGE}/pulls") => {
                         assert_eq!(query.as_deref(), Some("per_page=100"));
                         json!([
                             {
                                 "id":5596777802_u64,"number":3,"state":"closed",
                                 "base":{"ref":"main","repo":{"id":REPOSITORY},"sha":BASE},
                                 "head":{"ref":"first-proof","repo":{"id":1480000234},"sha":FIRST_HEAD},
-                                "user":{"id":234,"login":"first-proof-author"},
+                                "user":{"id":if after_upgrade { 999 } else { 234 },"login":"first-proof-author"},
                                 "merged_at":"2026-12-01T23:33:00Z","merge_commit_sha":FIRST_MERGE
                             },
                             {
@@ -1647,20 +1717,40 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         ])
                     }
                     path if path == format!("/contents/{PROOF_WORKFLOW}") => {
-                        assert_eq!(query, Some(format!("ref={base}")));
+                        let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
+                        assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
                         return include_str!("fixtures/mathesis/paper-proof.yml")
-                            .replace(CHECKER, checker)
+                            .replace(CHECKER, if upgrade && revision == Some(HEAD) { UPDATE_CHECKER } else { checker })
+                            .into_response();
+                    }
+                    path if upgrade && path == format!("/contents/{PUBLISH_WORKFLOW}") => {
+                        assert_eq!(query, Some(format!("ref={HEAD}")));
+                        return include_str!("fixtures/mathesis/paper-publish.yml")
+                            .replace(CHECKER, UPDATE_CHECKER)
                             .into_response();
                     }
                     "/contents/lean/targets.json" => {
-                        assert_eq!(query, Some(format!("ref={BASE}")));
-                        registry
+                        if upgrade && query == Some(format!("ref={HEAD}")) {
+                            let mut candidate = registry;
+                            candidate["harness_revision"] = json!(UPDATE_CHECKER);
+                            candidate["allow_solution_updates"] = json!(true);
+                            candidate
+                        } else {
+                            assert_eq!(query, Some(format!("ref={BASE}")));
+                            registry
+                        }
                     }
                     path if path == format!("/actions/runs/{RUN}/attempts/1") => run,
                     path if path == format!("/actions/runs/{RUN}/attempts/1/jobs") => {
                         let mut contribution = job;
-                        if scenario == "maintenance" {
+                        if scenario == "maintenance" || upgrade {
                             contribution["steps"][1]["conclusion"] = json!("skipped");
+                        }
+                        if upgrade {
+                            contribution["steps"].as_array_mut().unwrap().push(json!({
+                                "number":18, "name":"Extract target statements for maintenance validation",
+                                "conclusion":"success"
+                            }));
                         }
                         json!({"total_count":2,"jobs":[other_job,contribution]})
                     }
@@ -1692,7 +1782,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             .unwrap();
         let key = doc! {"_id": attempt(&registration()).key()};
         let inbox = app.store.proof_attempts().await.unwrap();
-        if base == NEW_BASE || scenario == "unmerged_prior_proof" {
+        if base != BASE || scenario == "unmerged_prior_proof" {
             let binding = registration();
             let prior = Attempt {
                 run: LATER_RUN,
@@ -1702,21 +1792,27 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let mut first_identity = original_identity();
             first_identity["pull_request"] = json!(3);
             first_identity["head"] = json!(FIRST_HEAD);
-            let original = archive_with_identity(
-                &fixture,
-                "proved",
-                b"original kernel result",
-                first_identity,
-            );
+            let first_author = if after_upgrade { "999" } else { "234" };
+            let original = if after_upgrade {
+                first_identity["contributor_id"] = json!(999);
+                upgrade_archive(&fixture, first_identity)
+            } else {
+                archive_with_identity(
+                    &fixture,
+                    "proved",
+                    b"original kernel result",
+                    first_identity,
+                )
+            };
             archived.extend(doc! {
                 "_id": prior.key(),
                 "mergeStatus": "success",
                 "verifiedReceipt": {
                     "citation": {
-                        "verdict": "proved",
+                        "verdict": if after_upgrade { POLICY_UPGRADE } else { "proved" },
                         "proofSha": if scenario == "unverified_first_merge" { LATER_HEAD } else { FIRST_HEAD },
                         "pullRequestNumber": "3",
-                        "author": {"githubId": "234", "login": "first-proof-author"},
+                        "author": {"githubId": first_author, "login": "first-proof-author"},
                         "receiptEvidence": {
                             "artifactDigest": format!("sha256:{}", hash(&original)),
                             "workflowKind": TOPIC_SOURCE,
@@ -1726,7 +1822,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                             "pullId": "5596777802",
                             "headRepository": "1480000234",
                             "headBranch": "first-proof",
-                            "authorId": "234",
+                            "authorId": first_author,
                         }
                     },
                     "archive": Binary {
@@ -1812,6 +1908,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
                 assert!(history["proofs"].as_array().unwrap().is_empty());
             }
+            "policy_upgrade_extra_change" => {
+                assert_eq!(initial.get_str("receiptReason").unwrap(), INVALID_UPGRADE);
+                assert!(!initial.contains_key("verifiedReceipt"));
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+            }
             "wrong_tree" | "wrong_ancestor" => {
                 assert!(initial.contains_key("verifiedReceipt"));
                 assert_eq!(
@@ -1853,10 +1954,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
             }
             _ => {
+                let receipt_status = if upgrade { POLICY_UPGRADE } else { "proved" };
                 assert!(initial.contains_key("verifiedReceipt"), "{scenario}");
                 assert_eq!(
                     initial.get_str("receiptStatus").ok(),
-                    Some("proved"),
+                    Some(receipt_status),
                     "{scenario}"
                 );
                 assert!(!initial.contains_key("mergeStatus"), "{scenario}");
@@ -1877,15 +1979,21 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 if expected == "success" {
                     assert_eq!(saved.get_str("mergeCommitSha").unwrap(), MERGE);
                 }
-                assert_eq!(saved.get_str("receiptStatus").unwrap(), "proved");
+                assert_eq!(saved.get_str("receiptStatus").unwrap(), receipt_status);
                 assert_eq!(posts.load(Ordering::Relaxed), writes);
                 assert_eq!(downloads.load(Ordering::Relaxed), 1);
                 assert_eq!(deliver().await, StatusCode::ACCEPTED);
                 assert_eq!(process_pending(&app).await.unwrap(), 0);
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
-                assert_eq!(history["status"], "proved");
-                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    history["status"],
+                    if upgrade { "unproved" } else { "proved" }
+                );
+                assert_eq!(
+                    history["proofs"].as_array().unwrap().len(),
+                    usize::from(!upgrade)
+                );
             }
         }
         stop.send(()).unwrap();

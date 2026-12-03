@@ -30,7 +30,7 @@ pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) struct PaperPolicy {
     pub checker: &'static str,
     pub proof_digest: &'static str,
-    publish_digest: &'static str,
+    pub(crate) publish_digest: &'static str,
     allow_solution_updates: bool,
 }
 
