@@ -601,52 +601,6 @@ fn same_rule(actual: &Value, expected: &Value) -> bool {
         })
 }
 
-#[cfg(test)]
-mod proof_merge_rules_tests {
-    use super::*;
-
-    #[test]
-    fn app_only_rule_requires_pull_request_bypass_and_an_effective_update_restriction() {
-        let expected = proof_update_ruleset(6015688);
-        let mut actual = json!({
-            "id": 28676781,
-            "name": "Lean4Human App-only topic merges",
-            "target": "branch",
-            "enforcement": "active",
-            "bypass_actors": [{
-                "actor_id": 6015688,
-                "actor_type": "Integration",
-                "bypass_mode": "pull_request"
-            }],
-            "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
-            "rules": [{"type": "update"}]
-        });
-        let mut effective = vec![json!({
-            "type": "update",
-            "ruleset_id": 28676781,
-        })];
-        assert!(matches_proof_ruleset(&actual, &expected));
-        assert!(ruleset_effective(&effective, 28676781, &expected));
-        assert!(!ruleset_effective(&effective, 28614949, &expected));
-        assert!(!ruleset_effective(&[], 28676781, &expected));
-
-        let fetch_merge = json!({"update_allows_fetch_and_merge": true});
-        actual["rules"][0]["parameters"] = fetch_merge.clone();
-        effective[0]["parameters"] = fetch_merge;
-        assert!(!matches_proof_ruleset(&actual, &expected));
-        assert!(!ruleset_effective(&effective, 28676781, &expected));
-
-        actual["rules"][0]["parameters"] = json!({"update_allows_fetch_and_merge": false});
-        actual["bypass_actors"][0]["bypass_mode"] = json!("always");
-        assert!(!matches_proof_ruleset(&actual, &expected));
-        actual["bypass_actors"][0]["bypass_mode"] = json!("pull_request");
-        actual["bypass_actors"][0]["actor_id"] = json!(123);
-        assert!(!matches_proof_ruleset(&actual, &expected));
-        actual["bypass_actors"] = Value::Null;
-        assert!(!matches_proof_ruleset(&actual, &expected));
-    }
-}
-
 impl GitHub {
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
@@ -1300,5 +1254,51 @@ pub(super) async fn decode<T: DeserializeOwned>(
             .map_err(|cause| failure.with_transport_error(cause))
     } else {
         Err(failure)
+    }
+}
+
+#[cfg(test)]
+mod proof_merge_rules_tests {
+    use super::*;
+
+    #[test]
+    fn app_only_rule_requires_pull_request_bypass_and_an_effective_update_restriction() {
+        let expected = proof_update_ruleset(6015688);
+        let mut actual = json!({
+            "id": 28676781,
+            "name": "Lean4Human App-only topic merges",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [{
+                "actor_id": 6015688,
+                "actor_type": "Integration",
+                "bypass_mode": "pull_request"
+            }],
+            "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+            "rules": [{"type": "update"}]
+        });
+        let mut effective = vec![json!({
+            "type": "update",
+            "ruleset_id": 28676781,
+        })];
+        assert!(matches_proof_ruleset(&actual, &expected));
+        assert!(ruleset_effective(&effective, 28676781, &expected));
+        assert!(!ruleset_effective(&effective, 28614949, &expected));
+        assert!(!ruleset_effective(&[], 28676781, &expected));
+
+        let fetch_merge = json!({"update_allows_fetch_and_merge": true});
+        actual["rules"][0]["parameters"] = fetch_merge.clone();
+        effective[0]["parameters"] = fetch_merge;
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        assert!(!ruleset_effective(&effective, 28676781, &expected));
+
+        actual["rules"][0]["parameters"] = json!({"update_allows_fetch_and_merge": false});
+        actual["bypass_actors"][0]["bypass_mode"] = json!("always");
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        actual["bypass_actors"][0]["bypass_mode"] = json!("pull_request");
+        actual["bypass_actors"][0]["actor_id"] = json!(123);
+        assert!(!matches_proof_ruleset(&actual, &expected));
+        actual["bypass_actors"] = Value::Null;
+        assert!(!matches_proof_ruleset(&actual, &expected));
     }
 }
