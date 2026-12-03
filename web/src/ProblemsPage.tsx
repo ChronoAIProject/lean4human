@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
   CircleDashed, CircleX, Code2, Copy, GitCommitHorizontal, LibraryBig, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
@@ -48,7 +48,6 @@ export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
 
 function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
-  const results = useRef<HTMLElement>(null)
   const [available, setAvailable] = useState<string[]>([])
   useEffect(() => {
     const request = new AbortController()
@@ -62,22 +61,14 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
   const activeQuery = catalogHref(locale, filters)
   return <main className="problem-index catalog-frame">
     <header className="catalog-heading">
-      <div>
-        <h1 id="catalog-title">{t.title}</h1>
-        <p>{t.intro}</p>
-      </div>
-      <div className="catalog-discovery">
-        <SearchForm key={filters.q} locale={locale} filters={start} />
-        <button className="catalog-jump" onClick={() => {
-          results.current?.focus({ preventScroll: true })
-          results.current?.scrollIntoView({ block: 'start' })
-        }}>{t.browse} <ArrowDown size={15} aria-hidden="true" /></button>
-      </div>
+      <h1>{t.title}</h1>
+      <SearchForm key={filters.q} locale={locale} filters={start} />
     </header>
-    <div className="catalog-grid">
-      <aside className="catalog-filters" aria-label={t.filters}>
-        <h2>{t.status}</h2>
-        <nav aria-label={t.status}>
+    <a className="catalog-skip" href="#catalog-results">{t.browse}</a>
+    <aside className="catalog-filters" aria-label={t.filters}>
+      <div>
+        <h2 id="proof-status-heading">{t.status}</h2>
+        <nav aria-labelledby="proof-status-heading">
           {statusFilters.map(status => {
             const Icon = statusIcons[status]
             return <a key={status} href={catalogHref(locale, { ...start, status })}
@@ -86,13 +77,12 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
             </a>
           })}
         </nav>
-        <SubjectPicker key={JSON.stringify(filters.subjects)} locale={locale} filters={start} available={available} />
-      </aside>
-      <section className="catalog-results" tabIndex={-1} ref={results} aria-labelledby="catalog-results-title">
-        <h2 id="catalog-results-title">{t.index}</h2>
-        <CatalogResults key={activeQuery} locale={locale} filters={filters} />
-      </section>
-    </div>
+      </div>
+      <SubjectPicker key={JSON.stringify(filters.subjects)} locale={locale} filters={start} available={available} />
+    </aside>
+    <section className="catalog-results" id="catalog-results" tabIndex={-1} aria-label={t.index}>
+      <CatalogResults key={activeQuery} locale={locale} filters={filters} />
+    </section>
   </main>
 }
 
@@ -166,21 +156,21 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   }
   const { problems, previousAfter, nextBefore } = result.data
   return <>
+    <div className="catalog-columns" aria-hidden="true">
+      <span>{t.proposition}</span><span>{t.subjects}</span><span>{t.status}</span>
+    </div>
     <ol className="catalog-list" aria-label={t.index}>
       {problems.map(problem => <li className="catalog-row" key={problem.problemId}>
         <a href={problemHref(locale, problem.problemId)} className="catalog-row-link">
-          <div>
-            <strong>{problem.title}</strong>
-            <span className="catalog-identifier">{problem.problemId}</span>
-          </div>
-          <Status status={problem.status} text={t[problem.status]} />
-          <ArrowRight className="catalog-row-arrow" size={17} aria-hidden="true" />
+          <strong>{problem.title}</strong>
+          <span className="catalog-identifier">{problem.problemId}</span>
         </a>
         {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
           {problem.subjects.map(subject => <li key={subject}><a
             href={catalogHref(locale, { ...filters, subjects: [subject], before: undefined, after: undefined })}
           >{subject}</a></li>)}
         </ul>}
+        <Status status={problem.status} text={t[problem.status]} />
       </li>)}
     </ol>
     {(previousAfter || nextBefore) && <nav className="catalog-pagination" aria-label={t.pagination}>
@@ -246,12 +236,19 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <Status status={problem.status} text={t[problem.status]} />
-      <h1>{problem.title}</h1>
-      <span className="catalog-identifier">{problem.problemId}</span>
-      {problem.subjects.length > 0 && <ul className="catalog-tags">
-        {problem.subjects.map(subject => <li key={subject}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
-      </ul>}
+      <div className="problem-heading-row">
+        <h1>{problem.title}</h1>
+        <a className="primary-button" href={contributionHref(locale, problem.problemId)}>
+          {t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
+        </a>
+      </div>
+      <div className="problem-metadata">
+        <Status status={problem.status} text={t[problem.status]} />
+        <span className="catalog-identifier">{problem.problemId}</span>
+        {problem.subjects.length > 0 && <ul className="catalog-tags">
+          {problem.subjects.map(subject => <li key={subject}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [subject] })}>{subject}</a></li>)}
+        </ul>}
+      </div>
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
@@ -276,10 +273,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       </div>
       <aside className="problem-sidebar">
         <section>
-          <h2>{t.participate}</h2>
-          <a className="primary-button" href={contributionHref(locale, problem.problemId)}>
-            {t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
-          </a>
+          <h2>{t.repositoryHeading}</h2>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
         </section>

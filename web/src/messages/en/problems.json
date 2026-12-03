@@ -1,7 +1,6 @@
 {
-  "title": "An open catalog of proofs",
-  "intro": "Explore research questions formalized in Lean. Find a problem, read its assumptions, and contribute a proof in the linked repository.",
-  "browse": "Browse problems",
+  "title": "Problem catalog",
+  "browse": "Skip to results",
   "index": "Problem index",
   "filters": "Catalog filters",
   "status": "Proof status",
@@ -35,7 +34,6 @@
   "lean": "Lean statement",
   "pinnedSource": "View pinned Lean source",
   "sources": "Sources and references",
-  "participate": "Contribute a proof",
   "contributeProof": "Start a proof",
   "backToProblem": "Back to problem",
   "agentHeading": "Use a coding agent",
@@ -61,5 +59,7 @@
   "disprovedEmpty": "No problems have verified disproofs yet.",
   "disproofHistory": "Verified disproofs",
   "pullRequest": "Pull request",
-  "moreDisproofs": "More disproof commits"
+  "moreDisproofs": "More disproof commits",
+  "proposition": "Proposition",
+  "repositoryHeading": "Repository"
 }

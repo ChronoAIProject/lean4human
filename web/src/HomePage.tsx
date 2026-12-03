@@ -90,29 +90,28 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   return <main className="shell home-page">
     <header className="home-hero">
       <div className="home-introduction">
-        <p className="home-discipline"><span aria-hidden="true" />{copy.discipline}</p>
-        <h1>{copy.headline} <em>{copy.headlineEmphasis}</em></h1>
+        <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
         <a className="primary-button home-catalog" href={catalogHref(locale, { status: 'all', q: '', subjects: [] })}>
-          <BookOpen size={17} aria-hidden="true" />{copy.catalog}<ArrowRight size={16} aria-hidden="true" />
+          {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
         </a>
       </div>
       <figure className="home-plate">
         <div className="home-graph">
           <img src={trefoil} alt="" width="943" height="760" fetchPriority="high" />
         </div>
-        <figcaption><span>{copy.knot}</span><span>{copy.topology} <b aria-hidden="true">/</b> 3₁</span></figcaption>
+        <figcaption><span>{copy.knot}</span><span>3₁</span></figcaption>
       </figure>
     </header>
     <div className="home-directory">
       <section className="home-ranking" aria-labelledby="hot-heading">
         <header className="home-section-heading">
-          <div className="home-section-title"><TrendingUp size={21} strokeWidth={1.6} aria-hidden="true" /><h2 id="hot-heading">{copy.title}</h2></div>
-          <p>{copy.ranking}</p>
+          <div>
+            <div className="home-section-title"><TrendingUp size={18} aria-hidden="true" /><h2 id="hot-heading">{copy.title}</h2></div>
+            <p>{copy.ranking}</p>
+          </div>
+          {account.session?.enabled && !subject && Boolean(feed?.problems.length) && <a className="home-sign-in" href={pageHref(locale, 'account')}>{copy.signIn}</a>}
         </header>
-        {account.session?.enabled && !subject && Boolean(feed?.problems.length) && <p className="home-session">
-          <a href={pageHref(locale, 'account')}>{copy.signIn}</a>
-        </p>}
         {requiresSignIn && <p className="home-session">
           <a href={pageHref(locale, 'account')}>{copy.voteSignIn}</a>
         </p>}
@@ -138,11 +137,13 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
             const count = copy[plural.select(problem.voteCount) === 'one' ? 'voteCountOne' : 'voteCountOther']
               .replace('{count}', number.format(problem.voteCount))
             return <li key={problem.problemId} className="home-problem">
-              <span className="home-rank" aria-hidden="true">{number.format(index + 1).padStart(2, '0')}</span>
+              <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
-                <p className="home-problem-id">{problem.problemId}</p>
-                {problem.subjects.length > 0 && <p className="home-subjects">{problem.subjects.join(' · ')}</p>}
+                <p className="home-problem-meta">
+                  <span className="home-problem-id">{problem.problemId}</span>
+                  {problem.subjects.length > 0 && <span className="home-subjects">{problem.subjects.join(' · ')}</span>}
+                </p>
               </div>
               <div className="home-vote">
                 <span className="home-vote-count">{count}</span>
@@ -158,7 +159,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         </ol>}
       </section>
       <aside className="home-collections" aria-labelledby="collections-heading">
-        <div className="home-section-title"><Compass size={21} strokeWidth={1.6} aria-hidden="true" /><h2 id="collections-heading">{copy.browseStatus}</h2></div>
+        <div className="home-section-title"><Compass size={18} aria-hidden="true" /><h2 id="collections-heading">{copy.browseStatus}</h2></div>
         <ul>{proofCollections.map(({ status, Icon }) => <li key={status}>
           <a href={catalogHref(locale, { status, q: '', subjects: [] })}>
             <Icon size={16} aria-hidden="true" /><span>{problemCopy[status]}</span><ArrowRight size={15} aria-hidden="true" />
