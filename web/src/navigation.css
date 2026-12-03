@@ -1,52 +1,41 @@
-.portal-header .topbar-inner { gap: clamp(16px, 2.4vw, 36px); }
-.portal-brand { color: var(--fg); white-space: nowrap; }
-.portal-tools { margin-left: auto; display: flex; gap: 18px; align-items: center; }
-.language-selector { position: relative; min-width: 0; color: var(--fg); }
-.language-selector summary {
-  display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 9px;
-  border-radius: 8px; list-style: none; cursor: pointer; user-select: none;
-  font-size: 13px; font-weight: 550; line-height: 1.25;
-}
+.topbar { background: var(--bg); border-bottom: 1px solid var(--line); }
+.topbar-inner, .shell, .footer { width: var(--page-width); margin-inline: auto; }
+.topbar-inner { display: flex; align-items: center; gap: clamp(24px, 4.5vw, 70px); min-height: 76px; }
+.portal-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--fg); font-family: 'Mona Sans Variable', var(--font); font-weight: 640; font-size: 22px; line-height: 1; letter-spacing: -.065em; white-space: nowrap; }
+.brand-mark { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 8px; background: var(--accent); color: var(--on-accent); }
+.main-nav, .portal-tools { display: flex; align-items: center; }
+.main-nav { align-self: stretch; gap: clamp(18px, 2.6vw, 38px); }
+.main-nav a { position: relative; height: 100%; display: inline-flex; align-items: center; font-size: 14px; font-weight: 500; color: var(--muted); }
+.main-nav a[aria-current], .nav-account[aria-current] { color: var(--text-accent); font-weight: 650; }
+.main-nav a[aria-current]::after { content: ''; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--accent); }
+.main-nav a:hover, .nav-account:hover { color: var(--text-accent); }
+.portal-tools { margin-inline-start: auto; gap: clamp(10px, 2vw, 30px); }
+.nav-account, .language-selector summary { display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 40px; font-size: 13px; font-weight: 520; }
+.language-selector { position: relative; }
+.language-selector summary { list-style: none; cursor: pointer; user-select: none; border: 1px solid var(--line); border-radius: 6px; padding-inline: 11px; }
 .language-selector summary::-webkit-details-marker { display: none; }
-.language-selector summary svg { flex: none; color: var(--muted); }
-.language-name { max-width: min(16ch, 20vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.language-chevron { transition: transform 150ms ease; }
+.language-selector summary:hover, .language-selector[open] summary { background: var(--panel-raised); }
 .language-selector[open] .language-chevron { transform: rotate(180deg); }
-.language-selector summary:hover, .language-selector[open] summary { background: var(--panel); }
-.language-selector summary:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
-.language-menu {
-  position: absolute; z-index: 5; inset-inline-end: 0; top: calc(100% + 6px);
-  width: max-content; min-width: min(12rem, 85vw); max-width: min(20rem, 85vw);
-  max-height: min(22rem, 65dvh); overflow-y: auto; overscroll-behavior: contain;
-  padding: 5px; border: 1px solid var(--line); border-radius: 12px;
-  background: var(--panel); box-shadow: 0 12px 32px #0006, 0 2px 6px #0003;
-}
-.language-heading { padding: 7px 10px 6px; color: var(--subtle); font-size: 12px; }
-.language-menu a {
-  display: flex; align-items: center; justify-content: space-between; gap: 20px;
-  min-height: 40px; padding: 7px 10px; border-radius: 7px; overflow-wrap: anywhere;
-  font-size: 14px; line-height: 1.4;
-}
-.language-menu a[aria-current] {
-  background: color-mix(in srgb, var(--text-accent) 10%, var(--panel));
-  color: var(--text-accent); font-weight: 600;
-}
-.language-menu a svg { flex: none; }
-.language-menu a:hover { background: var(--panel-raised); }
+.language-menu { position: absolute; z-index: 5; inset-inline-end: 0; top: calc(100% + 7px); width: max-content; min-width: 11rem; max-width: 85vw; max-height: 65dvh; overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 8px 22px #12241b1a; }
+.language-heading { padding: 5px 10px; color: var(--subtle); font-size: 11px; }
+.language-menu a { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 40px; padding: 7px 10px; border-radius: 4px; }
+.language-menu a[aria-current], .language-menu a:hover { background: var(--panel-raised); color: var(--text-accent); }
 .language-menu a:focus-visible { outline-offset: -2px; }
-@media (pointer: coarse) { .language-selector summary, .language-menu a { min-height: 44px; } }
-@media (prefers-reduced-motion: reduce) { .language-chevron { transition: none; } }
-@media (max-width: 865px) {
-  .portal-header .topbar-inner { flex-wrap: wrap; gap: 0; padding-top: 7px; }
-  .portal-header .main-nav { order: 1; width: 100%; min-height: 40px; gap: clamp(13px, 3vw, 25px); }
-  .portal-brand { min-height: 39px; }
+@media (max-width: 650px) {
+  .topbar-inner { gap: 12px 20px; min-height: 64px; flex-wrap: wrap; row-gap: 0; padding-top: 8px; }
+  .portal-tools { gap: 8px; }
+  .portal-brand { font-size: 21px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .brand-mark svg { width: 21px; height: 21px; }
+  .nav-account { width: 40px; }
+  .nav-account span { display: none; }
+  .main-nav { order: 1; width: 100%; min-height: 41px; gap: 24px; }
+  .main-nav a { align-self: stretch; height: auto; }
 }
-@media (max-width: 500px) {
-  .portal-tools { gap: 9px; }
-  .portal-header .main-nav { justify-content: flex-start; gap: 12px; overflow-x: auto; }
-  .portal-header .main-nav a { flex: none; justify-content: center; min-height: 44px; padding-inline: 3px; font-size: 12px; line-height: 1.2; text-align: center; gap: 4px; }
+@media (max-width: 380px) {
+  .language-name { display: none; }
+  .language-selector summary { min-width: 44px; padding-inline: 8px; }
 }
-@media (max-width: 390px) {
-  .portal-header .main-nav svg { display: none; }
+@media (pointer: coarse) {
+  .main-nav a, .language-selector summary, .nav-account, .language-menu a { min-height: 44px; }
 }
-@media (pointer: coarse) { .portal-header .main-nav a { min-height: 44px; } }

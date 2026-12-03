@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, House, LibraryBig, UserRound } from 'lucide-react'
+import { ArrowUpRight, Origami, UserRound } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
@@ -23,7 +23,6 @@ import './styles.css'
 import './navigation.css'
 
 const languageKey = 'chrono-app:language'
-const pageIcons = { home: House, problems: LibraryBig, account: UserRound }
 
 function readRoute() {
   let saved: string | null = null
@@ -121,16 +120,17 @@ function Application() {
     navigateTo(link.pathname + link.search + link.hash)
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
-      <a className="brand portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}><span className="brand-mark"><LibraryBig size={19} strokeWidth={2} /></span><span>Lean4Human</span></a>
+      <a className="portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}>
+        <span className="brand-mark"><Origami size={24} strokeWidth={1.65} aria-hidden="true" /></span>Lean4Human
+      </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.map(id => {
-          const Icon = pageIcons[id]
-          return <a key={id} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>
-            <Icon size={15} aria-hidden="true" />{t[id]}
-          </a>
-        })}
+        {portalPages.filter(id => id !== 'account').map(id =>
+          <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
+        <a className="nav-account" aria-label={t.account} aria-current={page === 'account' ? 'page' : undefined} href={pageHref(locale, 'account')}>
+          <UserRound size={16} strokeWidth={1.7} aria-hidden="true" /><span>{t.account}</span>
+        </a>
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
       </div>
     </div></header>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { BookCheck } from 'lucide-react'
 import { readContributions, type ContributionPage } from './account'
 import type { Locale } from './locale'
 import { messages } from './messages'
@@ -37,31 +38,36 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
   }
 
   return <section className="account-card account-contributions" aria-labelledby="account-contributions-heading">
-    <h2 id="account-contributions-heading">{copy.contributionsTitle}</h2>
-    {failed ? <>
-      <p role="alert">{copy.contributionsError}</p>
-      <button className="secondary-button" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>
-        {copy.contributionsRetry}
-      </button>
-    </> : !page ? <p role="status">{copy.contributionsLoading}</p>
-      : page.contributions.length === 0 ? <p>{copy.contributionsEmpty}</p>
-        : <ul className="account-contribution-list">
-          {page.contributions.map(row => <li key={row.repositoryId + ':' + row.pullRequestNumber}>
-            <a href={problemHref(locale, row.problemId)}>{row.problemId} · {row.problemTitle}</a>
-            <div className="account-contribution-links">
-              <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
-              <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
-              <a href={row.runUrl}>{copy.contributionRun}</a>
-            </div>
-          </li>)}
-        </ul>}
-    {(cursors.length > 1 || next) && <nav className="account-contribution-links" aria-label={copy.contributionsTitle}>
-      {cursors.length > 1 && <button className="secondary-button" onClick={() => goTo(cursors.slice(0, -1))}>
-        {copy.contributionsPrevious}
-      </button>}
-      {next && <button className="secondary-button" onClick={() => goTo([...cursors, next])}>
-        {copy.contributionsNext}
-      </button>}
-    </nav>}
+    <h2 id="account-contributions-heading"><BookCheck aria-hidden="true" />{copy.contributionsTitle}</h2>
+    <div className="account-body">
+      {failed ? <>
+        <p role="alert">{copy.contributionsError}</p>
+        <button className="secondary-button" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>
+          {copy.contributionsRetry}
+        </button>
+      </> : !page ? <p role="status">{copy.contributionsLoading}</p>
+        : page.contributions.length === 0 ? <p>{copy.contributionsEmpty}</p>
+          : <ul className="account-contribution-list">
+            {page.contributions.map(row => <li key={row.repositoryId + ':' + row.pullRequestNumber}>
+              <a className="account-proof-link" href={problemHref(locale, row.problemId)}>
+                <strong>{row.problemTitle}</strong>
+                <code>{row.problemId}</code>
+              </a>
+              <div className="account-contribution-links">
+                <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
+                <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
+                <a href={row.runUrl}>{copy.contributionRun}</a>
+              </div>
+            </li>)}
+          </ul>}
+      {(cursors.length > 1 || next) && <nav className="account-contribution-links" aria-label={copy.contributionsTitle}>
+        {cursors.length > 1 && <button className="secondary-button" onClick={() => goTo(cursors.slice(0, -1))}>
+          {copy.contributionsPrevious}
+        </button>}
+        {next && <button className="secondary-button" onClick={() => goTo([...cursors, next])}>
+          {copy.contributionsNext}
+        </button>}
+      </nav>}
+    </div>
   </section>
 }

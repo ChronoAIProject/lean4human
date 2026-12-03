@@ -67,28 +67,29 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
   }
 
   return <><section className="account-card" aria-labelledby="github-heading">
-    <span className="resource-icon tone-blue"><Link2 size={20} /></span>
-    <h2 id="github-heading">{copy.githubTitle}</h2>
-    {error && <p role="alert">{copy[error]}</p>}
-    {!status ? (error === 'githubReauth'
-      ? <a className="primary-button" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}>{copy.signIn}</a>
-      : error
-        ? <button className="secondary-button" onClick={refresh}><RefreshCw size={15} /> {copy.githubRetry}</button>
-        : <p role="status">{copy.githubChecking}</p>)
-      : status.identity ? <>
-        <p>{copy.githubLinked}</p>
-        <dl className="account-details">
-          <dt>{copy.githubLogin}</dt><dd>@{status.identity.login}</dd>
-          <dt>{copy.githubId}</dt><dd><code>{status.identity.githubId}</code></dd>
-        </dl>
-        <button className="secondary-button" disabled={working !== null} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
-        {status.enabled && <div>
-          <button className="secondary-button" disabled={working !== null} onClick={() => void change('start')}><RefreshCw size={15} /> {copy.githubRefreshLogin}</button>
-        </div>}
-      </> : status.enabled ? <>
-        <p>{copy.githubDescription}</p>
-        <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} onClick={() => void change('start')}><Link2 size={15} /> {copy.githubConnect}</button>
-      </> : <p>{copy.githubUnavailable}</p>}
+    <h2 id="github-heading"><Link2 aria-hidden="true" />{copy.githubTitle}</h2>
+    <div className="account-body">
+      {error && <p role="alert">{copy[error]}</p>}
+      {!status ? (error === 'githubReauth'
+        ? <a className="primary-button" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}>{copy.signIn}</a>
+        : error
+          ? <button className="secondary-button" onClick={refresh}><RefreshCw size={15} /> {copy.githubRetry}</button>
+          : <p role="status">{copy.githubChecking}</p>)
+        : status.identity ? <>
+          <p>{copy.githubLinked}</p>
+          <dl className="account-details">
+            <dt>{copy.githubLogin}</dt><dd>@{status.identity.login}</dd>
+            <dt>{copy.githubId}</dt><dd><code>{status.identity.githubId}</code></dd>
+          </dl>
+          <div className="account-links">
+            <button className="secondary-button" disabled={working !== null} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
+            {status.enabled && <button className="secondary-button" disabled={working !== null} onClick={() => void change('start')}><RefreshCw size={15} /> {copy.githubRefreshLogin}</button>}
+          </div>
+        </> : status.enabled ? <>
+          <p>{copy.githubDescription}</p>
+          <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} onClick={() => void change('start')}><Link2 size={15} /> {copy.githubConnect}</button>
+        </> : <p>{copy.githubUnavailable}</p>}
+    </div>
   </section>
     {status?.identity && working !== 'unlink' && <AccountContributions
       key={status.identity.githubId} githubId={status.identity.githubId} subject={subject}
