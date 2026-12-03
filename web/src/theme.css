@@ -1,7 +1,7 @@
 /* Set the deployed preset in app.config.json. Override individual properties
    in an unlayered :root rule below the presets to brand a downstream app. */
 @layer presets {
-  :root, .swatch-nyx {
+  :root {
     --bg: #0d0d0d;
     --panel: #171717;
     --panel-raised: #202021;
@@ -16,7 +16,7 @@
     --font: 'Mona Sans Variable', system-ui, sans-serif;
   }
 
-  :root[data-theme='cma'], .swatch-cma {
+  :root[data-theme='cma'] {
     --bg: #0b0b0c;
     --panel: #141416;
     --panel-raised: #1c1c1f;
@@ -31,7 +31,7 @@
     --font: 'Geist Variable', system-ui, sans-serif;
   }
 
-  :root[data-theme='chronoai'], .swatch-chronoai {
+  :root[data-theme='chronoai'] {
     --bg: #000;
     --panel: #101113;
     --panel-raised: #1b1d22;

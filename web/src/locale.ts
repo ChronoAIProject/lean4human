@@ -2,27 +2,16 @@ import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
 export const { defaultLocale, locales } = registry
-export const developerTopics = ['quickstart', 'identity', 'architecture', 'deployment'] as const
-export type DeveloperTopic = typeof developerTopics[number]
-export const portalPages = ['problems', 'overview', 'discussions', 'developers', 'studio', 'account', 'publishing', ...developerTopics] as const
+export const portalPages = ['problems', 'account'] as const
 export type Page = typeof portalPages[number]
 
-export function isDeveloperTopic(value: string): value is DeveloperTopic {
-  return developerTopics.some(topic => topic === value)
-}
-
-function pageSegment(page: Page): string {
-  return isDeveloperTopic(page) ? 'developers/' + page : page
-}
-
 export function pageHref(locale: Locale, page: Page): string {
-  return '/' + locale + '/' + pageSegment(page)
+  return '/' + locale + '/' + page
 }
 
 function pageAt(path: string) {
   if (!path || path.startsWith('problems/')) return 'problems'
-  if (path.startsWith('discussions/')) return 'discussions'
-  return portalPages.find(page => pageSegment(page) === path)
+  return portalPages.find(page => page === path)
 }
 
 export function isPortalPath(pathname: string): boolean {
@@ -41,16 +30,15 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
   let search = url.search
   if (!path && hash) {
     // Previously published bookmarks stored the route in the fragment on the locale home.
-    const [bookmark, filters] = hash.slice(1).split('?', 2)
-    const oldPath = hash === '#identity' ? 'developers/identity' : hash === '#settings' ? 'studio' : bookmark
+    const [oldPath, filters] = hash.slice(1).split('?', 2)
     if (oldPath && (filters === undefined || oldPath === 'problems') && pageAt(oldPath) && new URL('/' + oldPath, url).pathname === '/' + oldPath) {
       path = oldPath
       if (filters) search += (search ? '&' : '?') + filters
-      hash = hash === '#settings' ? '#settings' : ''
     }
+    hash = ''
   }
   const page = pageAt(path)
-  const suffix = '/' + (page && path ? path : 'problems') + search + hash
+  const suffix = '/' + (page && path ? path : 'problems') + search + (page ? hash : '')
   return { locale, page: page ?? 'problems', suffix }
 }
 
@@ -64,12 +52,4 @@ export function navigateTo(href: string) {
   if (href === location.pathname + location.search + location.hash) return
   history.pushState(null, '', href)
   window.dispatchEvent(new Event(navigationEvent))
-}
-
-export function localized<T>(catalogs: Record<Locale, T>, locale: Locale): T {
-  return catalogs[locale] ?? catalogs[defaultLocale]
-}
-
-export function docPath(path: string, locale: Locale): string {
-  return locale === defaultLocale ? path : path.replace(/\.md$/, '.' + locale + '.md')
 }

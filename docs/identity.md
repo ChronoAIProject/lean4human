@@ -10,9 +10,8 @@ After signing in to the site, select **Use services with Nyx Assistant** and rev
 
 ## Sign in a browser user with OAuth
 
-1. Register a confidential OAuth client for this deployment. Use the exact callback `/api/auth/nyxid/callback` on your app’s origin and keep the client secret and cookie encryption key on the API. If Account says sign-in is unavailable, open its setup guide. [Configure browser sign-in](../api/oauth.md)
+1. Register a confidential OAuth client for this deployment. Use the exact callback `/api/auth/nyxid/callback` on your app’s origin and keep the client secret and cookie encryption key on the API. [Configure browser sign-in](../api/oauth.md)
 2. Open **Account** and choose **Sign in with NyxID**. After a successful callback, **Account ID** shows the verified NyxID subject (`sub`). The OAuth client ID identifies the application.
-3. Open **Discussions** and try replying to a public thread with that browser session. Guests can read public threads. [Discussion permissions](../api/README.md#discussion-spaces)
 
 <details>
 <summary>Browser sessions and discussion permissions</summary>
@@ -33,19 +32,6 @@ Browser writes require a signed-in session on the app’s origin. An external ag
 
 On a deployment with Nyx Assistant enabled, open the panel and choose **Connect**. In NyxID, check the authorization code, the key owner and the services. The widget preselects a dedicated key. **Text only** requests `proxy` access to `llm-nyx` and `chrono-llm-public`. **Text and voice calls** also requests `llm-openai`. The SDK verifies the approved services and receives a separately revocable child credential. The parent secret stays in NyxID.
 
-- **Signed out · Assistant disconnected**
-
-  Browse public threads. Open Account to sign in and reply, or connect Assistant to look up public information.
-- **Signed in · Assistant disconnected**
-
-  Check your Account ID and reply to public threads in Discussions. Connect Assistant to start a text chat or authorize voice.
-- **Signed out · Assistant connected**
-
-  Ask Assistant to open the studio or find public threads. To read your private threads through Assistant, sign in with the account that owns your personal key.
-- **Signed in · Assistant connected**
-
-  Ask Assistant to find public content. To use private discussion tools or post replies through Assistant, check that your verified personal key belongs to the signed-in account on the official NyxID service. Internal organization threads also require the appropriate current role.
-
 Type a message to try text chat. With an authorized voice connection, empty the composer, select **Voice call** and grant microphone access. Dialling requests the browser’s default microphone immediately and starts a new WebRTC session through the OpenAI connection. If the browser finds no input, the widget returns to the composer. Connect a microphone to try again. Clearing **Enable voice calls** ends the current call and hides the call button. The browser remembers that setting for the site. Reloading ends a live call.
 
 <details>
@@ -59,17 +45,7 @@ After browser sign-out or an account switch, the Assistant connection still belo
 
 ### Let the assistant use the portal
 
-Text chat and temporary voice calls use the same portal tools. The model serving the request receives the tool descriptions and the results of tools it invokes, including any private discussion content returned by an authorized read.
-
-| Ask the assistant to… | What the portal does |
-| --- | --- |
-| “Open the identity guide in Chinese” | Opens a portal page, reads the identity guide or returns a resource link. The language list comes from the portal registry. |
-| “Preview the Gallery layout on mobile” | Changes the studio draft and viewport. Reset restores the deployed defaults. Export downloads the configuration for the developer to adopt. |
-| “Which account am I using?” | Checks sign-in status. A matching personal key can read the account details or sign out. For sign-in, Assistant opens Account so the visitor can continue at NyxID. |
-| “Show the latest public threads” | Opens a discussion space or thread and reads public threads and replies anonymously, with pagination. Listing personal and organization spaces uses the portal account. |
-| “Reply to this thread” | Submits the requested reply to the discussion API. For deletions, the portal asks the visitor to confirm the target and audience. |
-
-For private reads and all Assistant discussion writes, the tools require a verified personal key from the official NyxID service and a matching signed-in browser subject. The API checks the current session against `X-Chrono-Expected-Subject` and checks the current role for organization data. Comment creation and edits, thread edits and Assistant deletions use `expectedVisibility` to detect audience changes. If another tab switches the account or authorization changes, reopen the discussion with the matching account and key. [Discussion permissions](../api/README.md#discussion-spaces) · [Studio configuration](../README.md#choose-a-layout-and-palette)
+Text and temporary voice can switch between the catalog and Account, change the site language, and open the sign-in entry. Reading account details or signing out through the Assistant requires a personal key matching the signed-in browser account.
 
 ### Bind identity for another protected tool
 
@@ -82,7 +58,7 @@ For private reads and all Assistant discussion writes, the tools require a verif
 
 ## Register your API for agent calls
 
-1. Open **OpenAPI specification** on the portal, or request `GET /api/openapi.json` on your deployment. The public catalog lists the app configuration operation (`getAppConfig`), discoverable discussion operations and the protected caller identity operation (`getMyIdentity`).
+1. Request `GET /api/openapi.json` on your deployment. The public catalog lists the app configuration operation (`getAppConfig`), discoverable discussion operations and the protected caller identity operation (`getMyIdentity`).
 2. Register the deployment’s HTTPS origin and its agent-facing `/api/nyxid/openapi.json` URL as a NyxID custom service. Set `SERVICE_SLUG` to its slug and `SERVICE_ID` to the returned connection ID. Run `nyxid catalog endpoints "$SERVICE_SLUG" --output json` to check discovery. Enable signed identity propagation on the connection and configure the API with the issuer, JWKS URL, audience and service connection ID. [Register and configure the connection](../api/README.md)
 3. Once the API is ready, use a NyxID CLI session authorized for the connection to invoke `GET /api/v1/me` through the proxy.
 
