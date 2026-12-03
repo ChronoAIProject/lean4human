@@ -24,18 +24,17 @@
       "behavior": "Developers create a GitHub repository from the template and start independent web and Rust API services through one development entry point. The API uses Axum, Kameo, Tokio and the MongoDB Rust driver and publishes its OpenAPI catalog.",
       "acceptance": [
         "Both health endpoints respond and /api/app serves the chosen name and appearance to the same-origin website.",
-        "The protected read-only operation verifies a NyxID assertion for this service. Replicas sharing a stream accept an assertion once across restarts. The actor uses the chrono-kameo-es library. The site compares direct MongoDB CRUD, volatile actors, write-behind, durable-first streams, indexed MongoDB and Elasticsearch projections, crash recovery and scaling limits. The site documents independent write-behind queue selection (bounded memory by default, Redis Streams or Kafka), broker acknowledgement and stream ownership. MongoDB is the default for events and snapshots. Redis Streams is an alternative EventStore. Recovery replays events after the MongoDB snapshot and optional idle cleanup removes only covered log entries. The public site also works without identity configuration.",
+        "The protected read-only operation verifies a NyxID assertion for this service. Replicas sharing a stream accept an assertion once across restarts. The actor uses the chrono-kameo-es library. The architecture guide compares direct MongoDB CRUD, volatile actors, write-behind, durable-first streams, indexed MongoDB and Elasticsearch projections, crash recovery and scaling limits. The architecture guide documents independent write-behind queue selection (bounded memory by default, Redis Streams or Kafka), broker acknowledgement and stream ownership. MongoDB is the default for events and snapshots. Redis Streams is an alternative EventStore. Recovery replays events after the MongoDB snapshot and optional idle cleanup removes only covered log entries. The public site also works without identity configuration.",
         "The local development task starts a persistent MongoDB on loopback or uses the supplied MONGODB_URI. Restarting the API preserves discussions."
       ]
     },
     {
       "id": "app/appearance",
-      "title": "Preview and export layouts and brand palettes",
-      "behavior": "Combine Workspace, Gallery, Focus or ChronoAI editorial with NyxID, Metaverse CMA or ChronoAI colors.",
+      "title": "Apply the site palette",
+      "behavior": "Maintainers select the deployed site palette in app.config.json.",
       "acceptance": [
-        "All twelve combinations can be selected, previewed and exported, including on narrow screens. Refreshing restores the draft.",
-        "Replace app.config.json with the exported file and restart the API. A new visitor sees the selected appearance.",
-        "New pages inherit the active typography and palette. A downstream stylesheet can override shared colors or fonts for the portal, studio preview and its own components."
+        "The catalog and account inherit the selected palette from /api/app.",
+        "New pages inherit the active typography and palette. A downstream stylesheet can override shared colors or fonts for the portal and its own components."
       ]
     },
     {
@@ -56,7 +55,7 @@
       "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
       "acceptance": [
         "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
-        "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out. An unconfigured fork links to setup.",
+        "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out.",
         "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection."
       ]
     },
@@ -90,7 +89,7 @@
     {
       "id": "app/discussions",
       "title": "Discuss in public, personal and organization spaces",
-      "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",
+      "behavior": "Clients browse published discussions through the API. Authorized clients manage threads and comments in the spaces available to their NyxID identity.",
       "acceptance": [
         "Anyone can read public threads and comments. Any signed-in browser user can reply, including people outside the publishing organization. Only the owner can access a private personal thread.",
         "Current organization viewers can read internal threads. Members can also create internal threads and comment. Admins can manage and publish organization threads. A revoked role loses its access, and an unavailable role lookup grants no organization privileges.",
@@ -125,13 +124,12 @@
       "title": "Use Nyx Assistant for text, voice and portal actions",
       "behavior": "Visitors authorize an Assistant key for text chat and temporary voice, and can act on the portal through the same registered page tools in either mode.",
       "acceptance": [
-        "Enable the widget when the API variable is absent. An explicit false skips loading the widget code. Keep the deployment flag out of appearance exports.",
-        "The launcher and open chat panel follow the active site palette. Previewing another palette updates the same widget in place.",
+        "Enable the widget when the API variable is absent. An explicit false skips loading the widget code.",
+        "The launcher and open chat panel follow the active site palette.",
         "On a supported browser the SDK restores the verified encrypted grant. Reloading the same tab and portal account restores the open panel, composer draft and recent text conversation for the same child credential. Switching accounts or credentials isolates those records. Refreshing ends an active voice call.",
         "Visitors can turn voice calls off or on in the widget. Dialling requests the default microphone without application device configuration. When no input is available the composer stays usable and visitors can retry after connecting a microphone.",
-        "With microphone permission a visitor can start a temporary voice call through the authorized llm-openai connection. Text and temporary voice can navigate, switch any registered locale, find resources and preview, reset or export a studio layout.",
-        "Public discussion reads work anonymously. Private reads and writes require a verified personal Assistant key that matches the active browser user and NyxID authority. The API checks the browser subject, organization role and thread audience when executing a request.",
-        "A visitor can manage account sign-in, browse spaces, read threads and comments with pagination, and create, edit or delete permitted discussions through the registered tools. Deleting a thread or reply shows the target and audience and requires the visitor’s confirmation."
+        "With microphone permission a visitor can start a temporary voice call through the authorized llm-openai connection. Text and temporary voice can navigate between the catalog and account and switch any registered locale.",
+        "A visitor can open sign-in. Reading account details or signing out through the assistant requires a personal key matching the active browser account."
       ],
       "evidence": [
         "https://github.com/ChronoAIProject/chrono-app-template/issues/23",
@@ -140,20 +138,9 @@
       ]
     },
     {
-      "id": "app/developer-portal",
-      "title": "Build and deploy an app from the Developer Center",
-      "behavior": "The home and main navigation lead to a bilingual Developer Center for getting started, API and identity integration, architecture and data, and deployment.",
-      "acceptance": [
-        "Each topic has a shareable address. Refresh, browser history and language switching retain the selected topic on desktop and narrow screens. Existing identity guide addresses and assistant tools open the identity topic.",
-        "A template author can create a repository, run the app locally, read its same-origin configuration, preview and export a layout, and follow the appropriate first deployment or update guide to a ready release.",
-        "Developers can choose browser sign-in, assistant authorization or proxy service registration and verify the result. The architecture topic explains the request path, storage choices, recovery and scaling using the same guides as repository readers.",
-        "Explain the principals, scope and lifetime of browser login, assistant child credentials, proxy assertions and deployment credentials. For each of the four browser/assistant states, show a permitted action and the next step before the developer reference. Provide direct links to Account and Discussions."
-      ]
-    },
-    {
       "id": "lean4human/problem-publishing",
       "title": "Publish a saved Lean problem as a proposition with its permanent ID",
-      "behavior": "A current administrator of the configured NyxID publishing organization saves and reopens a private draft, publishes the exact saved revision, and can resume provisioning for its permanent number. The browser editor offers bilingual preview, and a NyxID Agent Key can use the publishing API without a browser session.",
+      "behavior": "A current administrator of the configured NyxID publishing organization saves and reopens a private draft, publishes the exact saved revision, and can resume provisioning for its permanent number. A NyxID Agent Key can use the publishing API without a browser session.",
       "acceptance": [
         "Require the current admin role in the configured NyxID organization for every publishing read and write. Browser mutations check the same origin, and an expected-subject header binds the request to the browser account when supplied.",
         "NyxID OpenAPI discovery exposes listing, reading, creating and saving drafts, publishing, recovery, metadata edits and publisher proof replay. Each proxy call requires a fresh signed assertion and matching active-account authorization from the short-lived account:read delegation token. When the delegation header is absent, a forwarded NyxID bearer with matching userinfo can prove the same live role. Proxy authorization uses the signed subject and ignores browser cookies.",
@@ -163,7 +150,7 @@
         "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
-        "Show the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
+        "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
       ],
       "requires": ["app/nyxid-account", "app/numbered-repository-provisioning"],
       "evidence": [
@@ -177,9 +164,9 @@
       "title": "Localize the website and repository guides",
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
-        "Navigation, studio, identity, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "The catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
         "Use English for the default repository guides, including AGENTS.md and CLAUDE.md after setup. Link to their Simplified Chinese editions. Adding a language requires a registry entry and translated resources without application logic changes.",
-        "Pages, developer guides and discussion destinations have shareable locale-prefixed paths. Direct loads, reloads and browser history return to the same destination. Existing portal hash bookmarks open their canonical paths."
+        "The website serves the catalog, including problem details, and the account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]
     },
     {

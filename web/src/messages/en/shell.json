@@ -1,23 +1,8 @@
 {
   "problems": "Problems",
-  "overview": "Overview",
-  "discussions": "Discussions",
-  "developers": "Developer Center",
-  "studio": "Studio",
   "account": "Account",
   "home": "Lean4Human home",
-  "portal": "Developer portal",
   "nav": "Main navigation",
   "language": "Language",
-  "docs": "Platform docs",
-  "template": "Chrono app template",
-  "source": "Template source",
-  "unavailable": "Configuration unavailable",
-  "invalid": "The app configuration has an unsupported format.",
-  "network": "The configuration API could not be reached.",
-  "http": "The configuration API returned HTTP {status}.",
-  "retry": "Retry connection",
-  "loading": "Loading your app…",
-  "connected": "API connected",
   "assistantRetry": "Reload to start Nyx assistant"
 }
