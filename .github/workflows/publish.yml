@@ -120,7 +120,7 @@ jobs:
           ' <<< "$RESULTS"
   publish:
     needs: [select, check]
-    if: needs.check.result == 'success' && needs.select.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.check.result == 'success' && needs.select.outputs.publish == 'true' }}
     permissions:
       contents: read
       packages: write
