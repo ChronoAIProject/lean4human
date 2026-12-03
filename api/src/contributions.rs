@@ -27,6 +27,7 @@ pub(crate) struct AccountContributions {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContributionQuery {
     cursor: Option<String>,
+    locale: Option<String>,
 }
 
 fn cursor_pair(cursor: &str) -> Result<(&str, &str)> {
@@ -105,7 +106,7 @@ pub(crate) struct ContributionPage {
     next_cursor: Option<String>,
 }
 
-fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
+fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
     let mut filter = doc! {
         "author.githubId": github_id,
         "$expr": { "$eq": ["$author.githubId", github_id] },
@@ -148,7 +149,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
                 ]}} },
                 { "$sort": { "problemId": -1 } },
                 { "$limit": 1 },
-                { "$project": { "_id": 0, "problemId": 1, "title": 1, "repository.url": 1 } },
+                { "$project": { "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"), "repository.url": 1 } },
             ],
             "as": "problem",
         } },
@@ -176,9 +177,10 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>) -> Vec<Document> {
 
 /// List verified proof contributions for the current browser account's GitHub binding.
 #[utoipa::path(get, path = "/api/v1/account/contributions", security(("BrowserSession" = [])),
-    params(("cursor" = Option<String>, Query, description = "The previous page's nextCursor")),
+    params(("cursor" = Option<String>, Query, description = "The previous page's nextCursor"),
+        ("locale" = Option<String>, Query, description = "Registered site language for problem titles. Defaults to English.")),
     responses((status = 200, body = ContributionPage),
-        (status = 400, description = "Invalid cursor"),
+        (status = 400, description = "Invalid cursor or language"),
         (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Account or binding changed"),
         (status = 503, description = "Contribution data unavailable")))]
@@ -189,6 +191,10 @@ pub(crate) async fn list(
 ) -> Result<Json<ContributionPage>> {
     let (_, session) = auth::verified_browser_session(&app, &headers)?;
     let Query(query) = query.map_err(|_| BAD_CURSOR)?;
+    let locale = LocaleQuery {
+        locale: query.locale,
+    }
+    .resolve()?;
     let after = query.cursor.as_deref().map(cursor_pair).transpose()?;
     let Some(binding) = app.github.identity(&session).await? else {
         return Ok(Json(ContributionPage::default()));
@@ -211,7 +217,7 @@ pub(crate) async fn list(
         })
         .await?;
     let mut rows: Vec<Document> = records
-        .aggregate(pipeline(&binding.github_id, after))
+        .aggregate(pipeline(&binding.github_id, after, locale))
         .collation(problems::catalog_collation())
         .max_time(Duration::from_secs(3))
         .await?

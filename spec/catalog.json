@@ -79,7 +79,7 @@
       "behavior": "Signed-in contributors see historical verified proofs and disproofs attributed to the GitHub user ID currently linked to their NyxID issuer and subject.",
       "acceptance": [
         "Proofs dated before binding appear once the corresponding GitHub ID is linked. Renames preserve the match. Unlinking removes the contribution view, and a new binding shows the new account's history.",
-        "Show one entry per repository and PR for published targets. Each entry links to the ready problem, the PR, the verified SHA, and the original verification run attempt.",
+        "Show one entry per repository and PR for published targets. Show its title in the selected language. Each entry links to the ready problem, the PR, the verified SHA, and the original verification run attempt.",
         "Repeated receipts do not duplicate entries across pages. Later failures preserve the original evidence. Unlinking preserves public proof attribution."
       ],
       "evidence": [
@@ -149,7 +149,7 @@
         "When publishing, freeze the draft ObjectId UTC date and time, a collision-checked uppercase hex suffix of at least four characters and an English phrase describing the proposition into a single repo-safe permanent ID. Use only the frozen ID to address a published proposition. The first successful publish starts repository provisioning after the freeze. A repeated draft ID and published revision resolve to the same number after concurrent requests or service restart.",
         "An administrator can resume repository provisioning from the existing numbered publication's checkpoint by internal ID without supplying an editor revision.",
         "Save any number of disciplines up to the documented limit as independent subject labels. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
-        "Administrators can save translations of title, statement, assumptions and source by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
+        "Administrators can save translations of title, statement, assumptions, source, subject labels, citations and locators by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
         "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
       ],
@@ -177,7 +177,7 @@
       "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
-        "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
+        "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Subject filters use stable keys across languages. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
         "Through a stable locale link, read the statement, assumptions, frozen Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
         "Render LaTeX in the displayed statement and assumptions with KaTeX. Authors can write $...$ or \\(...\\) for inline math and $$...$$ or \\[...\\] for displayed equations. Preserve plain text, and keep unrenderable formulas readable as source text.",
         "On Detlefs and other targets with a generated formula, render the same formula in both locales when its problem ID, target ID, baseline SHA and source digest match the published target. Wrap generated formulas at mathematical operators as the column narrows and keep the fixed Lean source available.",
@@ -190,7 +190,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/15",
         "https://github.com/the-omega-institute/lean4human/issues/75",
         "https://github.com/the-omega-institute/lean4human/issues/93",
-        "https://github.com/the-omega-institute/lean4human/issues/96"
+        "https://github.com/the-omega-institute/lean4human/issues/96",
+        "https://github.com/the-omega-institute/lean4human/issues/101"
       ]
     },
     {
@@ -198,7 +199,7 @@
       "title": "Find and vote for hot problems",
       "behavior": "Visitors use the bilingual home page to find published Lean problems that the community wants solved. A signed-in NyxID account can vote once per problem.",
       "acceptance": [
-        "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Show titles in the selected language, falling back to English and then the original title. Link each entry to its problem detail and offer access to the full catalog.",
+        "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Show titles and subject labels in the selected language, falling back to English and then the original text. Link each entry to its problem detail and offer access to the full catalog.",
         "Use a same-origin NyxID browser session to record a vote. Concurrent submissions and retries by the same account count once. The home page reads the public total and restores the current account's voted state after a reload.",
         "Reject votes on unpublished or resolved problems. Proof and disproof continue to come from verified evidence."
       ],

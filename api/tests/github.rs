@@ -31,6 +31,18 @@ async fn contributions_require_the_verified_browser_principal() {
             "invalid_contribution_cursor"
         );
     }
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            &format!("{CONTRIBUTIONS}?locale=unknown"),
+            &session,
+            Value::Null,
+            400
+        )
+        .await["error"],
+        "invalid_problem_locale"
+    );
     session.insert("x-chrono-expected-subject", "other".parse().unwrap());
     expect(&app, M::GET, CONTRIBUTIONS, &session, Value::Null, 409).await;
     session.insert("x-nyxid-identity-token", "proxy-token".parse().unwrap());
@@ -453,11 +465,16 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let mut retired = problem(first_problem_id, "ready", "103", "retired");
     retired.remove("problemId");
     retired.insert("number", 86_i64);
+    let mut first_problem = problem(first_problem_id, "ready", "100", "first");
+    first_problem.insert(
+        "translations",
+        doc! {"en": {"title": "English title"}, "zh": {"title": "中文题名"}},
+    );
     app.store
         .db
         .collection("proofProblems")
         .insert_many([
-            problem(first_problem_id, "ready", "100", "first"),
+            first_problem,
             problem(problem_id, "ready", "101", "second"),
             problem(draft_id, "draft", "102", "draft"),
             retired,
@@ -554,7 +571,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(
         rows[18],
         json!({
-            "problemId":first_problem_id, "problemTitle":"Proof problem", "repositoryId":"100",
+            "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100",
             "pullRequestNumber":"42", "proofSha": positive,
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -565,6 +582,22 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(rows[19]["problemId"], problem_id);
     assert!(rows[19].get("problemNumber").is_none());
     assert_eq!(rows[19]["pullRequestNumber"], "42");
+    let localized = expect(
+        &app,
+        M::GET,
+        &format!("{CONTRIBUTIONS}?locale=zh"),
+        &ada,
+        Value::Null,
+        200,
+    )
+    .await;
+    let mut expected = first.clone();
+    for entry in expected["contributions"].as_array_mut().unwrap() {
+        if entry["problemId"] == first_problem_id {
+            entry["problemTitle"] = json!("中文题名");
+        }
+    }
+    assert_eq!(localized, expected);
 
     records
         .update_one(
