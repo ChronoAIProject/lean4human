@@ -190,7 +190,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
-function ProblemMath({ text }: { text: string }) {
+function ProblemMath({ text, wrap = false }: { text: string; wrap?: boolean }) {
   const paragraph = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     const element = paragraph.current
@@ -210,13 +210,18 @@ function ProblemMath({ text }: { text: string }) {
           { left: '\\(', right: '\\)', display: false },
         ],
         trust: false,
+        // Fixed-size parentheses let KaTeX wrap within the generated groups.
+        preProcess: wrap
+          ? math => math.replaceAll('\\left(', '\\bigl(').replaceAll('\\right)', '\\bigr)')
+          : undefined,
       })
     }, () => { /* The original text remains visible if the assets fail to load. */ })
     return () => { active = false }
-  }, [text])
+  }, [text, wrap])
 
-  // KaTeX updates this paragraph's descendants. Replace the node if the source changes.
-  return <p key={text} className="problem-math" ref={paragraph}>{text}</p>
+  // KaTeX updates this paragraph's descendants. Replace the node if its input changes.
+  const className = wrap ? 'problem-math problem-math--wrap' : 'problem-math'
+  return <p key={String(wrap) + text} className={className} ref={paragraph}>{text}</p>
 }
 
 function ProblemArticle({ identifier, locale, contribute }: { identifier?: string; locale: Locale; contribute: boolean }) {
@@ -252,7 +257,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       <div className="problem-paper">
         <section><h2>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><ProblemMath text={problem.assumptions} /></section>}
-        {formula && <section><h2>{t.formula}</h2><ProblemMath text={String.raw`\[${formula}\]`} /></section>}
+        {formula && <section><h2>{t.formula}</h2><ProblemMath text={String.raw`\[${formula}\]`} wrap /></section>}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>
