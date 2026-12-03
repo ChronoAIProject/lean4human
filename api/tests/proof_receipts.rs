@@ -99,15 +99,43 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
             "report_digest": hash(b"original kernel result")
         }
     });
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in [
+    zip_artifact([
         ("plan.json", serde_json::to_vec(&plan).unwrap()),
         (
             "proof-output/receipt.json",
             serde_json::to_vec(&receipt).unwrap(),
         ),
         ("proof-output/kernel.log", log.to_vec()),
-    ] {
+    ])
+}
+
+fn upgrade_archive(fixture: &Value, identity: Value) -> Vec<u8> {
+    let plan = json!({
+        "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": true,
+        "shards": [],
+    });
+    let elaboration = json!({
+        "schema": "mathesis.target-elaboration.v1",
+        "closed_prop_guard": true,
+        "environment": fixture["registry"]["environment"],
+        "targets": {TARGET: DIGEST},
+        "checked_at": "2026-12-01T23:46:00Z",
+        "environment_files": {
+            "lake-manifest.json": DIGEST, "lakefile.toml": DIGEST, "lean-toolchain": DIGEST
+        },
+    });
+    zip_artifact([
+        ("plan.json", serde_json::to_vec(&plan).unwrap()),
+        (
+            "proof-output/elaboration.json",
+            serde_json::to_vec(&elaboration).unwrap(),
+        ),
+    ])
+}
+
+fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         writer.start_file(name, opts).unwrap();
@@ -309,6 +337,7 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
     let upload = UploadWindow {
         started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
         completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
+        policy_upgrade: false,
     };
     let artifacts = |items: Vec<Value>| -> Artifacts {
         serde_json::from_value(json!({"total_count": items.len(), "artifacts": items})).unwrap()
@@ -1460,9 +1489,12 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
     use axum::extract::Request as HttpRequest;
 
     const MERGE: &str = "3333333333333333333333333333333333333333";
+    const REFRESHED_MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
     const TREE: &str = "4444444444444444444444444444444444444444";
+    const FIRST_MERGE: &str = "5555555555555555555555555555555555555555";
+    const FIRST_HEAD: &str = "6666666666666666666666666666666666666666";
+    const NEW_BASE: &str = "7777777777777777777777777777777777777777";
     let fixture = fork_fixture();
-    let bytes = archive(&fixture, "proved", b"original kernel result");
     let mut run = fixture["attempt"].clone();
     run["event"] = json!("pull_request_target");
     run["path"] = json!(PROOF_WORKFLOW);
@@ -1484,10 +1516,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
     }));
     let mut other_job = job.clone();
     other_job["name"] = json!("Additional check");
-    let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
-    artifact["name"] = json!("paper-proof-4-1");
     let mut canonical = fixture["fork"]["pull"].clone();
-    canonical["base"]["sha"] = json!(BASE);
     canonical["head"]["sha"] = json!(HEAD);
     canonical["merge_commit_sha"] = json!(MERGE);
     canonical["state"] = json!("open");
@@ -1503,15 +1532,80 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "wrong_tree",
         "wrong_ancestor",
         "permission_repaired",
+        "unmerged_prior_proof",
+        "owner_update",
+        "owner_failed_lean",
+        "outsider_update",
+        "unverified_first_merge",
+        "policy_upgrade",
+        "policy_upgrade_with_unknown_field",
+        "policy_upgrade_extra_change",
+        "policy_upgrade_enable_updates",
+        "proof_during_policy_upgrade",
+        "first_proof_after_upgrade",
     ] {
+        let base = match scenario {
+            "owner_update" | "owner_failed_lean" | "outsider_update" | "unverified_first_merge" => {
+                NEW_BASE
+            }
+            "policy_upgrade_enable_updates" | "proof_during_policy_upgrade" => FIRST_MERGE,
+            "first_proof_after_upgrade" => NEW_BASE,
+            _ => BASE,
+        };
+        let enable_updates = scenario == "policy_upgrade_enable_updates";
+        let both_upgrades_landed = scenario == "first_proof_after_upgrade";
+        let first_upgrade_landed =
+            enable_updates || both_upgrades_landed || scenario == "proof_during_policy_upgrade";
+        let upgrade = enable_updates
+            || matches!(
+                scenario,
+                "policy_upgrade"
+                    | "policy_upgrade_with_unknown_field"
+                    | "policy_upgrade_extra_change"
+            );
+        let contributor = if matches!(scenario, "outsider_update" | "unmerged_prior_proof") {
+            999
+        } else {
+            234
+        };
+        let mut identity = original_identity();
+        identity["base"] = json!(base);
+        identity["contributor_id"] = json!(contributor);
+        let checker = if base != BASE {
+            provisioning::UPDATE_CHECKER
+        } else {
+            CHECKER
+        };
+        identity["harness_revision"] = json!(checker);
+        let bytes = if upgrade {
+            upgrade_archive(&fixture, identity)
+        } else {
+            archive_with_identity(&fixture, "proved", b"original kernel result", identity)
+        };
+        let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
+        artifact["name"] = json!("paper-proof-4-1");
+        let mut canonical = canonical.clone();
+        canonical["base"]["sha"] = json!(base);
+        canonical["user"]["id"] = json!(contributor);
+        let mut run = run.clone();
+        if upgrade {
+            canonical["head"]["repo"]["id"] = json!(REPOSITORY);
+            run["head_repository"]["id"] = json!(REPOSITORY);
+            artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
+        }
+        if scenario == "owner_failed_lean" {
+            run["conclusion"] = json!("failure");
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let app = receipt_app(&receipt_settings(), &origin).await;
         let posts = Arc::new(AtomicUsize::new(0));
         let downloads = Arc::new(AtomicUsize::new(0));
         let stale = Arc::new(AtomicBool::new(false));
+        let regenerated = Arc::new(AtomicBool::new(false));
         let provider = Router::new().fallback({
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
+            let regenerated = regenerated.clone();
             let (run, source, job, other_job, artifact, bytes, canonical, registry) = (
                 run.clone(), source.clone(), job.clone(), other_job.clone(), artifact.clone(),
                 bytes.clone(), canonical.clone(), fixture["registry"].clone(),
@@ -1519,6 +1613,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let blob = format!("{origin}blob");
             move |request: HttpRequest| async move {
                 let path = request.uri().path().to_owned();
+                let current_merge = if regenerated.load(Ordering::Relaxed) {
+                    REFRESHED_MERGE
+                } else {
+                    MERGE
+                };
                 let query = request.uri().query().map(str::to_owned);
                 let auth = request.headers().get("authorization").map(|value| value.to_str().unwrap().to_owned());
                 if path == "/app/installations/20/access_tokens" {
@@ -1536,7 +1635,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     assert!(auth.is_none());
                     return bytes.into_response();
                 }
-                if path == format!("/repos/{SLUG}/statuses/{MERGE}") {
+                if path == format!("/repos/{SLUG}/statuses/{current_merge}") {
                     assert_eq!(request.method(), "POST");
                     assert_eq!(auth.as_deref(), Some("Bearer status-token"));
                     let input: Value = serde_json::from_slice(&to_bytes(request.into_body(), 4096).await.unwrap()).unwrap();
@@ -1558,14 +1657,15 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 let json = match relative {
                     "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
                     "/branches/main" => json!({"name":"main","protected":true,
-                        "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { LATER_HEAD } else { BASE }}}),
+                        "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { FIRST_MERGE } else { base }}}),
                     "/activity" => {
                         assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"));
-                        json!([{"ref":MAIN_REF,"before":TREE,"after":BASE,"timestamp":
+                        json!([{"ref":MAIN_REF,"before":if base == NEW_BASE { FIRST_MERGE } else { TREE },"after":base,"timestamp":
                             if scenario == "late_activity" { "2026-12-01T23:41:00Z" } else { "2026-12-01T23:39:00Z" }}])
                     }
                     "/pulls/4" => {
                         let mut pull = canonical;
+                        pull["merge_commit_sha"] = json!(current_merge);
                         if stale.load(Ordering::Relaxed)
                             && matches!(scenario, "stale_head" | "advanced_head")
                         {
@@ -1573,22 +1673,125 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         }
                         pull
                     }
-                    path if path == format!("/git/commits/{MERGE}") => json!({"sha":MERGE,
+                    path if path == format!("/git/commits/{current_merge}") => json!({"sha":current_merge,
                         "tree":{"sha":if scenario == "wrong_tree" { LATER_HEAD } else { TREE }},
-                        "parents":[{"sha":BASE},{"sha":HEAD}]}),
+                        "parents":[{"sha":base},{"sha":HEAD}]}),
                     path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
-                    path if path == format!("/compare/{BASE}...{HEAD}") =>
-                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { BASE }}}),
-                    path if path == format!("/contents/{PROOF_WORKFLOW}") => {
-                        assert_eq!(query, Some(format!("ref={BASE}")));
-                        return include_bytes!("fixtures/mathesis/paper-proof.yml").as_slice().into_response();
+                    path if upgrade && path == format!("/git/trees/{HEAD}") => {
+                        assert_eq!(query.as_deref(), Some("recursive=1"));
+                        let entries = [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+                            .map(|path| json!({"path":path,"mode":"100644","type":"blob"}));
+                        json!({"truncated":false,"tree":entries})
                     }
-                    "/contents/lean/targets.json" => registry,
+                    path if upgrade && path == format!("/compare/{base}...{HEAD}") => {
+                        let mut files = vec![json!({"filename":TARGET_REGISTRY,"status":"modified"})];
+                        if !enable_updates {
+                            files.extend([PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+                                .map(|path| json!({"filename":path,"status":"modified"})));
+                        }
+                        if scenario == "policy_upgrade_extra_change" {
+                            files.push(json!({"filename":"lean/environment/lean-toolchain","status":"modified"}));
+                        }
+                        json!({"base_commit":{"sha":base},"merge_base_commit":{"sha":base},"files":files})
+                    }
+                    path if path == format!("/compare/{base}...{HEAD}") =>
+                        json!({"base_commit":{"sha":base},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { base }}}),
+                    path if base == NEW_BASE && path == format!("/compare/{BASE}...{NEW_BASE}") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100&page=1"));
+                        json!({
+                            "base_commit":{"sha":BASE},
+                            "merge_base_commit":{"sha":BASE},
+                            "total_commits":4,
+                            "commits":[
+                                {"sha":FIRST_HEAD,"parents":[{"sha":BASE}]},
+                                {"sha":FIRST_MERGE,"parents":[{"sha":BASE},{"sha":FIRST_HEAD}]},
+                                {"sha":LATER_HEAD,"parents":[{"sha":FIRST_MERGE}]},
+                                {"sha":NEW_BASE,"parents":[{"sha":FIRST_MERGE},{"sha":LATER_HEAD}]}
+                            ]
+                        })
+                    }
+                    path if first_upgrade_landed && path == format!("/compare/{BASE}...{FIRST_MERGE}") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100&page=1"));
+                        json!({
+                            "base_commit":{"sha":BASE},
+                            "merge_base_commit":{"sha":BASE},
+                            "total_commits":2,
+                            "commits":[
+                                {"sha":FIRST_HEAD,"parents":[{"sha":BASE}]},
+                                {"sha":FIRST_MERGE,"parents":[{"sha":BASE},{"sha":FIRST_HEAD}]}
+                            ]
+                        })
+                    }
+                    path if base != BASE && path == format!("/commits/{FIRST_MERGE}/pulls") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100"));
+                        json!([
+                            {
+                                "id":5596777802_u64,"number":3,"state":"closed",
+                                "base":{"ref":"main","repo":{"id":REPOSITORY},"sha":BASE},
+                                "head":{"ref":"first-proof","repo":{"id":1480000234},"sha":FIRST_HEAD},
+                                "user":{"id":if first_upgrade_landed { 999 } else { 234 },"login":"first-proof-author"},
+                                "merged_at":"2026-12-01T23:33:00Z","merge_commit_sha":FIRST_MERGE
+                            },
+                            {
+                                "id":5596777801_u64,"number":2,"state":"closed",
+                                "base":{"ref":"main","repo":{"id":REPOSITORY},"sha":BASE},
+                                "head":{"ref":"competing-proof","repo":{"id":1480000235},"sha":LATER_HEAD},
+                                "user":{"id":999,"login":"other-author"},
+                                "merged_at":null,"merge_commit_sha":FIRST_MERGE
+                            }
+                        ])
+                    }
+                    path if both_upgrades_landed && path == format!("/commits/{NEW_BASE}/pulls") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100"));
+                        json!([{
+                            "id":5596777804_u64,"number":5,"state":"closed",
+                            "base":{"ref":"main","repo":{"id":REPOSITORY},"sha":FIRST_MERGE},
+                            "head":{"ref":"enable-updates","repo":{"id":REPOSITORY},"sha":LATER_HEAD},
+                            "user":{"id":999,"login":"upgrade-author"},
+                            "merged_at":"2026-12-01T23:36:00Z","merge_commit_sha":NEW_BASE
+                        }])
+                    }
+                    path if path == format!("/contents/{PROOF_WORKFLOW}") => {
+                        let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
+                        assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
+                        return include_str!("fixtures/mathesis/paper-proof.yml")
+                            .replace(CHECKER, if upgrade && revision == Some(HEAD) { UPDATE_CHECKER } else { checker })
+                            .into_response();
+                    }
+                    path if upgrade && path == format!("/contents/{PUBLISH_WORKFLOW}") => {
+                        assert_eq!(query, Some(format!("ref={HEAD}")));
+                        return include_str!("fixtures/mathesis/paper-publish.yml")
+                            .replace(CHECKER, UPDATE_CHECKER)
+                            .into_response();
+                    }
+                    "/contents/lean/targets.json" => {
+                        if upgrade && query == Some(format!("ref={HEAD}")) {
+                            let mut candidate = registry;
+                            candidate["harness_revision"] = json!(UPDATE_CHECKER);
+                            if enable_updates || scenario == "policy_upgrade_with_unknown_field" {
+                                candidate["allow_solution_updates"] = json!(true);
+                            }
+                            candidate
+                        } else if enable_updates && query == Some(format!("ref={FIRST_MERGE}")) {
+                            let mut original = registry;
+                            original["harness_revision"] = json!(UPDATE_CHECKER);
+                            original
+                        } else {
+                            assert_eq!(query, Some(format!("ref={BASE}")));
+                            registry
+                        }
+                    }
                     path if path == format!("/actions/runs/{RUN}/attempts/1") => run,
                     path if path == format!("/actions/runs/{RUN}/attempts/1/jobs") => {
                         let mut contribution = job;
-                        if scenario == "maintenance" {
+                        if scenario == "maintenance" || upgrade {
                             contribution["steps"][1]["conclusion"] = json!("skipped");
+                        }
+                        if upgrade {
+                            contribution["steps"].as_array_mut().unwrap().push(json!({
+                                "number":18, "name":"Extract target statements for maintenance validation",
+                                "conclusion":"success"
+                            }));
                         }
                         json!({"total_count":2,"jobs":[other_job,contribution]})
                     }
@@ -1620,12 +1823,106 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             .unwrap();
         let key = doc! {"_id": attempt(&registration()).key()};
         let inbox = app.store.proof_attempts().await.unwrap();
+        if base != BASE || scenario == "unmerged_prior_proof" {
+            let binding = registration();
+            let prior = Attempt {
+                run: LATER_RUN,
+                ..attempt(&binding)
+            };
+            let mut archived = prior.inbox_binding();
+            let mut first_identity = original_identity();
+            first_identity["pull_request"] = json!(3);
+            first_identity["head"] = json!(FIRST_HEAD);
+            let first_author = if first_upgrade_landed { "999" } else { "234" };
+            let original = if first_upgrade_landed {
+                first_identity["contributor_id"] = json!(999);
+                upgrade_archive(&fixture, first_identity)
+            } else {
+                archive_with_identity(
+                    &fixture,
+                    "proved",
+                    b"original kernel result",
+                    first_identity,
+                )
+            };
+            archived.extend(doc! {
+                "_id": prior.key(),
+                "mergeStatus": "success",
+                "verifiedReceipt": {
+                    "citation": {
+                        "verdict": if first_upgrade_landed { POLICY_UPGRADE } else { "proved" },
+                        "proofSha": if scenario == "unverified_first_merge" { LATER_HEAD } else { FIRST_HEAD },
+                        "pullRequestNumber": "3",
+                        "author": {"githubId": first_author, "login": "first-proof-author"},
+                        "receiptEvidence": {
+                            "artifactDigest": format!("sha256:{}", hash(&original)),
+                            "workflowKind": TOPIC_SOURCE,
+                            "workflowRevision": BASE,
+                            "checkerRevision": CHECKER,
+                        },
+                        "topicProof": {
+                            "pullId": "5596777802",
+                            "headRepository": "1480000234",
+                            "headBranch": "first-proof",
+                            "authorId": first_author,
+                        }
+                    },
+                    "archive": Binary {
+                        subtype: mongodb::bson::spec::BinarySubtype::Generic,
+                        bytes: original,
+                    }
+                }
+            });
+            if both_upgrades_landed {
+                let mut second = archived.clone();
+                let second_attempt = Attempt {
+                    run: LATER_RUN + 1,
+                    ..prior
+                };
+                second.insert("_id", second_attempt.key());
+                second.insert("runId", second_attempt.run.to_string());
+                let data = second.get_document_mut("verifiedReceipt").unwrap();
+                let citation = data.get_document_mut("citation").unwrap();
+                citation.insert("proofSha", LATER_HEAD);
+                citation.insert("pullRequestNumber", "5");
+                let evidence = citation.get_document_mut("receiptEvidence").unwrap();
+                evidence.insert("workflowRevision", FIRST_MERGE);
+                evidence.insert("checkerRevision", UPDATE_CHECKER);
+                let mut identity = original_identity();
+                identity["base"] = json!(FIRST_MERGE);
+                identity["head"] = json!(LATER_HEAD);
+                identity["pull_request"] = json!(5);
+                identity["contributor_id"] = json!(999);
+                identity["harness_revision"] = json!(UPDATE_CHECKER);
+                let bytes = upgrade_archive(&fixture, identity);
+                evidence.insert("artifactDigest", format!("sha256:{}", hash(&bytes)));
+                data.insert(
+                    "archive",
+                    Binary {
+                        subtype: mongodb::bson::spec::BinarySubtype::Generic,
+                        bytes,
+                    },
+                );
+                inbox.insert_one(second).await.unwrap();
+            }
+            inbox.insert_one(archived).await.unwrap();
+        }
         if scenario == "advanced_head" {
             stale.store(true, Ordering::Relaxed);
         }
         let mut event = completed_event(1);
         event["workflow_run"]["path"] = json!(PROOF_WORKFLOW);
         event["workflow_run"]["event"] = json!("pull_request_target");
+        if scenario == "owner_failed_lean" {
+            let mut failed = event.clone();
+            failed["workflow_run"]["conclusion"] = json!("failure");
+            let response = router(app.clone())
+                .oneshot(signed_request(&app, &failed))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert!(inbox.find_one(key.clone()).await.unwrap().is_none());
+        }
         let deliver = || async {
             router(app.clone())
                 .oneshot(signed_request(&app, &event))
@@ -1636,12 +1933,30 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         assert_eq!(deliver().await, StatusCode::ACCEPTED);
         assert_eq!(process_pending(&app).await.unwrap(), 1, "{scenario}");
         let initial = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        if scenario == "owner_update" {
+            let citation = initial
+                .get_document("verifiedReceipt")
+                .unwrap()
+                .get_document("citation")
+                .unwrap();
+            let topic = citation.get_document("topicProof").unwrap();
+            assert_eq!(topic.get_str("baseSha").unwrap(), NEW_BASE);
+            assert_eq!(topic.get_str("authorId").unwrap(), "234");
+            assert_eq!(
+                citation
+                    .get_document("receiptEvidence")
+                    .unwrap()
+                    .get_str("checkerRevision")
+                    .unwrap(),
+                provisioning::UPDATE_CHECKER
+            );
+        }
         match scenario {
-            "maintenance" | "late_activity" => {
-                let reason = if scenario == "maintenance" {
-                    "stock_proof_step_not_successful"
-                } else {
-                    "main_activity_mismatch"
+            "maintenance" | "owner_failed_lean" | "late_activity" => {
+                let reason = match scenario {
+                    "maintenance" => "stock_proof_step_not_successful",
+                    "owner_failed_lean" => "run_not_successful",
+                    _ => "main_activity_mismatch",
                 };
                 assert_eq!(
                     initial.get_str("receiptReason").unwrap(),
@@ -1650,6 +1965,34 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 );
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
+            }
+            "outsider_update" | "unverified_first_merge" => {
+                assert_eq!(
+                    initial.get_str("receiptReason").unwrap(),
+                    if scenario == "outsider_update" {
+                        "repository_owner_required"
+                    } else {
+                        "repository_owner_unverified"
+                    }
+                );
+                assert!(!initial.contains_key("verifiedReceipt"));
+                assert!(!initial.contains_key("mergeStatus"));
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+                let history =
+                    receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
+                assert!(history["proofs"].as_array().unwrap().is_empty());
+            }
+            "policy_upgrade_extra_change"
+            | "policy_upgrade_with_unknown_field"
+            | "proof_during_policy_upgrade" => {
+                let reason = if scenario == "proof_during_policy_upgrade" {
+                    "topic_policy_upgrade_pending"
+                } else {
+                    INVALID_UPGRADE
+                };
+                assert_eq!(initial.get_str("receiptReason").unwrap(), reason);
+                assert!(!initial.contains_key("verifiedReceipt"));
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
             }
             "wrong_tree" | "wrong_ancestor" => {
                 assert!(initial.contains_key("verifiedReceipt"));
@@ -1692,10 +2035,15 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
             }
             _ => {
-                assert!(initial.contains_key("verifiedReceipt"));
-                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
-                assert!(!initial.contains_key("mergeStatus"));
-                assert_eq!(posts.load(Ordering::Relaxed), 1);
+                let receipt_status = if upgrade { POLICY_UPGRADE } else { "proved" };
+                assert!(initial.contains_key("verifiedReceipt"), "{scenario}");
+                assert_eq!(
+                    initial.get_str("receiptStatus").ok(),
+                    Some(receipt_status),
+                    "{scenario}"
+                );
+                assert!(!initial.contains_key("mergeStatus"), "{scenario}");
+                assert_eq!(posts.load(Ordering::Relaxed), 1, "{scenario}");
                 stale.store(true, Ordering::Relaxed);
                 inbox
                     .update_one(key.clone(), doc! {"$set":{"receiptDueAt":DateTime::now()}})
@@ -1712,15 +2060,38 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 if expected == "success" {
                     assert_eq!(saved.get_str("mergeCommitSha").unwrap(), MERGE);
                 }
-                assert_eq!(saved.get_str("receiptStatus").unwrap(), "proved");
+                assert_eq!(saved.get_str("receiptStatus").unwrap(), receipt_status);
                 assert_eq!(posts.load(Ordering::Relaxed), writes);
                 assert_eq!(downloads.load(Ordering::Relaxed), 1);
                 assert_eq!(deliver().await, StatusCode::ACCEPTED);
                 assert_eq!(process_pending(&app).await.unwrap(), 0);
+                if scenario == "retry" {
+                    let binding = registration();
+                    let original = attempt(&binding);
+                    queue_archived_merge_replay(&app, &original).await.unwrap();
+                    assert_eq!(process_pending(&app).await.unwrap(), 1);
+                    assert_eq!(posts.load(Ordering::Relaxed), 2);
+                    regenerated.store(true, Ordering::Relaxed);
+                    queue_archived_merge_replay(&app, &original).await.unwrap();
+                    assert_eq!(process_pending(&app).await.unwrap(), 1);
+                    let refreshed = inbox.find_one(key.clone()).await.unwrap().unwrap();
+                    assert_eq!(
+                        refreshed.get_str("mergeCommitSha").unwrap(),
+                        REFRESHED_MERGE
+                    );
+                    assert_eq!(posts.load(Ordering::Relaxed), 3);
+                    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+                }
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
-                assert_eq!(history["status"], "proved");
-                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    history["status"],
+                    if upgrade { "unproved" } else { "proved" }
+                );
+                assert_eq!(
+                    history["proofs"].as_array().unwrap().len(),
+                    usize::from(!upgrade)
+                );
             }
         }
         stop.send(()).unwrap();

@@ -238,17 +238,6 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
     let sha256 = doc! {"bsonType": "string", "pattern": SHA256_PATTERN};
     // The verifier has always written exact attempt identity and these receipt
     // digests. A verdict or run URL alone is insufficient evidence.
-    // The stock workflow revision follows the immutable admitted base. Legacy
-    // citations carry one of the independently pinned policy revisions.
-    let mut expressions = vec![Bson::Document(doc! {
-        "$cond": [
-            {"$eq": ["$receiptEvidence.workflowKind", receipt::TOPIC_SOURCE]},
-            {"$eq": ["$receiptEvidence.workflowRevision", "$baselineSha"]},
-            true,
-        ],
-    })];
-    expressions.extend(filter.remove("$expr"));
-    filter.insert("$expr", doc! {"$and": expressions});
     filter.insert("$jsonSchema", doc! {
         "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
                      "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
@@ -272,15 +261,18 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
                              "artifactId", "artifactDigest", "inputDigest", "kernelLogSha256"],
                 "anyOf": [
                     {"not": {"required": ["workflowKind"]},
-                     "properties": {"workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS}}},
+                     "properties": {
+                        "workflowRevision": {"enum": receipt::ACCEPTED_REVISIONS},
+                        "checkerRevision": {"enum": [receipt::CHECKER]},
+                     }},
                     {"required": ["workflowKind"],
                      "properties": {
                         "workflowKind": {"enum": [receipt::TOPIC_SOURCE]},
                         "workflowRevision": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
+                        "checkerRevision": {"enum": [receipt::CHECKER, crate::provisioning::UPDATE_CHECKER]},
                      }},
                 ],
                 "properties": {
-                    "checkerRevision": {"enum": [receipt::CHECKER]},
                     "checkSuiteNodeId": {"bsonType": "string", "minLength": 1},
                     "artifactId": &ids,
                     "artifactDigest": {"bsonType": "string", "pattern": r"^sha256:[0-9a-f]{64}\z"},
@@ -986,16 +978,21 @@ async fn publish_receipt(
     attempt: &receipt::Attempt<'_>,
     mut citation: Document,
 ) -> Result<ReceiptStatus> {
-    let verdict = citation
-        .get_str("verdict")
-        .ok()
-        .and_then(ProofVerdict::parse)
-        .ok_or(CHANGED)?;
     if citation.get_str("runId").ok() != Some(&attempt.run.to_string())
         || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
     {
         return Err(CHANGED);
     }
+    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
+    if verdict == receipt::POLICY_UPGRADE {
+        citation.get_document("topicProof").map_err(|_| CHANGED)?;
+        return Ok(ReceiptStatus {
+            status: receipt::POLICY_UPGRADE,
+            reason: None,
+            merge_pending: true,
+        });
+    }
+    let verdict = ProofVerdict::parse(verdict).ok_or(CHANGED)?;
     let merge_pending = citation.remove("topicProof").is_some();
     citation.insert("problemId", &attempt.registration.problem_id);
     app.store
@@ -1020,7 +1017,9 @@ async fn reconcile_merge_status(
     let Some(row) = receipt_storage(
         inbox
             .find_one_and_update(claim.clone(), doc! {"$inc": {"mergeClaims": 1}})
-            .projection(doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1}),
+            .projection(
+                doc! {"verifiedReceipt.citation": 1, "mergeClaims": 1, "mergeCommitSha": 1},
+            ),
     )
     .await??
     else {
@@ -1045,7 +1044,9 @@ async fn reconcile_merge_status(
                     "installation_read_unavailable"
                 }
             })?;
-        attempt.publish_merge_status(&access, citation).await
+        attempt
+            .publish_merge_status(&access, citation, row.get_str("mergeCommitSha").ok())
+            .await
     };
     let outcome = if attempts < RECEIPT_MAX_CLAIMS {
         tokio::time::timeout(Duration::from_secs(35), publish)
@@ -1100,7 +1101,6 @@ async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) 
         "_id": attempt.key(),
         "verifiedReceipt.citation.topicProof": {"$exists": true},
         "receiptDueAt": {"$exists": false},
-        "mergeStatus": {"$ne": "success"},
     });
     let inbox = app.store.proof_attempts().await?;
     let update = doc! {
