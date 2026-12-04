@@ -54,6 +54,7 @@
       "title": "Sign in with a browser and register a service",
       "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
       "acceptance": [
+        "Account offers a copyable prompt for any terminal assistant in the selected language. It installs a missing NyxID CLI, reuses an accessible connection or starts catalog setup for the deployment, and verifies the service identity through the proxy.",
         "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out.",
         "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection."
@@ -140,9 +141,9 @@
     {
       "id": "lean4human/problem-publishing",
       "title": "Publish a saved Lean problem as a proposition with its permanent ID",
-      "behavior": "A current administrator of the configured NyxID publishing organization saves and reopens a private draft, publishes the exact saved revision, and can resume provisioning for its permanent number. A NyxID Agent Key can use the publishing API without a browser session.",
+      "behavior": "An authorized member of the configured NyxID publishing organization saves and reopens a private draft, publishes the exact saved revision, and can resume provisioning for its permanent number. A NyxID Agent Key can use the publishing API without a browser session.",
       "acceptance": [
-        "Require the current admin role in the configured NyxID organization for every publishing read and write. Browser mutations check the same origin, and an expected-subject header binds the request to the browser account when supplied.",
+        "For every publishing read or write, enforce the corresponding action against the current role in the configured NyxID organization. Code defaults grant all publishing operations to administrators. Browser mutations check the same origin, and an expected-subject header binds the request to the browser account when supplied.",
         "NyxID OpenAPI discovery exposes listing, reading, creating and saving drafts, publishing, recovery, metadata edits and publisher proof replay. Each proxy call requires a fresh signed assertion and matching active-account authorization from the short-lived account:read delegation token. When the delegation header is absent, a forwarded NyxID bearer with matching userinfo can prove the same live role. Proxy authorization uses the signed subject and ignores browser cookies.",
         "Require a title, original statement and Lean statement at publication. Preserve the exact saved statement, source, assumptions and Lean text in the frozen inputs together with the saved title, publishing subject and selected Lean input format. Preserve complete file bytes or generate a deterministic module declaring wishpool_target_prop from a closed Prop expression.",
         "Before first publication freezes the draft, assigns a permanent ID or requests a repository, apply the pinned Mathesis target-language check to the exact Target.lean bytes that will be published. Return HTTP 400 with invalid_lean_target and the original diagnostic on rejection. The saved revision stays editable and can be corrected and submitted again.",
@@ -153,7 +154,10 @@
         "Allow display title, subjects and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
         "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
       ],
-      "requires": ["app/nyxid-account", "app/numbered-repository-provisioning"],
+      "requires": [
+        "app/nyxid-account",
+        "app/numbered-repository-provisioning"
+      ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/5",
         "https://github.com/the-omega-institute/lean4human/issues/14",
@@ -229,6 +233,21 @@
         "https://github.com/the-omega-institute/lean4human/issues/10",
         "https://github.com/the-omega-institute/lean4human-prover-template/issues/4",
         "https://github.com/the-omega-institute/lean4human/issues/79"
+      ]
+    },
+    {
+      "id": "app/organization-permissions",
+      "title": "Manage the deployment organization’s permissions",
+      "behavior": "NyxID organization administrators inspect the mapping of live roles to application actions and edit persisted grants from the account page.",
+      "acceptance": [
+        "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
+        "Casbin enforces MongoDB overrides on the next business request. Restoring defaults removes the action override. Concurrent edits and writes from another session subject or organization cannot overwrite the displayed policy.",
+        "The deployment organization can configure who moderates other people’s discussion comments. Reads and writes to personal threads retain their resource ownership checks.",
+        "Problem reads, edits, publication and proof review each use their own action defaulting to administrators. Browser and delegated publishing use current membership."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/91",
+        "https://github.com/the-omega-institute/lean4human/issues/119"
       ]
     }
   ],

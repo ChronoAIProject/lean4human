@@ -338,7 +338,7 @@
       "delete": {
         "operationId": "deleteDiscussionComment",
         "summary": "Delete a comment",
-        "description": "Authorized authors, thread owners or organization admins can remove a comment according to its returned delete permission. Requires a signed-in browser session and matching Origin.",
+        "description": "Authorized authors, personal thread owners and organization roles with moderation permission can remove comments. For the deployment organization, the discussion.moderate-comments policy controls moderation and defaults to admins. Check the returned delete permission. Requires a signed-in browser session and matching Origin.",
         "security": [{"BrowserSession": []}],
         "responses": {
           "204": {"description": "Delete a comment"},

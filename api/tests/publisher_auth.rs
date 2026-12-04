@@ -243,6 +243,30 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
             expect(&app, method.clone(), path, &h, json!({}), 403).await;
         }
     }
+    // A role grant through the browser editor applies to the signed proxy only
+    // for this operation, and restoring the default revokes it on the next call.
+    *role.lock().unwrap() = "member";
+    let policy_path = "/api/v1/admin/permissions";
+    let mut edit = json!({"organizationId":"publisher", "subject":"browser-admin",
+        "revision":0, "action":"problem.read", "roles":["member"]});
+    let policy = expect(
+        &app,
+        M::PUT,
+        policy_path,
+        &browser_headers,
+        edit.clone(),
+        200,
+    )
+    .await;
+    let h = agent("agent-user", Some("delegated"));
+    expect(&app, M::GET, PROBLEMS, &h, Value::Null, 200).await;
+    let h = agent("agent-user", Some("delegated"));
+    expect(&app, M::POST, PROBLEMS, &h, fixture("Denied"), 403).await;
+    edit["revision"] = policy["revision"].clone();
+    edit["roles"] = Value::Null;
+    expect(&app, M::PUT, policy_path, &browser_headers, edit, 200).await;
+    let h = agent("agent-user", Some("delegated"));
+    expect(&app, M::GET, PROBLEMS, &h, Value::Null, 403).await;
     for bad_role in ["other-org", "unavailable"] {
         *role.lock().unwrap() = bad_role;
         let h = agent("agent-user", Some("delegated"));

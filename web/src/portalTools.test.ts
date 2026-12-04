@@ -32,10 +32,11 @@ test('Assistant navigation and language tools use the live portal routes', async
     assert.deepEqual(await invoke('navigate_page', { page }), { ok: true, value: { page } })
     assert.equal(portal.page, page)
   }
+  const lastPage = portal.page
   for (const page of ['overview', 'studio', 'developers', 'identity', 'discussions', 'publishing']) {
     assert.equal((await invoke('navigate_page', { page })).ok, false)
   }
-  assert.equal(portal.page, 'account')
+  assert.equal(portal.page, lastPage)
   for (const { code } of locales) {
     assert.equal((await invoke('set_language', { locale: code })).ok, true)
     assert.equal(portal.locale, code)

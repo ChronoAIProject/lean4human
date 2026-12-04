@@ -10,6 +10,7 @@ import { ProblemsPage } from './ProblemsPage'
 import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Account } from './AccountPage'
+import { PermissionsPage } from './PermissionsPage'
 import { useBrowserAccount } from './useBrowserAccount'
 import { requestSession } from './account'
 import type { Portal } from './portalTools'
@@ -39,8 +40,8 @@ function Application() {
   const [{ page, locale }, setRoute] = useState(readRoute)
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
-  const title = t[page]
-  const account = useBrowserAccount(base?.assistant === true || page === 'account' || page === 'home')
+  const title = page === 'admin' ? messages(locale, 'permissions').title : t[page]
+  const account = useBrowserAccount(base?.assistant === true || page === 'account' || page === 'admin' || page === 'home')
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && base?.agentService)
@@ -124,7 +125,7 @@ function Application() {
         <span className="brand-mark"><LibraryBig size={19} strokeWidth={2} aria-hidden="true" /></span>Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id !== 'account').map(id =>
+        {portalPages.filter(id => id !== 'account' && id !== 'admin').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -136,6 +137,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
+      : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
       : <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
     <footer className="footer"><span>Lean4Human</span><a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} /></a></footer>

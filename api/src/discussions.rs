@@ -104,6 +104,7 @@ struct Access {
     edit: bool,
     browser: bool,
     manage: bool,
+    org_role: Option<String>,
     comment: bool,
 }
 async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> {
@@ -127,6 +128,7 @@ async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> 
     let browser = who.is_some_and(|w| w.kind == "browser");
     Ok(Access {
         browser,
+        org_role: role,
         edit: manager
             || (contributor && who.is_some_and(|w| author_subject(row) == Some(&w.user.subject))),
         manage: manager,
@@ -151,12 +153,28 @@ fn thread_view(mut row: Document, p: &Access) -> Result<Value> {
     value["permissions"] = json!({"edit":p.edit,"delete":p.browser && p.edit,"changeVisibility":p.manage,"comment":p.comment});
     Ok(value)
 }
-fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access) -> (bool, bool) {
-    let edit = p.comment && who.is_some_and(|u| author_subject(row) == Some(&u.user.subject));
-    (edit, p.browser && (edit || p.manage))
+async fn can_moderate_comments(a: &App, thread: &Document, p: &Access) -> Result<bool> {
+    if !p.browser {
+        return Ok(false);
+    }
+    let owner = field(thread, "ownerId")?;
+    if field(thread, "ownerType")? == "organization" && a.organization_id.as_deref() == Some(owner)
+    {
+        return match p.org_role.as_deref() {
+            Some(role) => {
+                permissions::allowed(a, owner, role, &permissions::MODERATE_COMMENTS).await
+            }
+            None => Ok(false),
+        };
+    }
+    Ok(p.manage)
 }
-fn reply_view(row: Document, who: Option<&Actor>, p: &Access) -> Result<Value> {
-    let (edit, delete) = reply_rights(&row, who, p);
+fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access, moderate: bool) -> (bool, bool) {
+    let edit = p.comment && who.is_some_and(|u| author_subject(row) == Some(&u.user.subject));
+    (edit, p.browser && (edit || moderate))
+}
+fn reply_view(row: Document, who: Option<&Actor>, p: &Access, moderate: bool) -> Result<Value> {
+    let (edit, delete) = reply_rights(&row, who, p, moderate);
     let mut value = view(row)?;
     value["permissions"] = json!({"edit":edit,"delete":delete});
     Ok(value)
@@ -249,7 +267,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
     a.store.threads().await?.insert_one(&row).await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"thread":thread_view(row,&Access{edit:true,browser:who.kind=="browser",manage:manager,comment:true})?})),
+        Json(json!({"thread":thread_view(row,&Access{edit:true,browser:who.kind=="browser",manage:manager,org_role:None,comment:true})?})),
     )
         .into_response())
 }
@@ -360,11 +378,19 @@ async fn comments(
             .unwrap_or(Bson::Boolean(true));
         let selection = doc! {"$slice":[{"$sortArray":{"input":{"$filter":{"input":"$comments","as":"c","cond":cond}},"sortBy":{"id":-1}}},PAGE+1]};
         let (row, p, _) = load(&a, who.as_ref(), &key, projection(selection.into())).await?;
+        let moderate = can_moderate_comments(&a, &row, &p).await?;
         let items = row
             .get_array("comments")
             .map_err(|_| BAD_DATA)?
             .iter()
-            .map(|c| reply_view(c.as_document().ok_or(BAD_DATA)?.clone(), who.as_ref(), &p))
+            .map(|c| {
+                reply_view(
+                    c.as_document().ok_or(BAD_DATA)?.clone(),
+                    who.as_ref(),
+                    &p,
+                    moderate,
+                )
+            })
             .collect::<Result<_>>()?;
         return Ok(page("comments", items).into_response());
     }
@@ -396,7 +422,7 @@ async fn comments(
     }
     Ok((
         StatusCode::CREATED,
-        Json(json!({"comment":reply_view(item,Some(w),&p)?})),
+        Json(json!({"comment":reply_view(item,Some(w),&p,false)?})),
     )
         .into_response())
 }
@@ -424,7 +450,8 @@ async fn comment(
         .and_then(Bson::as_document)
         .ok_or(MISSING)?
         .clone();
-    let (edit, delete) = reply_rights(&item, who.as_ref(), &p);
+    let moderate = can_moderate_comments(&a, &row, &p).await?;
+    let (edit, delete) = reply_rights(&item, who.as_ref(), &p, moderate);
     guard.insert("comments.id", &cid);
     let coll = a.store.threads().await?;
     if method == Method::DELETE {
@@ -467,5 +494,5 @@ async fn comment(
     {
         return Err(CHANGED);
     }
-    Ok(Json(json!({"comment":reply_view(item,who.as_ref(),&p)?})).into_response())
+    Ok(Json(json!({"comment":reply_view(item,who.as_ref(),&p,moderate)?})).into_response())
 }

@@ -581,41 +581,36 @@ fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     }))
 }
 
-pub async fn publisher(a: &App, h: &HeaderMap, method: Method) -> Result<User> {
-    let org = a.publisher_org.as_deref().ok_or(ApiError(
+pub async fn publisher(
+    a: &App,
+    h: &HeaderMap,
+    method: Method,
+    action: &permissions::Action,
+) -> Result<User> {
+    let org = a.organization_id.as_deref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
     ))?;
-    let (user, token) = if proxy_request(h) || h.contains_key(DELEGATION_HEADER) {
-        let user = proxy_user(a, h).await?;
-        expected_subject(h, Some(&user.subject), true, false)?;
-        let token = if let Some(token) = one(h, DELEGATION_HEADER)? {
-            let token = valid_token(token)?;
-            let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
-            if account["id"] != user.subject || account["is_active"] != true {
-                return Err(BAD);
-            }
-            token.to_owned()
-        } else {
-            let token = forwarded_bearer(h)?.ok_or(ORG_LOGIN)?;
-            verify_userinfo(a, &user, token).await?;
-            token.to_owned()
-        };
-        (user, token)
+    let actor = request_actor(a, h, &method).await?.ok_or(LOGIN)?;
+    expected_subject(
+        h,
+        Some(&actor.user.subject),
+        actor.kind == "proxy",
+        actor.kind == "browser",
+    )?;
+    let token = actor.verified_token(a).await?;
+    let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
+    if permissions::allowed(a, org, &role, action).await? {
+        Ok(actor.user)
     } else {
-        let actor = browser_actor(a, h, method != Method::GET)?.ok_or(LOGIN)?;
-        expected_subject(h, Some(&actor.user.subject), false, true)?;
-        let token = actor.verified_token(a).await?;
-        (actor.user, token)
-    };
-    match org_role(a, org, &token).await?.as_deref() {
-        Some("admin") => Ok(user),
-        _ => Err(DENIED),
+        Err(DENIED)
     }
 }
 
 fn proxy_request(h: &HeaderMap) -> bool {
-    h.contains_key(IDENTITY_HEADER) || h.contains_key("authorization") || h.contains_key(DELEGATION_HEADER)
+    h.contains_key(IDENTITY_HEADER)
+        || h.contains_key("authorization")
+        || h.contains_key(DELEGATION_HEADER)
 }
 
 async fn proxy_user(a: &App, h: &HeaderMap) -> Result<User> {
@@ -652,7 +647,7 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
         .transpose()
 }
 
-pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
     let write = method != Method::GET;
     let actor = if proxy_request(h) {
         let user = proxy_user(a, h).await?;
@@ -671,13 +666,18 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
     } else {
         browser_actor(a, h, write)?
     };
+    Ok(actor)
+}
+
+pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+    let actor = request_actor(a, h, method).await?;
     expected(
         a,
         h,
         actor.as_ref().map(|u| u.user.subject.as_str()),
         actor.as_ref().is_some_and(|u| u.kind == "proxy"),
     )?;
-    if write && actor.is_none() {
+    if method != Method::GET && actor.is_none() {
         return Err(LOGIN);
     }
     Ok(actor)

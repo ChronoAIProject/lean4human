@@ -40,6 +40,7 @@ export function imageSpecs(target, digests) {
     const image = target.imagePrefix + '-' + kind + '@' + digests[kind];
     create.services[name] = { image, port: 8080, routes: [route], health_path: health };
     if (kind === 'api') {
+      if (target.org) create.services[name].env = { NYXID_ORG_ID: target.org };
       create.services[name].addon_env = { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } };
     }
     update.services[name] = { image };

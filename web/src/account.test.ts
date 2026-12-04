@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { authNotice, githubNotice, readContributions, requestGitHubAccount, requestSession } from './account.ts'
+import { authNotice, cliServicePrompt, githubNotice, readContributions, requestGitHubAccount, requestSession } from './account.ts'
+
+import en from './messages/en/account.json' with { type: 'json' }
+import zh from './messages/zh/account.json' with { type: 'json' }
 
 const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
@@ -132,4 +135,23 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
   await assert.rejects(readContributions('ada', githubId, {
     locale: 'en', request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
   }), /401/)
+})
+
+test('CLI prompts use the current deployment and choose its supported connection flow in both languages', () => {
+  for (const copy of [en, zh]) {
+    const origin = 'https://tenant.example'
+    const catalog = cliServicePrompt(copy, origin, { id: 'catalog-42', catalogSlug: 'tenant-forum' })
+    const shared = cliServicePrompt(copy, origin, { id: 'shared-7' })
+    for (const prompt of [catalog, shared]) {
+      assert.ok(prompt.includes(origin))
+      assert.ok(prompt.includes('command -v nyxid'))
+      assert.ok(prompt.includes('nyxid service list --output json'))
+      assert.ok(prompt.includes('api/v1/me'))
+      assert.doesNotMatch(prompt, /\{(?:origin|id|slug)\}/)
+    }
+    assert.ok(catalog.includes('catalog-42'))
+    assert.ok(catalog.includes('nyxid connect tenant-forum'))
+    assert.ok(shared.includes('shared-7'))
+    assert.ok(!shared.includes('nyxid connect'))
+  }
 })

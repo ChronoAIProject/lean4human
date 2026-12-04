@@ -56,7 +56,9 @@ test('scope rejects other packages, targets, services and ambiguous or missing o
 
 test('first create uses exactly the registered template request and binds organization in the body', () => {
   const orgOpts = { ...opts, org };
-  const orgSpec = { ...spec, target_org_id: org };
+  const orgSpec = structuredClone(spec);
+  orgSpec.target_org_id = org;
+  orgSpec.services['sample-api'].env = { NYXID_ORG_ID: org };
   const input = scopeInputs(orgOpts, orgSpec, [service]);
   assert.deepEqual(input.put.body.properties.target_org_id, { type: 'exact', value: org });
   assert.throws(() => scopeInputs(opts, orgSpec, [service]));

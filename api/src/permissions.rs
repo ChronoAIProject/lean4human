@@ -1,0 +1,309 @@
+use super::*;
+use axum::http::Method;
+use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
+use mongodb::{
+    bson::doc,
+    error::{ErrorKind, WriteFailure},
+    Collection,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+use utoipa::ToSchema;
+
+pub struct Action {
+    pub id: &'static str,
+    pub default_roles: &'static [&'static str],
+}
+
+pub const MODERATE_COMMENTS: Action = Action {
+    id: "discussion.moderate-comments",
+    default_roles: &["admin"],
+};
+pub const READ_PROBLEMS: Action = Action {
+    id: "problem.read",
+    default_roles: &["admin"],
+};
+pub const EDIT_PROBLEMS: Action = Action {
+    id: "problem.edit",
+    default_roles: &["admin"],
+};
+pub const PUBLISH_PROBLEMS: Action = Action {
+    id: "problem.publish",
+    default_roles: &["admin"],
+};
+pub const REVIEW_PROOFS: Action = Action {
+    id: "proof.review",
+    default_roles: &["admin"],
+};
+const ACTIONS: &[&Action] = &[
+    &MODERATE_COMMENTS,
+    &READ_PROBLEMS,
+    &EDIT_PROBLEMS,
+    &PUBLISH_PROBLEMS,
+    &REVIEW_PROOFS,
+];
+const ROLES: &[&str] = &["admin", "member", "viewer"];
+const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "policy_conflict");
+const POLICY_ERROR: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_policy");
+const MODEL: &str = r#"
+[request_definition]
+r = role, org, act
+[policy_definition]
+p = role, org, act
+[policy_effect]
+e = some(where (p.eft == allow))
+[matchers]
+m = r.role == p.role && r.org == p.org && r.act == p.act
+"#;
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct Grant {
+    action: String,
+    roles: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct Policy {
+    #[serde(rename = "_id")]
+    organization: String,
+    revision: i64,
+    overrides: Vec<Grant>,
+}
+
+impl Policy {
+    fn collection(a: &App) -> Collection<Self> {
+        a.store.db.collection("organizationPermissions")
+    }
+
+    async fn read(a: &App, organization: &str) -> Result<Self> {
+        Ok(Self::collection(a)
+            .find_one(doc! {"_id": organization})
+            .await?
+            .unwrap_or_else(|| Self {
+                organization: organization.into(),
+                revision: 0,
+                overrides: vec![],
+            }))
+    }
+
+    fn roles(&self, action: &Action) -> (Vec<&str>, bool) {
+        if let Some(grant) = self
+            .overrides
+            .iter()
+            .find(|grant| grant.action == action.id)
+        {
+            (grant.roles.iter().map(String::as_str).collect(), true)
+        } else {
+            (action.default_roles.to_vec(), false)
+        }
+    }
+
+    async fn enforcer(&self) -> casbin::Result<Enforcer> {
+        let model = DefaultModel::from_str(MODEL).await?;
+        let mut enforcer = Enforcer::new(model, MemoryAdapter::default()).await?;
+        for action in ACTIONS {
+            for role in self.roles(action).0 {
+                enforcer
+                    .add_policy(vec![
+                        role.into(),
+                        self.organization.clone(),
+                        action.id.into(),
+                    ])
+                    .await?;
+            }
+        }
+        Ok(enforcer)
+    }
+
+    fn view(self, subject: String) -> Json<OrganizationPermissions> {
+        let actions = ACTIONS
+            .iter()
+            .map(|action| {
+                let (roles, overridden) = self.roles(action);
+                ActionPermissions {
+                    id: action.id,
+                    default_roles: action.default_roles,
+                    roles: roles.into_iter().map(str::to_owned).collect(),
+                    overridden,
+                }
+            })
+            .collect();
+        Json(OrganizationPermissions {
+            organization_id: self.organization,
+            subject,
+            current_role: "admin",
+            roles: ROLES,
+            revision: self.revision,
+            actions,
+        })
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OrganizationPermissions {
+    organization_id: String,
+    /// Verified subject of the signed-in administrator.
+    subject: String,
+    current_role: &'static str,
+    /// NyxID organization roles available for this policy.
+    roles: &'static [&'static str],
+    revision: i64,
+    actions: Vec<ActionPermissions>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ActionPermissions {
+    id: &'static str,
+    default_roles: &'static [&'static str],
+    /// Effective roles after applying the stored override.
+    roles: Vec<String>,
+    overridden: bool,
+}
+
+// Each check reads the authoritative Mongo document. Replicas can reuse their compiled
+// Casbin model while its complete policy (including edits made directly in Mongo) matches.
+#[derive(Default)]
+pub struct PolicyCache(Mutex<Option<(Policy, Enforcer)>>);
+
+pub async fn allowed(
+    a: &App,
+    organization: &str,
+    verified_role: &str,
+    action: &Action,
+) -> Result<bool> {
+    if a.organization_id.as_deref() != Some(organization) || !ROLES.contains(&verified_role) {
+        return Ok(false);
+    }
+    let policy = Policy::read(a, organization).await?;
+    let mut cache = a.policy_cache.0.lock().await;
+    let enforcer = match cache.as_ref() {
+        Some((loaded, enforcer)) if *loaded == policy => enforcer,
+        _ => {
+            let enforcer = policy.enforcer().await.map_err(|_| POLICY_ERROR)?;
+            &cache.insert((policy, enforcer)).1
+        }
+    };
+    enforcer
+        .enforce((verified_role, organization, action.id))
+        .map_err(|_| POLICY_ERROR)
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/v1/admin/permissions", get(read).put(update))
+        .layer(axum::extract::DefaultBodyLimit::max(8192))
+}
+
+async fn administrator<'a>(
+    a: &'a App,
+    h: &HeaderMap,
+    method: &Method,
+) -> Result<(&'a str, String)> {
+    let org = a.organization_id.as_deref().ok_or(MISSING)?;
+    let actor = auth::actor(a, h, method).await?.ok_or(LOGIN)?;
+    if actor.kind != "browser" || actor.role(a, org).await?.as_deref() != Some("admin") {
+        return Err(DENIED);
+    }
+    Ok((org, actor.user.subject))
+}
+
+/// Read effective role mappings for the deployment organization.
+#[utoipa::path(get, path="/api/v1/admin/permissions", operation_id="getOrganizationPermissions",
+    security(("BrowserSession"=[])),
+    responses((status=200, description="Current policy and live administrator identity", body=OrganizationPermissions),
+        (status=401, description="Sign in again to verify membership"),
+        (status=403, description="Requires a browser session and a current administrator role"),
+        (status=404, description="No deployment organization is configured"),
+        (status=503, description="NyxID or policy storage is unavailable")))]
+pub(super) async fn read(
+    State(a): State<App>,
+    h: HeaderMap,
+) -> Result<Json<OrganizationPermissions>> {
+    let (org, subject) = administrator(&a, &h, &Method::GET).await?;
+    Ok(Policy::read(&a, org).await?.view(subject))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Edit {
+    organization_id: String,
+    subject: String,
+    revision: i64,
+    action: String,
+    /// Selected NyxID roles. Send an empty array to deny every role or null to restore the code default.
+    #[schema(required = true)]
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    roles: Option<Vec<String>>,
+}
+
+/// Update a single action using the subject, organization and revision returned by the editor.
+#[utoipa::path(put, path="/api/v1/admin/permissions", operation_id="updateOrganizationPermissions",
+    security(("BrowserSession"=[])), request_body=Edit,
+    params(("Origin"=String, Header, description="Same origin as the application")),
+    responses((status=200, description="Saved effective policy and new revision", body=OrganizationPermissions),
+        (status=400, description="Invalid JSON, unknown action or invalid role selection"),
+        (status=401, description="Sign in again to verify membership"),
+        (status=403, description="Requires the current organization administrator and matching origin"),
+        (status=404, description="No deployment organization is configured"),
+        (status=409, description="The account, organization or policy revision has changed. Reload before editing."),
+        (status=413, description="Request body too large"),
+        (status=415, description="Expected application/json"),
+        (status=422, description="Invalid request fields"),
+        (status=503, description="NyxID or policy storage is unavailable")))]
+pub(super) async fn update(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(edit): Json<Edit>,
+) -> Result<Json<OrganizationPermissions>> {
+    let (org, subject) = administrator(&a, &h, &Method::PUT).await?;
+    if edit.organization_id != org {
+        return Err(CONFLICT);
+    }
+    if subject != edit.subject {
+        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+    }
+    if !ACTIONS.iter().any(|action| action.id == edit.action) {
+        return Err(invalid("unknown_action"));
+    }
+    let mut policy = Policy::read(&a, org).await?;
+    if edit.revision != policy.revision {
+        return Err(CONFLICT);
+    }
+    policy.overrides.retain(|grant| grant.action != edit.action);
+    if let Some(roles) = edit.roles {
+        // Store each declared role at most once, in the same order as the editor.
+        let normalized: Vec<String> = ROLES
+            .iter()
+            .filter(|role| roles.iter().any(|r| r == **role))
+            .map(|role| (*role).to_owned())
+            .collect();
+        if normalized.len() != roles.len() {
+            return Err(invalid("invalid_roles"));
+        }
+        policy.overrides.push(Grant {
+            action: edit.action,
+            roles: normalized,
+        });
+    }
+    policy.revision = policy.revision.checked_add(1).ok_or(POLICY_ERROR)?;
+    let collection = Policy::collection(&a);
+    if edit.revision == 0 {
+        if let Err(error) = collection.insert_one(&policy).await {
+            if matches!(error.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(e)) if e.code == 11000)
+            {
+                return Err(CONFLICT);
+            }
+            return Err(error.into());
+        }
+    } else if collection
+        .replace_one(doc! {"_id": org, "revision": edit.revision}, &policy)
+        .await?
+        .matched_count
+        == 0
+    {
+        return Err(CONFLICT);
+    }
+    Ok(policy.view(subject))
+}
