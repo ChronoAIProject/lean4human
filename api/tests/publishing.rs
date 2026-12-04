@@ -37,17 +37,20 @@ fn enable_proxy(env: &mut Settings) {
 }
 
 fn agent(subject: &str, delegation: Option<&str>) -> HeaderMap {
+    agent_with_claims(subject, delegation, json!({}))
+}
+
+fn agent_with_claims(subject: &str, delegation: Option<&str>, extra: Value) -> HeaderMap {
+    let mut claims = json!({
+        "iss":"https://id.example","aud":"portal","sub":subject,"nyx_service_id":"service",
+        "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()
+    });
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let mut h = HeaderMap::new();
-    h.insert(
-        "x-nyxid-identity-token",
-        signed(&json!({
-            "iss": "https://id.example", "aud": "portal", "sub": subject,
-            "nyx_service_id": "service", "iat": now(), "exp": now() + 60,
-            "jti": ObjectId::new().to_hex()
-        }))
-        .parse()
-        .unwrap(),
-    );
+    h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
     if let Some(token) = delegation {
         h.insert("x-nyxid-delegation-token", token.parse().unwrap());
     }
