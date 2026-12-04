@@ -22,18 +22,22 @@ pub const MODERATE_COMMENTS: Action = Action {
 pub const READ_PROBLEMS: Action = Action {
     id: "problem.read",
     default_roles: &["admin"],
+    supports_proxy_condition: true,
 };
 pub const EDIT_PROBLEMS: Action = Action {
     id: "problem.edit",
     default_roles: &["admin"],
+    supports_proxy_condition: true,
 };
 pub const PUBLISH_PROBLEMS: Action = Action {
     id: "problem.publish",
     default_roles: &["admin"],
+    supports_proxy_condition: true,
 };
 pub const REVIEW_PROOFS: Action = Action {
     id: "proof.review",
     default_roles: &["admin"],
+    supports_proxy_condition: true,
 };
 const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,

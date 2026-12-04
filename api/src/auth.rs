@@ -600,7 +600,7 @@ pub async fn publisher(
     )?;
     let token = actor.verified_token(a).await?;
     let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
-    if permissions::allowed(a, org, &role, action).await? {
+    if permissions::allowed(a, org, &role, action, actor.proxy_claims.as_ref()).await? {
         Ok(actor.user)
     } else {
         Err(DENIED)
