@@ -453,7 +453,14 @@ async fn proxy_contract(redis_url: Option<String>) {
             .route("/keys", get(jwks))
             .route(
                 "/oauth/userinfo",
-                get(|| async { Json(json!({"sub":"alice"})) }),
+                get(|h: HeaderMap| async move {
+                    let sub = if h["authorization"] == "Bearer bob-member" {
+                        "bob"
+                    } else {
+                        "alice"
+                    };
+                    Json(json!({"sub":sub}))
+                }),
             )
             .route(
                 "/api/v1/users/me/authorization",
@@ -467,7 +474,7 @@ async fn proxy_contract(redis_url: Option<String>) {
                 get(|h: HeaderMap| async move {
                     let role = match h["authorization"].to_str().unwrap() {
                         "Bearer delegated-admin" => "admin",
-                        "Bearer member-token" => "member",
+                        "Bearer member-token" | "Bearer bob-member" => "member",
                         "Bearer viewer-token" => "viewer",
                         _ => panic!("unexpected role credential"),
                     };
@@ -712,6 +719,11 @@ async fn proxy_contract(redis_url: Option<String>) {
     let make_proxy = |field: &str, items: Value, token: &str| {
         let mut c = claims.clone();
         c["jti"] = json!(ObjectId::new().to_hex());
+        c["sub"] = json!(if token == "bob-member" {
+            "bob"
+        } else {
+            "alice"
+        });
         c[field] = items;
         let mut h = make(&c);
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -760,6 +772,20 @@ async fn proxy_contract(redis_url: Option<String>) {
             403
         );
         assert_eq!(send(forwarded("alice", "member-token")).await, 403);
+        // Independent subjects share the same membership role. Their signed attributes decide the result.
+        assert_eq!(
+            send(make_proxy(field, json!(["guests"]), "bob-member")).await,
+            403
+        );
+        assert_eq!(
+            send(make_proxy(field, json!(["reviewers"]), "bob-member")).await,
+            201
+        );
+        // The issuer does not transmit a Key ID. Fresh assertions with identical evidence agree.
+        assert_eq!(
+            send(make_proxy(field, json!(["reviewers"]), "member-token")).await,
+            201
+        );
         assert_eq!(send(administrator.clone()).await, 201);
     }
     let mut role_only = edit.clone();
