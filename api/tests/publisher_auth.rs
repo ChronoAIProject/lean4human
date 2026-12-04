@@ -136,6 +136,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                 get(|h: HeaderMap| async move {
                     let (id, active) = match h["authorization"].to_str().unwrap() {
                         "Bearer delegated" => ("agent-user", true),
+                        "Bearer second-agent" => ("second-user", true),
                         "Bearer other-subject" => ("browser-admin", true),
                         "Bearer inactive" => ("agent-user", false),
                         "Bearer expired" => return StatusCode::UNAUTHORIZED.into_response(),
@@ -171,7 +172,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                                     return StatusCode::BAD_GATEWAY.into_response();
                                 }
                                 "Bearer delegated" if role == "other-org" => ("other", "admin"),
-                                "Bearer delegated" => ("publisher", role),
+                                "Bearer delegated" | "Bearer second-agent" => ("publisher", role),
                                 "Bearer forwarded" | "Bearer browser-token" => {
                                     ("publisher", "admin")
                                 }
@@ -412,6 +413,12 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         expect(&app, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
         assert_eq!(calls.load(Ordering::Relaxed) - start, ordinary_read);
     }
+    let other = agent_with_claims(
+        "second-user",
+        Some("second-agent"),
+        json!({"groups":["writers"]}),
+    );
+    expect(&app, M::GET, PROBLEMS, &other, Value::Null, 403).await;
     let mut missing = agent("agent-user", Some("delegated"));
     missing.insert("x-nyxid-groups", "reviewers".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &missing, Value::Null, 403).await;
@@ -437,6 +444,35 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         json!({"groups":["referees"]}),
     );
     expect(&app, M::POST, PROOF_REPLAY, &referee, Value::Null, 404).await;
+    let removed = expect(
+        &app,
+        M::PUT,
+        policy_path,
+        &browser_headers,
+        json!({
+            "organizationId":"publisher", "subject":"browser-admin", "revision":revision,
+            "action":"problem.edit", "roles":null, "proxyCondition":null
+        }),
+        200,
+    )
+    .await;
+    assert!(removed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "problem.edit")
+        .unwrap()["proxyCondition"]
+        .is_null());
+    expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &reader(),
+        fixture("After clearing"),
+        201,
+    )
+    .await;
+    expect(&app, M::POST, &path, &reader(), json!({"revision":1}), 403).await;
     *role.lock().unwrap() = "viewer";
     expect(&app, M::POST, PROBLEMS, &write(), fixture("Revoked"), 403).await;
     app.store.db.drop().await.unwrap();
