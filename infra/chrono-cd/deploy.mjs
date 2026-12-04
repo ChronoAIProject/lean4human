@@ -9,7 +9,7 @@ const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
 // remains pending and can be verified by rerunning this same release artifact.
 const rolloutDelay = 60_000;
 
-function expectedImages(target, manifest) {
+function expectedServices(target, manifest) {
   const digests = {};
   for (const kind of ['web', 'api']) {
     const image = manifest?.services?.[target.prefix + '-' + kind]?.image;
@@ -29,14 +29,15 @@ function checkIdentity(view, options) {
   }
 }
 
-export function updateSpec(current, images) {
+export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
-  for (const [name, { image }] of Object.entries(images)) {
+  for (const [name, { image, env }] of Object.entries(services)) {
     const live = spec?.services?.[name];
     if (live?.image?.split(/[:@]/)[0] !== image.split(/[:@]/)[0]) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
+    if (env) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
   for (const service of Object.values(spec.services)) delete service.image_digest;
@@ -68,7 +69,7 @@ export async function deploy(options, manifest, {
   request = fetch, pause = delay, report = () => {},
 } = {}) {
   const target = deploymentTarget(options);
-  const images = expectedImages(target, manifest);
+  const services = expectedServices(target, manifest);
   if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
 
   async function call(path, { method = 'GET', body, generation, allowMissing = false } = {}) {
@@ -94,10 +95,12 @@ export async function deploy(options, manifest, {
   let spec = manifest;
   if (current) {
     checkIdentity(current, options);
-    spec = updateSpec(current, images);
+    spec = updateSpec(current, services);
   }
-  const same = current && Object.entries(images).every(([name, { image }]) =>
-    current.spec.services[name].image === image);
+  const same = current && Object.entries(services).every(([name, { image, env }]) => {
+    const live = current.spec.services[name];
+    return live.image === image && (!env || live.env?.NYXID_ORG_ID === env.NYXID_ORG_ID);
+  });
   let applied = current;
   if (!same) {
     const generation = current?.generation ?? 0;
@@ -109,14 +112,17 @@ export async function deploy(options, manifest, {
   }
   report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
   const status = await call(target.paths.status);
-  verifyStatus(status, images);
+  verifyStatus(status, services);
   const actual = await call(target.paths.app);
   checkIdentity(actual, options);
   if (actual.generation !== applied.generation || actual.owner !== applied.owner) {
     throw new Error('The target app changed during deployment verification');
   }
-  for (const [name, { image }] of Object.entries(images)) {
+  for (const [name, { image, env }] of Object.entries(services)) {
     const live = actual.spec?.services?.[name];
+    if (env && live?.env?.NYXID_ORG_ID !== env.NYXID_ORG_ID) {
+      throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+    }
     if (live?.image !== image || live.image_digest !== image.split('@')[1]) {
       throw new Error(name + ' has a live image reference or digest that differs from this build');
     }

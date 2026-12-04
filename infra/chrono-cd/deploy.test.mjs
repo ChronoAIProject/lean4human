@@ -53,13 +53,13 @@ test('creates only on explicit app absence and verifies the serving pods and gen
   }
 });
 
-test('organization update preserves live config and only replaces owned images', async () => {
+test('organization update repairs the API owner even with current images and preserves other settings', async () => {
   const org = '90ab1301-7d51-4c03-810f-5d65291eeb03';
   const orgManifest = imageSpecs(deploymentTarget({ ...options, org }), digests).create;
-  const latest = { ...applied, owner: org, owner_type: 'org' };
+  const latest = { ...structuredClone(applied), owner: org, owner_type: 'org' };
+  latest.spec.services['demo-api'].env = { CUSTOM: 'yes', NYXID_ORG_ID: org };
   const before = structuredClone(latest);
   before.generation = 2;
-  before.spec.services['demo-api'].image = target.imagePrefix + '-api:older';
   before.spec.services['demo-api'].env = { CUSTOM: 'yes' };
   before.spec.services.worker = { image: 'ghcr.io/team/worker:v1', image_digest: digests.web };
   const io = transport([[200, before], [200, latest], [200, status], [200, latest]]);
@@ -67,9 +67,16 @@ test('organization update preserves live config and only replaces owned images',
   const body = JSON.parse(io.calls[1].body);
   assert.equal(io.calls[1].headers['If-Match'], '2');
   assert.equal(body.services['demo-api'].image, manifest.services['demo-api'].image);
-  assert.deepEqual(body.services['demo-api'].env, { CUSTOM: 'yes' });
+  assert.deepEqual(body.services['demo-api'].env, { CUSTOM: 'yes', NYXID_ORG_ID: org });
   assert.deepEqual(body.services.worker, { image: 'ghcr.io/team/worker:v1' });
   assert.ok(io.calls.every(c => c.url.endsWith('?org_id=' + org)));
+  const retry = transport([[200, latest], [200, status], [200, latest]]);
+  await deploy({ ...options, org }, orgManifest, retry);
+  assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+  const wrong = structuredClone(latest);
+  delete wrong.spec.services['demo-api'].env.NYXID_ORG_ID;
+  const dropped = transport([[200, before], [200, latest], [200, status], [200, wrong]]);
+  await assert.rejects(deploy({ ...options, org }, orgManifest, dropped), /NYXID_ORG_ID/);
 });
 
 test('identical desired release can verify a previous write without sending a second PUT', async () => {

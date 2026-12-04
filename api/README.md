@@ -6,7 +6,7 @@ Agents can read your app's published configuration and their verified identity t
 
 ## Organization permissions
 
-New organization deployments set the API’s `NYXID_ORG_ID` to the owner in the deployment manifest. Set the same variable on an existing organization deployment. With browser sign-in configured, a current NyxID administrator of that organization can open **Account → Organization permissions** or visit `/en/admin`. The page shows the verified role, the roles allowed for each action, and whether each rule comes from code or MongoDB.
+Organization deployments set the API’s `NYXID_ORG_ID` to the deployment owner on creation and update. When upgrading an existing app that uses an exact-scoped deployment key, refresh its scope against the current app with the updated template before the first automatic release. [Refresh the deployment key](../infra/chrono-cd/credentials.md) With browser sign-in configured, a current NyxID administrator of that organization can open **Account → Organization permissions** or visit `/en/admin`. The page shows the verified role, the roles allowed for each action, and whether each rule comes from code or MongoDB.
 
 Define an action ID and its default roles in `src/permissions.rs`, include it in `ACTIONS`, and pass the verified organization and role to `permissions::allowed` in its handler. The editor stores overrides in the MongoDB `organizationPermissions` collection under the organization ID. Each business request reads the current policy. An empty role list denies the action to every role. Restoring the code default removes that override.
 
