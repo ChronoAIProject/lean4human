@@ -24,5 +24,9 @@
   "ranking": "待证明命题，按票数排序",
   "browseStatus": "按证明状态浏览",
   "knot": "三叶结",
-  "emptyHint": "新的待证明命题会出现在这里，供社区投票。"
+  "emptyHint": "新的待证明命题会出现在这里，供社区投票。",
+  "examples": "已有验证结果",
+  "loadingExample": "正在加载“{status}”示例…",
+  "exampleError": "无法加载“{status}”示例。",
+  "noExamples": "暂无已验证的结果。"
 }

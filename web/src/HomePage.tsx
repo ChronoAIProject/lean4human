@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash, Compass, TrendingUp } from 'lucide-react'
+import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { catalogHref, problemHref } from './problems'
+import { catalogHref, problemHref, readVerifiedExample } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -18,9 +18,58 @@ const proofCollections = [
 
 type FeedRequest = { locale: Locale; subject: string | null; revision: number }
 
-export function HomePage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
+function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' | 'disproved' }) {
+  const copy = messages(locale, 'home')
+  const statusText = messages(locale, 'problems')[status]
+  const [attempt, setAttempt] = useState(0)
+  const [result, setResult] = useState<Awaited<ReturnType<typeof readVerifiedExample>> | 'error'>()
+  useEffect(() => {
+    const request = new AbortController()
+    void readVerifiedExample(locale, status, request.signal).then(
+      example => { if (!request.signal.aborted) setResult(example) },
+      () => { if (!request.signal.aborted) setResult('error') },
+    )
+    return () => request.abort()
+  }, [locale, status, attempt])
+
+  if (result === null) return null
+  if (result === undefined) return <li role="status">{copy.loadingExample.replace('{status}', statusText)}</li>
+  if (result === 'error') return <li role="alert">
+    {copy.exampleError.replace('{status}', statusText)}{' '}
+    <button type="button" className="home-retry" onClick={() => {
+      setResult(undefined)
+      setAttempt(value => value + 1)
+    }}>{copy.retry}</button>
+  </li>
+
+  return <li>
+    <span className="home-result-status">{statusText}</span>
+    <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
+    {result.subjects.length > 0 && <p className="home-subjects">{result.subjects.join(' · ')}</p>}
+  </li>
+}
+
+function VerifiedExamples({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const problemCopy = messages(locale, 'problems')
+  return <section className="home-examples" aria-labelledby="examples-heading">
+    <div className="home-section-title"><BookOpen size={18} aria-hidden="true" /><h2 id="examples-heading">{copy.examples}</h2></div>
+    <ul className="home-example-list">
+      <VerifiedExample locale={locale} status="proved" />
+      <VerifiedExample locale={locale} status="disproved" />
+    </ul>
+    <p className="home-no-examples">{copy.noExamples}</p>
+    <nav className="home-collections" aria-label={copy.browseStatus}>
+      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { status, q: '', subjects: [] })}>
+        <Icon size={14} aria-hidden="true" />{problemCopy[status]}
+      </a>)}
+    </nav>
+  </section>
+}
+
+export function HomePage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
+  const copy = messages(locale, 'home')
+  const examples = <VerifiedExamples key={locale} locale={locale} />
   const number = new Intl.NumberFormat(locale)
   const plural = new Intl.PluralRules(locale)
   const subject = account.session?.user?.subject ?? null
@@ -53,6 +102,8 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       voteRequest.current = null
     }
   }, [subject])
+
+  const hasOpenProblems = Boolean(feed?.problems.length)
 
   function reload() {
     setRevision(value => value + 1)
@@ -104,7 +155,8 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       </figure>
     </header>
     <div className="home-directory">
-      <section className="home-ranking" aria-labelledby="hot-heading">
+      {!hasOpenProblems && examples}
+      <section key="ranking" className="home-ranking" aria-labelledby="hot-heading">
         <header className="home-section-heading">
           <div>
             <div className="home-section-title"><TrendingUp size={18} aria-hidden="true" /><h2 id="hot-heading">{copy.title}</h2></div>
@@ -158,14 +210,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           })}
         </ol>}
       </section>
-      <aside className="home-collections" aria-labelledby="collections-heading">
-        <div className="home-section-title"><Compass size={18} aria-hidden="true" /><h2 id="collections-heading">{copy.browseStatus}</h2></div>
-        <ul>{proofCollections.map(({ status, Icon }) => <li key={status}>
-          <a href={catalogHref(locale, { status, q: '', subjects: [] })}>
-            <Icon size={16} aria-hidden="true" /><span>{problemCopy[status]}</span><ArrowRight size={15} aria-hidden="true" />
-          </a>
-        </li>)}</ul>
-      </aside>
+      {hasOpenProblems && examples}
     </div>
   </main>
 }

@@ -72,7 +72,7 @@
 .home-empty-icon { flex: none; display: grid; place-items: center; color: var(--text-accent); }
 .home-empty h3 { margin: 0 0 2px; font: 600 15px/1.4 var(--font); color: var(--fg); }
 .home-empty p { font-size: 13px; }
-.home-problems, .home-collections ul { margin: 0; padding: 0; list-style: none; }
+.home-problems, .home-example-list { margin: 0; padding: 0; list-style: none; }
 .home-problems { border-top: 1px solid var(--line); }
 .home-problem {
   display: grid;
@@ -93,11 +93,15 @@
 .home-vote button { min-height: 32px; padding: 5px 9px; gap: 4px; }
 .home-vote button[aria-disabled='true'] { cursor: default; color: var(--muted); }
 .home-vote button[aria-pressed='true'] { color: var(--text-accent); }
-.home-collections ul { margin-top: 10px; border-top: 1px solid var(--line); }
-.home-collections li { border-bottom: 1px solid var(--line); }
-.home-collections a { display: flex; gap: 8px; align-items: center; min-height: 36px; font-weight: 500; }
-.home-collections a svg { flex: none; color: var(--text-accent); }
-.home-collections a svg:last-child { margin-inline-start: auto; }
+.home-examples { min-width: 0; }
+.home-example-list { margin-top: 8px; }
+.home-example-list li { padding: 8px 0; border-top: 1px solid var(--line); }
+.home-result-status { display: block; color: var(--text-accent); font-weight: 600; font-size: 12px; }
+.home-example-list .home-subjects, .home-no-examples { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.home-example-list:not(:empty) + .home-no-examples { display: none; }
+.home-collections { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 6px; border-top: 1px solid var(--line); }
+.home-collections a { display: inline-flex; gap: 5px; align-items: center; min-height: 36px; font-size: 13px; }
+.home-collections svg { flex: none; color: var(--text-accent); }
 .home-collections a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 640px) {
   .home-hero { grid-template-columns: minmax(0, 1fr) clamp(90px, 27%, 142px); gap: 12px; }

@@ -189,6 +189,20 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters, si
   return page
 }
 
+export async function readVerifiedExample(
+  locale: Locale, status: 'proved' | 'disproved', signal: AbortSignal, request = fetch,
+) {
+  const query = new URLSearchParams({ locale, status, limit: '1' })
+  const page = await get<ProblemPage>(endpoint + '?' + query, signal, request)
+  const example = page.problems[0]
+  if (!example) return null
+  if (example.status !== status || !validProblemId(example.problemId) ||
+    typeof example.title !== 'string' || !Array.isArray(example.subjects)) {
+    throw new Error('Catalog API returned an invalid verified example')
+  }
+  return example
+}
+
 export async function readProblem(
   locale: Locale, identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
 ) {

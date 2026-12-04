@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readVerifiedExample } from './problems.ts'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-TwoIsEven'
@@ -73,4 +74,26 @@ test('a stale problem or changed account surfaces the API failure', async () => 
     await assert.rejects(voteForProblem(problemId, subject, signal, async () => Response.json({ error }, { status })),
       (cause: unknown) => cause instanceof ProblemVoteError && cause.code === error && cause.status === status)
   }
+})
+
+
+test('verified examples request only the first localized result of each outcome', async () => {
+  const signal = new AbortController().signal
+  for (const [locale, status] of [['zh', 'proved'], ['en', 'disproved']] as const) {
+    const example = { ...row, status, subjectKeys: ['Arithmetic'] }
+    const result = await readVerifiedExample(locale, status, signal, async (url, init) => {
+      assert.equal(url, '/api/v1/problems?locale=' + locale + '&status=' + status + '&limit=1')
+      assert.equal(init?.signal, signal)
+      return Response.json({ problems: [example] })
+    })
+    assert.deepEqual(result, example)
+  }
+})
+
+test('an empty example is distinct from an unavailable or mismatched result', async () => {
+  const signal = new AbortController().signal
+  const read = (response: Response) => readVerifiedExample('en', 'proved', signal, async () => response)
+  assert.equal(await read(Response.json({ problems: [] })), null)
+  await assert.rejects(read(new Response(null, { status: 503 })), /503/)
+  await assert.rejects(read(Response.json({ problems: [{ ...row, status: 'disproved' }] })), /example/)
 })

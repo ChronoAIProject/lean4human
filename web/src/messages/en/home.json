@@ -24,5 +24,9 @@
   "ranking": "Open problems ranked by votes",
   "browseStatus": "Browse by status",
   "knot": "Trefoil knot",
-  "emptyHint": "New open problems will appear here for voting."
+  "emptyHint": "New open problems will appear here for voting.",
+  "examples": "Verified results",
+  "loadingExample": "Loading an example · {status}…",
+  "exampleError": "Could not load the example · {status}.",
+  "noExamples": "No verified results yet."
 }
