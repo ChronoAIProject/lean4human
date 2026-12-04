@@ -37,13 +37,22 @@ fn enable_proxy(env: &mut Settings) {
 }
 
 fn agent(subject: &str, delegation: Option<&str>) -> HeaderMap {
+    agent_credential(
+        subject,
+        delegation,
+        json!({"kind": "agent_key", "key_id": "a0771288-12e6-47b0-ab44-c2518b779461",
+            "owner_type": "personal", "owner_id": subject}),
+    )
+}
+
+fn agent_credential(subject: &str, delegation: Option<&str>, credential: Value) -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(
         "x-nyxid-identity-token",
         signed(&json!({
             "iss": "https://id.example", "aud": "portal", "sub": subject,
             "nyx_service_id": "service", "iat": now(), "exp": now() + 60,
-            "jti": ObjectId::new().to_hex()
+            "jti": ObjectId::new().to_hex(), "nyx_credential": credential
         }))
         .parse()
         .unwrap(),

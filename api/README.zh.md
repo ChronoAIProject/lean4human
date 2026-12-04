@@ -14,6 +14,8 @@
 
 本站沿用现有的 `L4H_PUBLISHER_ORG_ID`。同时配置两个值时，它们必须指向同一组织。查看、编辑、发布或恢复题目，以及复核证明默认仅向管理员开放。通过后台可分别授权。
 
+例如，给审稿 Key 勾选「查看题目草稿」，给编辑 Key 同时勾选「查看题目草稿」和「编辑题目草稿及元数据」。保存草稿需要 `problem.edit`，正式发布和恢复题仓需要 `problem.publish`，重放或合并已验证的证明需要 `proof.review`。每次调用还会核对发布组织为当前角色授予的动作。当角色具有草稿读取、编辑权限时，两把 Key 都能打开同一份私有草稿。尝试创建草稿时，编辑 Key 可创建，审稿 Key 收到 HTTP 403。
+
 ## 登记自己的连接
 
 从 chrono-cd 部署响应的 `url` 复制应用根地址到 `APP_URL`，去掉末尾的斜杠。为自己的连接选一个 `SERVICE_SLUG`。先用 `nyxid service list --output json` 查找对应的 slug 和 `endpoint_url`。已有连接先等新地址部署就绪，再用该连接的 ID 运行 `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"`，沿用原连接 ID 和授权。创建组织连接时，先用 `nyxid org list --output json` 查出自己管理的组织，在添加命令末尾加 `--org <组织 UUID>`。[部署步骤](../infra/chrono-cd/README.zh.md)

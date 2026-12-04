@@ -12,6 +12,8 @@ Define an action ID and its default roles in `src/permissions.rs`, include it in
 
 Lean4Human also accepts its deployed `L4H_PUBLISHER_ORG_ID`. When both variables are set they must name the same organization. Reading, editing, publishing or recovering problems and reviewing proofs default to administrators. The editor manages these grants separately.
 
+For example, give a reviewer Key **Read problem drafts** and an editor Key both **Read problem drafts** and **Edit drafts and problem metadata**. Saving a draft uses `problem.edit`. Publishing the saved revision or recovering its repository uses `problem.publish`. Replaying or merging a verified proof uses `proof.review`. Each request must also pass the publishing organization’s current role policy. When that role permits reading and editing, both Keys can open the same private draft. Creating a draft succeeds with the editor Key and returns HTTP 403 with the reviewer Key.
+
 ## Register the connection
 
 Set `APP_URL` to the HTTPS origin in chrono-cd's deployment response, without the trailing slash. Choose a `SERVICE_SLUG`. Use `nyxid service list --output json` to check for an existing connection with that slug and endpoint. For an existing connection, use its ID with `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"` after the new URL is deployed. This retains the connection ID and its grants. For a new organization connection, get its UUID from `nyxid org list --output json` and add `--org <organization UUID>` to the add command. [Deploy your app](../infra/chrono-cd/README.md)

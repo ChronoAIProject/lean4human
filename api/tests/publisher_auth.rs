@@ -341,6 +341,159 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn draft_access_intersects_key_permissions_with_the_current_organization_role() {
+    const SUBJECT: &str = "bc71a1e5-cf04-42ee-8b98-03c834956287";
+    const REVIEWER: &str = "b5836d4e-37c3-47e7-922d-3c914aca4304";
+    const EDITOR: &str = "fafc5309-c58a-449c-8a55-c46f3f093922";
+    const POLICY: &str = "/api/v1/account/agent-keys";
+    let role = Arc::new(Mutex::new("admin"));
+    let current = role.clone();
+    let provider = MockServer::start(
+        Router::new()
+            .route("/keys", get(jwks))
+            .route(
+                "/oauth/userinfo",
+                get(|| async { Json(json!({"sub": SUBJECT})) }),
+            )
+            .route(
+                "/api/v1/users/me/authorization",
+                get(|| async { Json(json!({"id": SUBJECT, "is_active": true})) }),
+            )
+            .route(
+                "/api/v1/orgs/publisher/authorization",
+                get(move || {
+                    let role = *current.lock().unwrap();
+                    async move { Json(json!({"id": "publisher", "your_role": role})) }
+                }),
+            ),
+    )
+    .await;
+    let mut env = settings();
+    enable_proxy(&mut env);
+    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("rust_key_publishing_{}", ObjectId::new()),
+    );
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = provider.url.clone();
+    state
+        .identity
+        .test_key_url(provider.url.join("keys").unwrap());
+    let expires = now() + 600;
+    let ciphertext = state.browser.as_ref().unwrap().seal(
+        &format!("grant:{SUBJECT}:owner-grant"),
+        "browser-token",
+        expires,
+    );
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":"owner-grant", "subject":SUBJECT, "ciphertext":ciphertext,
+            "expiresAt": DateTime::from_millis(expires as i64 * 1000)
+        })
+        .await
+        .unwrap();
+    let mut owner = browser(&app, SUBJECT, Some("owner-grant".into()));
+    owner.insert("x-chrono-expected-subject", SUBJECT.parse().unwrap());
+    let key = |id| {
+        agent_credential(
+            SUBJECT,
+            Some("delegated"),
+            json!({
+                "kind": "agent_key", "owner_type": "personal", "owner_id": SUBJECT, "key_id": id,
+            }),
+        )
+    };
+    for id in [REVIEWER, EDITOR] {
+        expect(&app, M::GET, "/api/v1/me", &key(id), Value::Null, 200).await;
+    }
+    let view_path = format!("{POLICY}?scope=personal");
+    let changes = |id: &str, revision: &Value, actions: Value| {
+        json!({
+            "subject": SUBJECT, "scope":"personal", "keyId":id, "revision":revision,
+            "organizationId":null, "actions":actions
+        })
+    };
+    let revision = |view: &Value, id: &str| {
+        view["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|key| key["id"] == id)
+            .unwrap()["revision"]
+            .clone()
+    };
+    for (id, actions) in [
+        (REVIEWER, json!(["problem.read"])),
+        (EDITOR, json!(["problem.read", "problem.edit"])),
+    ] {
+        let view = expect(&app, M::GET, &view_path, &owner, Value::Null, 200).await;
+        expect(
+            &app,
+            M::PUT,
+            POLICY,
+            &owner,
+            changes(id, &revision(&view, id), actions),
+            200,
+        )
+        .await;
+    }
+    expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &key(REVIEWER),
+        fixture("Read only"),
+        403,
+    )
+    .await;
+    let draft = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &key(EDITOR),
+        fixture("Key access"),
+        201,
+    )
+    .await;
+    let path = format!("{PROBLEMS}/{}", draft["id"].as_str().unwrap());
+    expect(&app, M::GET, &path, &key(REVIEWER), Value::Null, 200).await;
+    expect(
+        &app,
+        M::POST,
+        &format!("{path}/publish"),
+        &key(EDITOR),
+        json!({"revision":1}),
+        403,
+    )
+    .await;
+    let view = expect(&app, M::GET, &view_path, &owner, Value::Null, 200).await;
+    expect(
+        &app,
+        M::PUT,
+        POLICY,
+        &owner,
+        changes(REVIEWER, &revision(&view, REVIEWER), json!([])),
+        200,
+    )
+    .await;
+    expect(&app, M::GET, &path, &key(REVIEWER), Value::Null, 403).await;
+    expect(&app, M::GET, &path, &key(EDITOR), Value::Null, 200).await;
+    *role.lock().unwrap() = "viewer";
+    expect(&app, M::GET, &path, &key(EDITOR), Value::Null, 403).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() {
     use mongodb::bson::{spec::BinarySubtype, Binary, Document};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
