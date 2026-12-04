@@ -1959,6 +1959,7 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
     const FIRST: &str = "30000000-0000-4000-a000-000000000001";
     const SECOND: &str = "30000000-0000-4000-a000-000000000002";
     const TEAM_KEY: &str = "30000000-0000-4000-a000-000000000003";
+    const OTHER_TEAM_KEY: &str = "30000000-0000-4000-a000-000000000004";
     const PATH: &str = "/api/v1/account/agent-keys";
     let granted = Arc::new(Mutex::new(true));
     let org_access = granted.clone();
@@ -2041,6 +2042,7 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
         (FIRST, "personal", OWNER),
         (SECOND, "personal", OWNER),
         (TEAM_KEY, "organization", ORG),
+        (OTHER_TEAM_KEY, "organization", ORG),
     ] {
         expect(
             &app,
@@ -2160,6 +2162,15 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
     )
     .await;
     expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 401).await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/me",
+        &key(OTHER_TEAM_KEY, "organization", ORG),
+        Value::Null,
+        200,
+    )
+    .await;
     let unrelated_owner = "40000000-0000-4000-8000-000000000001";
     let unrelated_key = "40000000-0000-4000-8000-000000000002";
     let independently_attributed = attributed(
