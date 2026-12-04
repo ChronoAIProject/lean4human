@@ -4,7 +4,7 @@ Use the browser route to sign in a person, the Assistant route to authorize text
 
 ## Post using your Agent Key or Nyx Assistant
 
-In **Account → Agent service access → Connect with a CLI assistant**, copy the prompt into your terminal assistant. It checks for the NyxID CLI, guides you through sign-in and connects the site using its published catalog entry or your existing shared connection. It verifies access with a read-only call to `/api/v1/me`.
+In **Account → Agent service access → Connect with a CLI assistant**, copy the prompt into your terminal assistant. It checks for the NyxID CLI, guides you through sign-in and connects the site using its published catalog entry or your existing shared connection. For a signed connection it verifies access with a read-only call to `/api/v1/me`. Without access to a shared connection, the prompt can add your own credential-free connection to the public API, including on a new HTTPS deployment. It verifies that connection against `/api/app` and checks operation discovery.
 
 Sign in to the site, then choose **Account → Agent service access → Add to my NyxID**. If you already have one active personal connection, NyxID opens Agent Key setup with that connection selected. Multiple or disabled connections open the site’s connection list. For a first connection, review the site in NyxID and confirm or decline. After confirming, return to Account and select **Set up Agent Key** to grant proxy access. You can browse and sign in independently. A deployment with only a custom connection offers key setup to people who already have access.
 

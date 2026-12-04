@@ -3,10 +3,17 @@ import { validProblemId } from './problems.ts'
 
 import type { AgentService } from './config'
 
-export function cliServicePrompt(copy: Record<string, string>, origin: string, service: AgentService): string {
-  const values: Record<string, string> = { origin, id: service.id, slug: service.catalogSlug ?? '' }
-  return [copy.cliStart, service.catalogSlug ? copy.cliCatalog : copy.cliShared, copy.cliVerify]
-    .join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
+export function cliServicePrompt(copy: Record<string, string>, origin: string, service?: AgentService): string | null {
+  if (new URL(origin).protocol !== 'https:') return null
+  const values: Record<string, string> = { origin, id: service?.id ?? '', slug: service?.catalogSlug ?? '' }
+  const steps = [copy.cliStart]
+  if (service) steps.push(service.catalogSlug ? copy.cliCatalog : copy.cliShared, copy.cliVerify)
+  if (!service?.catalogSlug) {
+    steps.push(copy.cliPublic, copy.cliPublicAdd,
+      'nyxid service add --custom --terminal --slug "$PUBLIC_SLUG" --label "{origin} (public)" --auth-method none --endpoint-url "{origin}" --openapi-spec-url "{origin}/api/nyxid/openapi.json" --output json',
+      copy.cliPublicVerify)
+  }
+  return steps.join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
 }
 
 export type BrowserSession = {

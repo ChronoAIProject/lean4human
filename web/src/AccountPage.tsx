@@ -35,6 +35,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   const copy = messages(locale, 'account')
   const displayName = config?.name || copy.appFallback
   const agent = config?.agentService
+  const prompt = config && cliServicePrompt(copy, location.origin, agent)
   const { session, leaving, error } = account
   const setupDescription = !agent?.catalogSlug ? copy.existingDescription
     : session && !session.hostedNyxID ? copy.hostedSignInRequired
@@ -87,26 +88,27 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         </div>
       </section>
       {session?.user && !error && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
-      {agent && <section className="account-card" aria-labelledby="registration-heading">
+      {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading"><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">
-          <p>{setupDescription}</p>
-          <div className="account-links">
-            {agent.catalogSlug && session?.hostedNyxID && session.user && <form action="/api/auth/nyxid/service" method="post">
-              <input type="hidden" name="subject" value={session.user.subject} />
-              <input type="hidden" name="lang" value={locale} />
-              <button type="submit" className="primary-button">{copy.addService} <ArrowUpRight size={14} /></button>
-            </form>}
-            <a className="secondary-button" target="_blank" rel="noreferrer"
-              href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug ? {} : { service: agent.id }) })}>
-              {copy.authorizeKey} <ArrowUpRight size={14} /></a>
-          </div>
-          <CliPrompt key={locale + ':' + agent.id + ':' + (agent.catalogSlug ?? '')}
-            prompt={cliServicePrompt(copy, location.origin, agent)} copy={copy} />
-          {config?.assistant && session?.hostedNyxID && session.user && <>
-            <p>{agent.catalogSlug ? copy.chatDescription : copy.existingChatDescription}</p>
-            <button className="secondary-button" onClick={changeChat}>{serviceChat ? copy.pageChat : copy.serviceChat}</button>
+          {agent && <>
+            <p>{setupDescription}</p>
+            <div className="account-links">
+              {agent.catalogSlug && session?.hostedNyxID && session.user && <form action="/api/auth/nyxid/service" method="post">
+                <input type="hidden" name="subject" value={session.user.subject} />
+                <input type="hidden" name="lang" value={locale} />
+                <button type="submit" className="primary-button">{copy.addService} <ArrowUpRight size={14} /></button>
+              </form>}
+              <a className="secondary-button" target="_blank" rel="noreferrer"
+                href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug ? {} : { service: agent.id }) })}>
+                {copy.authorizeKey} <ArrowUpRight size={14} /></a>
+            </div>
+            {config?.assistant && session?.hostedNyxID && session.user && <>
+              <p>{agent.catalogSlug ? copy.chatDescription : copy.existingChatDescription}</p>
+              <button className="secondary-button" onClick={changeChat}>{serviceChat ? copy.pageChat : copy.serviceChat}</button>
+            </>}
           </>}
+          {prompt && <CliPrompt key={prompt} prompt={prompt} copy={copy} />}
         </div>
       </section>}
     </div>
