@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems)
+Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems)
 
 题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**开始证明**。你可以复制提示词给编程 Agent，也可以按步骤 fork 题仓，在本地完成解答后提交 GitHub PR。
 
@@ -43,7 +43,7 @@ mise run app-dev
 
 ## 部署到 chrono-cd
 
-Lean4Human 生产环境从 `dev` 发布到 `chronoai/apps/lean4human`。以下步骤适用于单独部署的实例。[生产持续部署 #13](https://github.com/the-omega-institute/lean4human/issues/13)
+Lean4Human 生产环境从 `dev` 发布到 `lean4human/apps/lean4human`。以下步骤适用于单独部署的实例。[生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
 
 1. 在该部署对应的仓库运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
@@ -55,7 +55,7 @@ Lean4Human 生产环境从 `dev` 发布到 `chronoai/apps/lean4human`。以下�
 
 按调用者选择浏览器登录、助手授权或代理服务接入。[中文身份指南](docs/identity.zh.md) · [English identity guide](docs/identity.md)
 
-- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human-chronoai.apps.nyxid.ai/zh/account) · [OAuth 接入](api/oauth.zh.md)
+- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human-lean4human.apps.nyxid.ai/zh/account) · [OAuth 接入](api/oauth.zh.md)
 - 将站点的 `/api/nyxid/openapi.json` 注册为 NyxID 自定义服务，授权的 Agent 即可调用 `getAppConfig` 和 `getMyIdentity`。[注册自己的服务](api/README.zh.md)
 
 ## 使用 Nyx Assistant
