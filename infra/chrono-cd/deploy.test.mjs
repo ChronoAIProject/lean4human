@@ -79,6 +79,29 @@ test('organization update repairs the API owner even with current images and pre
   await assert.rejects(deploy({ ...options, org }, orgManifest, dropped), /NYXID_ORG_ID/);
 });
 
+test('publishing deployments keep an equivalent publisher binding through image updates and retries', async () => {
+  const org = '90ab1301-7d51-4c03-810f-5d65291eeb03';
+  const orgOptions = { ...options, org };
+  const orgManifest = imageSpecs(deploymentTarget(orgOptions), digests).create;
+  const latest = { ...structuredClone(applied), owner: org, owner_type: 'org' };
+  const env = { CUSTOM: 'yes', L4H_PUBLISHER_ORG_ID: org };
+  latest.spec.services['demo-api'].env = env;
+  const before = structuredClone(latest);
+  before.generation--;
+  before.spec.services['demo-api'].image = 'ghcr.io/org/demo-api:v1';
+  const io = transport([[200, before], [200, latest], [200, status], [200, latest]]);
+  await deploy(orgOptions, orgManifest, io);
+  assert.deepEqual(JSON.parse(io.calls[1].body).services['demo-api'].env, env);
+  const retry = transport([[200, latest], [200, status], [200, latest]]);
+  await deploy(orgOptions, orgManifest, retry);
+  assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+
+  before.spec.services['demo-api'].env.L4H_PUBLISHER_ORG_ID = 'another-org';
+  const conflict = transport([[200, before]]);
+  await assert.rejects(deploy(orgOptions, orgManifest, conflict), /L4H_PUBLISHER_ORG_ID/);
+  assert.deepEqual(conflict.calls.map(c => c.method), ['GET']);
+});
+
 test('identical desired release can verify a previous write without sending a second PUT', async () => {
   const io = transport([[200, applied], [200, status], [200, applied]]);
   await deploy(options, manifest, io);

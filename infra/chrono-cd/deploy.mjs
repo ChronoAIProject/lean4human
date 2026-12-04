@@ -29,6 +29,16 @@ function checkIdentity(view, options) {
   }
 }
 
+function organizationMatches(live, desired) {
+  if (!desired) return true;
+  const publisher = live?.env?.L4H_PUBLISHER_ORG_ID;
+  if (publisher !== undefined && publisher !== desired.NYXID_ORG_ID) {
+    throw new Error('L4H_PUBLISHER_ORG_ID differs from the deployment organization');
+  }
+  // Lean4Human accepts its publisher binding when the generic setting is absent.
+  return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
+}
+
 export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
   for (const [name, { image, env }] of Object.entries(services)) {
@@ -37,7 +47,7 @@ export function updateSpec(current, services) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
-    if (env) live.env = { ...live.env, ...env };
+    if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
   for (const service of Object.values(spec.services)) delete service.image_digest;
@@ -99,7 +109,7 @@ export async function deploy(options, manifest, {
   }
   const same = current && Object.entries(services).every(([name, { image, env }]) => {
     const live = current.spec.services[name];
-    return live.image === image && (!env || live.env?.NYXID_ORG_ID === env.NYXID_ORG_ID);
+    return live.image === image && organizationMatches(live, env);
   });
   let applied = current;
   if (!same) {
@@ -120,7 +130,7 @@ export async function deploy(options, manifest, {
   }
   for (const [name, { image, env }] of Object.entries(services)) {
     const live = actual.spec?.services?.[name];
-    if (env && live?.env?.NYXID_ORG_ID !== env.NYXID_ORG_ID) {
+    if (!organizationMatches(live, env)) {
       throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
     }
     if (live?.image !== image || live.image_digest !== image.split('@')[1]) {
