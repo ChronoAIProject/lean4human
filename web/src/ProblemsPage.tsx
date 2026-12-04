@@ -364,7 +364,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     'git remote add upstream ' + problem.repository.url,
     'git fetch upstream',
     'git remote set-head upstream --auto',
-    'git switch -c lean-proof upstream/HEAD',
+    'git switch -c feat/lean-proof upstream/HEAD',
   ].join('\n')
   const promptField = useRef<HTMLTextAreaElement>(null)
   const [copyStatus, setCopyStatus] = useState('')
@@ -409,7 +409,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
         <ol className="contribution-steps">
           <li>{t.cloneStep}<pre tabIndex={0}><code>{cloneCommands}</code></pre></li>
           <li>{t.solutionStep} <code>{problem.target.proofPath}</code></li>
-          <li>{t.pushStep}<pre tabIndex={0}><code>git push -u origin lean-proof</code></pre><p>{t.pullRequestStep}</p></li>
+          <li>{t.pushStep}<pre tabIndex={0}><code>git push -u origin HEAD</code></pre><p>{t.pullRequestStep}</p></li>
         </ol>
       </section>
     </div>
