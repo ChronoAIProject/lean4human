@@ -133,9 +133,9 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                 "/api/v1/users/me/authorization",
                 get(|h: HeaderMap| async move {
                     let (id, active) = match h["authorization"].to_str().unwrap() {
-                        "Bearer delegated" => ("agent-user", true),
+                        "Bearer delegated" => (PUBLISHER_SUBJECT, true),
                         "Bearer other-subject" => ("browser-admin", true),
-                        "Bearer inactive" => ("agent-user", false),
+                        "Bearer inactive" => (PUBLISHER_SUBJECT, false),
                         "Bearer expired" => return StatusCode::UNAUTHORIZED.into_response(),
                         "Bearer missing-scope" => return StatusCode::FORBIDDEN.into_response(),
                         _ => panic!("unexpected account lookup"),
@@ -147,7 +147,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                 "/oauth/userinfo",
                 get(|h: HeaderMap| async move {
                     let sub = match h["authorization"].to_str().unwrap() {
-                        "Bearer forwarded" => "agent-user",
+                        "Bearer forwarded" => PUBLISHER_SUBJECT,
                         "Bearer browser-token" => "browser-admin",
                         _ => panic!("unexpected userinfo lookup"),
                     };
@@ -238,7 +238,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         *role.lock().unwrap() = non_admin;
         for (method, path) in &denied {
             let mut h = browser_headers.clone();
-            h.extend(agent("agent-user", Some("delegated")));
+            h.extend(agent(PUBLISHER_SUBJECT, Some("delegated")));
             h.insert("authorization", "Bearer browser-token".parse().unwrap());
             expect(&app, method.clone(), path, &h, json!({}), 403).await;
         }
@@ -258,18 +258,18 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         200,
     )
     .await;
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 200).await;
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     expect(&app, M::POST, PROBLEMS, &h, fixture("Denied"), 403).await;
     edit["revision"] = policy["revision"].clone();
     edit["roles"] = Value::Null;
     expect(&app, M::PUT, policy_path, &browser_headers, edit, 200).await;
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 403).await;
     for bad_role in ["other-org", "unavailable"] {
         *role.lock().unwrap() = bad_role;
-        let h = agent("agent-user", Some("delegated"));
+        let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
         expect(&app, M::GET, PROBLEMS, &h, Value::Null, 503).await;
     }
     *role.lock().unwrap() = "admin";
@@ -282,7 +282,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         Some("bad token"),
     ] {
         let mut h = browser_headers.clone();
-        h.extend(agent("agent-user", token));
+        h.extend(agent(PUBLISHER_SUBJECT, token));
         expect(&app, M::POST, PROBLEMS, &h, fixture("Denied"), 401).await;
     }
     let mut h = browser_headers.clone();
@@ -293,37 +293,40 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 401).await;
     h.insert("x-nyxid-identity-token", "forged".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 401).await;
-    h.extend(agent("agent-user", Some("delegated")));
+    h.extend(agent(PUBLISHER_SUBJECT, Some("delegated")));
     h.append("x-nyxid-delegation-token", "other-subject".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 401).await;
-    let mut h = agent("agent-user", Some("other-subject"));
+    let mut h = agent(PUBLISHER_SUBJECT, Some("other-subject"));
     h.insert("authorization", "Bearer forwarded".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 401).await;
-    let mut h = agent("agent-user", None);
+    let mut h = agent(PUBLISHER_SUBJECT, None);
     h.insert("authorization", "Bearer browser-token".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 401).await;
-    let mut h = agent("agent-user", Some("delegated"));
-    h.insert("x-chrono-expected-subject", "agent-user".parse().unwrap());
+    let mut h = agent(PUBLISHER_SUBJECT, Some("delegated"));
+    h.insert(
+        "x-chrono-expected-subject",
+        PUBLISHER_SUBJECT.parse().unwrap(),
+    );
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 409).await;
 
-    let mut h = agent("agent-user", None);
+    let mut h = agent(PUBLISHER_SUBJECT, None);
     h.insert("authorization", "Bearer forwarded".parse().unwrap());
     expect(&app, M::GET, PROBLEMS, &h, Value::Null, 200).await;
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     assert_eq!(
         expect(&app, M::GET, PROBLEMS, &h, Value::Null, 200).await,
         json!({"problems": [], "nextCursor": null})
     );
     expect(&app, M::POST, PROBLEMS, &h, fixture("Replay"), 401).await;
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     expect(&app, M::POST, PROOF_REPLAY, &h, Value::Null, 404).await;
     for retired in ["1", "L4H-000001"] {
-        let h = agent("agent-user", Some("delegated"));
+        let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
         let path = format!("{PROBLEMS}/{retired}/proof-attempts/2/1/replay");
         let result = expect(&app, M::POST, &path, &h, Value::Null, 400).await;
         assert_eq!(result["error"], "invalid_proof_attempt");
     }
-    let h = agent("agent-user", Some("delegated"));
+    let h = agent(PUBLISHER_SUBJECT, Some("delegated"));
     assert_eq!(
         expect(
             &app,
@@ -413,15 +416,7 @@ async fn draft_access_intersects_key_permissions_with_the_current_organization_r
         .unwrap();
     let mut owner = browser(&app, SUBJECT, Some("owner-grant".into()));
     owner.insert("x-chrono-expected-subject", SUBJECT.parse().unwrap());
-    let key = |id| {
-        agent_headers(
-            SUBJECT,
-            Some("delegated"),
-            Some(json!({
-                "kind": "agent_key", "owner_type": "personal", "owner_id": SUBJECT, "key_id": id,
-            })),
-        )
-    };
+    let key = |id| agent_headers(SUBJECT, Some("delegated"), id);
     for id in [REVIEWER, EDITOR] {
         expect(&app, M::GET, "/api/v1/me", &key(id), Value::Null, 200).await;
     }

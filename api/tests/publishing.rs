@@ -4,6 +4,8 @@ use super::*;
 mod publisher_auth;
 
 const PROBLEMS: &str = "/api/v1/admin/problems";
+const PUBLISHER_SUBJECT: &str = "0149dfcf-139d-46da-8e5a-d5e328d3ac72";
+const PUBLISHER_KEY: &str = "f9b7fa95-9dc9-47ed-9f30-fb3ec90dd239";
 
 fn fixture(title: &str) -> Value {
     json!({
@@ -37,19 +39,19 @@ fn enable_proxy(env: &mut Settings) {
 }
 
 fn agent(subject: &str, delegation: Option<&str>) -> HeaderMap {
-    agent_headers(subject, delegation, None)
+    agent_headers(subject, delegation, PUBLISHER_KEY)
 }
 
-fn agent_headers(subject: &str, delegation: Option<&str>, credential: Option<Value>) -> HeaderMap {
+fn agent_headers(subject: &str, delegation: Option<&str>, key_id: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
-    let mut claims = json!({
-            "iss": "https://id.example", "aud": "portal", "sub": subject,
-            "nyx_service_id": "service", "iat": now(), "exp": now() + 60,
-            "jti": ObjectId::new().to_hex()
+    let claims = json!({
+        "iss": "https://id.example", "aud": "portal", "sub": subject,
+        "nyx_service_id": "service", "iat": now(), "exp": now() + 60,
+        "jti": ObjectId::new().to_hex(),
+        "nyx_credential": {
+            "kind": "agent_key", "key_id": key_id, "owner_type": "personal", "owner_id": subject
+        }
     });
-    if let Some(credential) = credential {
-        claims["nyx_credential"] = credential;
-    }
     h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
     if let Some(token) = delegation {
         h.insert("x-nyxid-delegation-token", token.parse().unwrap());
@@ -863,7 +865,7 @@ async fn admin_publication(interrupt_creation: bool) {
                 "/api/v1/users/me/authorization",
                 get(|h: HeaderMap| async move {
                     assert_eq!(h["authorization"], "Bearer agent-admin");
-                    Json(json!({"id": "agent-publisher", "is_active": true}))
+                    Json(json!({"id": PUBLISHER_SUBJECT, "is_active": true}))
                 }),
             )
             .route(
@@ -940,7 +942,7 @@ async fn admin_publication(interrupt_creation: bool) {
     }
     let lean_file =
         "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n";
-    let publish_agent = || agent("agent-publisher", Some("agent-admin"));
+    let publish_agent = || agent(PUBLISHER_SUBJECT, Some("agent-admin"));
     let draft_headers = if interrupt_creation {
         h.clone()
     } else {
@@ -1127,7 +1129,7 @@ async fn admin_publication(interrupt_creation: bool) {
         if interrupt_creation {
             "publisher-user"
         } else {
-            "agent-publisher"
+            PUBLISHER_SUBJECT
         }
     );
     assert_eq!(
