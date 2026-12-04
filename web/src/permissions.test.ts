@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { requestPermissions } from './permissions.ts'
+import { checkManagementAccess, requestPermissions } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -8,6 +8,26 @@ const policy = {
   organizationId: 'org-a', currentRole: 'admin', roles: ['admin', 'member', 'viewer'],
   revision: 2, subject, actions: [{ id: 'review', defaultRoles: ['admin'], roles: [], overridden: true }],
 }
+
+test('navigation requires a live administrator policy for the requested subject', async () => {
+  const response = (data: unknown, status = 200) => async () => Response.json(data, { status })
+  assert.equal(await checkManagementAccess(subject, signal, response(policy)), true)
+  for (const read of [
+    response({ ...policy, subject: 'another account' }),
+    response({ ...policy, currentRole: 'member' }),
+    response({ ...policy, currentRole: 'viewer' }),
+    response({ subject, currentRole: 'admin' }),
+    response({}, 401), response({}, 403), response({}, 404), response({}, 503),
+    async () => { throw new TypeError('Failed to fetch') },
+  ]) {
+    assert.equal(await checkManagementAccess(subject, signal, read), false)
+  }
+  const obsolete = new AbortController()
+  assert.equal(await checkManagementAccess(subject, obsolete.signal, async () => {
+    obsolete.abort()
+    return Response.json(policy)
+  }), false)
+})
 
 test('reads current effective roles and allows an empty rule to deny every role', async () => {
   const result = await requestPermissions(subject, signal, undefined, async (url, options) => {

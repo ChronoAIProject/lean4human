@@ -28,6 +28,10 @@ export function expectedSubjectHeader(subject: string) {
   return { 'X-Chrono-Expected-Subject': encodeURIComponent(subject) }
 }
 
+export function signInHref(locale: string): string {
+  return '/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })
+}
+
 export function authNotice(marker: string | null): string {
   switch (marker) {
     case 'serviceSignIn':

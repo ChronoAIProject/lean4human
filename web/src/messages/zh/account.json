@@ -1,14 +1,13 @@
 {
   "catalog": "题库",
-  "title": "NyxID 账户",
-  "session": "浏览器会话",
+  "title": "用户中心",
+  "session": "你的 NyxID 账号",
   "checking": "正在检查登录状态…",
   "check": "检查登录状态",
   "sessionError": "暂时无法检查登录状态，请重试。",
   "logoutError": "暂时无法确认是否已退出，请先检查登录状态。",
   "appFallback": "此应用",
   "signedIn": "已登录{appName}。",
-  "name": "姓名",
   "accountId": "账户 ID",
   "signOut": "退出登录",
   "signingOut": "正在退出…",
@@ -71,5 +70,11 @@
   "cliVerify": "对签名连接，从列表取出该连接自己的 slug 和连接 ID，代入 nyxid proxy request <slug> api/v1/me --via-service <connection-id> --output json。返回已验证的调用者主体且 serviceId 为 {id} 时完成接入。验证失败则报告实际错误。",
   "cliPublic": "接入公开 API 时，读取 {origin}/api/app 和 {origin}/api/nyxid/openapi.json，核对同源规范中有 GET /api/app。执行 nyxid service list --output json，查找已启用的个人自定义连接，要求服务根地址和规范 URL 完全匹配，auth_method 为 none，forward_access_token 为 false。复用匹配的连接。若有多个匹配或已有连接停用，先让我选择。",
   "cliPublicAdd": "若没有匹配连接，将 PUBLIC_SLUG 设为未被占用的 slug，如 site-public- 加一个随机的小写 UUID。在我的个人账号中执行以下命令一次。若结果不确定，先重新读取列表并核对，再决定是否重试。",
-  "cliPublicVerify": "从结果或列表读取连接自己的 slug 和 ID，代入 nyxid proxy request <slug> api/app --via-service <connection-id> --output json，与直连 /api/app 的响应比较。执行 nyxid mcp discover --output json，查找该连接下的 GET /api/app。报告已验证的公开访问和操作发现结果。签名身份与组织操作需要使用本站信任的服务并获得相应授权。"
+  "cliPublicVerify": "从结果或列表读取连接自己的 slug 和 ID，代入 nyxid proxy request <slug> api/app --via-service <connection-id> --output json，与直连 /api/app 的响应比较。执行 nyxid mcp discover --output json，查找该连接下的 GET /api/app。报告已验证的公开访问和操作发现结果。签名身份与组织操作需要使用本站信任的服务并获得相应授权。",
+  "centerHint": "GitHub 身份与已验证的贡献",
+  "serviceHint": "服务连接与 Agent Key 授权",
+  "signedInAs": "当前登录账号",
+  "permissionsHint": "管理不同组织角色在本站可以执行的操作。",
+  "signInDisabled": "此应用尚未启用浏览器登录。",
+  "setup": "配置浏览器登录"
 }

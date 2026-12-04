@@ -51,3 +51,14 @@ export async function requestPermissions(
   }
   return data
 }
+
+export async function checkManagementAccess(
+  subject: string, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const policy = await requestPermissions(subject, signal, undefined, request)
+    return !signal.aborted && policy.currentRole === 'admin'
+  } catch {
+    return false
+  }
+}
