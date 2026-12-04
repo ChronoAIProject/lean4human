@@ -142,8 +142,9 @@ test('CLI prompts use the current deployment and choose its supported connection
     const origin = 'https://tenant.example'
     const catalog = cliServicePrompt(copy, origin, { id: 'catalog-42', catalogSlug: 'tenant-forum' })
     const shared = cliServicePrompt(copy, origin, { id: 'shared-7' })
+    assert.ok(catalog && shared)
     for (const prompt of [catalog, shared]) {
-      assert.ok(prompt.split(/\s+/).includes(origin))
+      assert.deepEqual(prompt.match(/https?:\/\/[^\s]+/g)?.[0], origin)
       assert.ok(prompt.includes('command -v nyxid'))
       assert.ok(prompt.includes('nyxid service list --output json'))
       assert.ok(prompt.includes('api/v1/me'))
@@ -153,5 +154,25 @@ test('CLI prompts use the current deployment and choose its supported connection
     assert.ok(catalog.includes('nyxid connect tenant-forum'))
     assert.ok(shared.includes('shared-7'))
     assert.ok(!shared.includes('nyxid connect'))
+  }
+})
+
+
+test('a public HTTPS deployment can be added personally with or without an existing shared identity', () => {
+  const origin = 'https://public.example:8443'
+  const add = 'nyxid service add --custom --terminal --slug "$PUBLIC_SLUG" --label "https://public.example:8443 (public)" --auth-method none --endpoint-url "https://public.example:8443" --openapi-spec-url "https://public.example:8443/api/nyxid/openapi.json" --output json'
+  for (const copy of [en, zh]) {
+    assert.equal(cliServicePrompt(copy, 'http://localhost:5173'), null)
+    for (const service of [undefined, { id: 'shared-7' }]) {
+      const prompt = cliServicePrompt(copy, origin, service)
+      assert.ok(prompt)
+      assert.deepEqual(prompt.split('\n').filter(line => line.startsWith('nyxid service add ')), [add])
+      assert.ok(prompt.includes('nyxid proxy request <slug> api/app --via-service <connection-id>'))
+      assert.ok(prompt.includes('nyxid mcp discover --output json'))
+      assert.equal(prompt.includes('api/v1/me'), Boolean(service))
+    }
+    const catalog = cliServicePrompt(copy, origin, { id: 'catalog-id', catalogSlug: 'example' })
+    assert.ok(catalog)
+    assert.deepEqual(catalog.split('\n').filter(line => line.startsWith('nyxid service add ')), [])
   }
 })
