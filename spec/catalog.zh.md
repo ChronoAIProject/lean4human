@@ -174,4 +174,5 @@
 - 发布者可在题面和假设的原文及译文中用 `$...$` 或 `\(...\)` 写行内公式，用 `$$...$$` 或 `\[...\]` 写独立公式。题目详情用 KaTeX 排版，普通文本和无法渲染的公式仍显示原文。
 - Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，按逻辑子句分行，窄屏时可在子句内按运算符折行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
 - 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。
+- 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，也可以提交另一份解答。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)

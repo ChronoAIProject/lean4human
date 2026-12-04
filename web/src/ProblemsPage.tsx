@@ -273,6 +273,15 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   const [load] = useState(() => (signal: AbortSignal) =>
     identifier ? readProblem(locale, identifier, signal) : Promise.reject(new CatalogError(404)))
   const { result, retry } = useCatalogRequest(load)
+  useEffect(() => {
+    // Shared links may arrive before the asynchronous article has mounted.
+    const anchor = location.hash.slice(1)
+    if (result && 'data' in result && !contribute && ['proofs', 'disproofs', 'statement'].includes(anchor)) {
+      const heading = document.getElementById(anchor)
+      heading?.focus({ preventScroll: true })
+      heading?.scrollIntoView()
+    }
+  }, [result, contribute])
   const back = <a className="catalog-back" href={pageHref(locale, 'problems')}><ArrowLeft size={15} aria-hidden="true" />{t.index}</a>
   if (!result || 'error' in result) {
     const missing = result?.error instanceof CatalogError && result.error.status === 404
@@ -287,17 +296,24 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   const problem = result.data
   if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
   const formula = problemFormula(problem, problemFormulas)
+  const disproof = problem.status === 'disproved'
+  const settled = problem.status !== 'unproved'
+  const contributeUrl = contributionHref(locale, problem.problemId)
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
-      <div className="problem-heading-row">
-        <h1>{problem.title}</h1>
-        <a className="primary-button" href={contributionHref(locale, problem.problemId)}>
-          {t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
+      <h1>{problem.title}</h1>
+      <div className="problem-verdict">
+        <Status status={problem.status} text={t[problem.status]} />
+        <p>{t[problem.status + 'Explanation']}</p>
+      </div>
+      <div className="problem-actions">
+        <a className="primary-button" href={settled ? (disproof ? '#disproofs' : '#proofs') : contributeUrl}>
+          {settled ? (disproof ? t.viewDisproof : t.viewProof) : t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
         </a>
+        {settled && <a className="catalog-text-link" href={contributeUrl}>{t.anotherSolution}</a>}
       </div>
       <div className="problem-metadata">
-        <Status status={problem.status} text={t[problem.status]} />
         <span className="catalog-identifier">{problem.problemId}</span>
         {problem.subjects.length > 0 && <ul className="catalog-tags">
           {subjectOptions(problem).map(({ key, label }) => <li key={key}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [key] })}>{label}</a></li>)}
@@ -306,7 +322,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
-        <section><h2>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
+        <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><ProblemMath text={problem.assumptions} /></section>}
         {formula && <section><h2>{t.formula}</h2><ProblemMath text={String.raw`\[${formula}\]`} wrap /></section>}
         <section>
@@ -326,13 +342,14 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
         </section>}
       </div>
       <aside className="problem-sidebar">
+        {settled && <ProofHistory locale={locale} problem={problem} disproof={disproof} />}
+        {disproof && problem.proofs.length > 0 && <ProofHistory locale={locale} problem={problem} />}
+        {!disproof && problem.disproofs.length > 0 && <ProofHistory locale={locale} problem={problem} disproof />}
         <section>
           <h2>{t.repositoryHeading}</h2>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
         </section>
-        <ProofHistory locale={locale} problem={problem} />
-        {problem.disproofs?.length > 0 && <ProofHistory locale={locale} problem={problem} disproof />}
       </aside>
     </div>
   </main>
@@ -368,7 +385,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
     </a>
     <header className="problem-title">
-      <h1>{t.contributeProof}</h1>
+      <h1>{problem.status === 'unproved' ? t.contributeProof : t.anotherSolution}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
       <span className="catalog-identifier">{problem.problemId}</span>
     </header>
@@ -427,14 +444,23 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     }
   }
   return <section>
-    <h2>{disproof ? t.disproofHistory : t.history}</h2>
-    {proofs.length === 0 ? <p>{t.noProof}</p> : <ul className="problem-history">
+    <h2 id={disproof ? 'disproofs' : 'proofs'} tabIndex={-1}>{disproof ? t.disproofHistory : t.history}</h2>
+    <a className="catalog-text-link evidence-return" href="#statement">{t.backToStatement}</a>
+    {proofs.length === 0 ? <p>{t.evidenceEmpty}</p> : <ul className="problem-history">
       {proofs.map(proof => <li key={proof.proofSha}>
-        <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha}>
+        {proof.pullRequestUrl && <div className="evidence-pr">
+          <a className="catalog-text-link" href={proof.pullRequestUrl}>
+            {t.pullRequest}{proof.pullRequestNumber && ' #' + proof.pullRequestNumber}<ArrowUpRight size={14} aria-hidden="true" />
+          </a>
+          {proof.author && <span>{t.prBy} @{proof.author.login}</span>}
+        </div>}
+        <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha} aria-label={t.commit + ' ' + proof.proofSha}>
           <GitCommitHorizontal size={16} aria-hidden="true" /><code>{proof.proofSha.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
         </a>
-        {proof.runUrl && <a className="catalog-text-link" href={proof.runUrl}>{t.run}<ArrowUpRight size={14} aria-hidden="true" /></a>}
-        {proof.pullRequestUrl && <a className="catalog-text-link" href={proof.pullRequestUrl}>{t.pullRequest}<ArrowUpRight size={14} aria-hidden="true" /></a>}
+        {proof.runUrl && <a className="catalog-text-link evidence-run" href={proof.runUrl}>
+          {t.run}{proof.runId && ' ' + proof.runId}{proof.runAttempt && ' · ' + t.attempt.replace('{number}', String(proof.runAttempt))}
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </a>}
       </li>)}
     </ul>}
     {failed && <p role="alert">{t.unavailable}</p>}

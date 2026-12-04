@@ -1401,7 +1401,7 @@ where
     Ok(mongodb::bson::deserialize_from_bson(value).ok())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProofAuthor {
     github_id: String,
@@ -1524,10 +1524,17 @@ struct History {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PublicProof {
+pub(crate) struct PublicProof {
     verdict: ProofVerdict,
-    proof_sha: String,
-    proof_url: String,
+    pub(crate) proof_sha: String,
+    pub(crate) proof_url: String,
+    #[serde(flatten)]
+    pub(crate) citation: ProofCitation,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProofCitation {
     run_id: Option<String>,
     run_attempt: Option<i64>,
     run_url: Option<String>,
@@ -1555,24 +1562,26 @@ impl ProofRecord {
         valid.then(|| url.to_owned())
     }
 
-    fn public(self, repository_url: &str) -> PublicProof {
+    pub(crate) fn public(self, repository_url: &str) -> PublicProof {
         let run_url = self.run_url(repository_url);
         PublicProof {
             verdict: self.verdict,
             proof_url: format!("{repository_url}/commit/{}", self.proof_sha),
-            run_url,
-            pull_request_url: self
-                .pull_request_number
-                .as_deref()
-                .filter(|number| decimal(number))
-                .map(|number| format!("{repository_url}/pull/{number}")),
             proof_sha: self.proof_sha,
-            run_id: self.run_id,
-            run_attempt: self.run_attempt,
-            pull_request_number: self.pull_request_number,
-            author: self
-                .author
-                .filter(|author| decimal(&author.github_id) && !author.login.is_empty()),
+            citation: ProofCitation {
+                run_url,
+                pull_request_url: self
+                    .pull_request_number
+                    .as_deref()
+                    .filter(|number| decimal(number))
+                    .map(|number| format!("{repository_url}/pull/{number}")),
+                run_id: self.run_id,
+                run_attempt: self.run_attempt,
+                pull_request_number: self.pull_request_number,
+                author: self
+                    .author
+                    .filter(|author| decimal(&author.github_id) && !author.login.is_empty()),
+            },
         }
     }
 }
