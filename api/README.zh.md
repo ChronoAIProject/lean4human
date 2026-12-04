@@ -8,7 +8,7 @@
 
 ## 组织权限
 
-组织部署首次创建时，发布规格将部署组织 ID 写入 API 的 `NYXID_ORG_ID`。已有部署可在 API 环境中设置相同的值。启用 NyxID 浏览器登录后，部署组织的管理员可从账户页进入「组织权限」，或直接打开 `/zh/admin`。后台显示当前角色、每项操作允许的角色，以及生效规则来自代码还是数据库。
+组织应用首次创建和更新时，发布流程都会将部署组织 ID 写入 API 的 `NYXID_ORG_ID`。已有应用若使用精确限定请求体的部署密钥，升级模板后请在首次自动发布前，按当前线上配置刷新该密钥的范围。[刷新部署密钥](../infra/chrono-cd/credentials.zh.md)启用 NyxID 浏览器登录后，部署组织的管理员可从账户页进入「组织权限」，或直接打开 `/zh/admin`。后台显示当前角色、每项操作允许的角色，以及生效规则来自代码还是数据库。
 
 在 `src/permissions.rs` 中定义操作 ID 和默认角色，将操作加入 `ACTIONS`，并在对应业务处理函数中把已核验的组织和角色交给 `permissions::allowed`。组织管理员在网页保存修改后，API 按组织 ID 将覆盖项写入 MongoDB 的 `organizationPermissions` 集合。每次操作都读取已保存的策略。允许角色为空时，该操作对所有角色关闭；恢复代码默认值会移除对应覆盖项。
 
@@ -131,7 +131,9 @@ API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `
 
 `POST /api/v1/admin/problems/{id}/publish` 冻结已保存的草稿版本，分配永久题号并启动建仓。重复发送同一草稿 ID 和版本会返回已编号记录。`POST /api/v1/admin/problems/{id}/recover` 使用原 BSON ObjectId 和题号从已保存的步骤继续。建仓响应不明时，服务核对仓库身份和简介中的创建标识。GitHub 返回模板 ID 时，该值也须与已固定的模板 ID 一致。GitHub 返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。恢复时会再次核对同一仓库。若服务可能在记录意图后、发送请求前退出，处置前需先核实远端结果。
 
-NyxID 发现文档列出发布管理操作。连接为每次调用注入新签名断言和带 `account:read` 的短期 `X-NyxID-Delegation-Token`。门户通过 `/api/v1/users/me/authorization` 和 `/api/v1/orgs/{id}/authorization` 核对签名主体的活跃账号和当前管理员角色。无委托头时，门户也可用 NyxID 转发的 bearer，经 `/oauth/userinfo` 核对主体后查询当前角色。浏览器写请求需登录并校验同源。代理调用省略 `X-Chrono-Expected-Subject`。
+NyxID 发现文档列出发布管理操作。连接为每次调用注入新签名断言和带 `account:read` 的短期 `X-NyxID-Delegation-Token`。门户通过 `/api/v1/users/me/authorization` 和 `/api/v1/orgs/{id}/authorization` 核对签名主体的活跃账号和当前组织角色。无委托头时，门户也可用 NyxID 转发的 bearer，经 `/oauth/userinfo` 核对主体后查询当前角色。浏览器写请求需登录并校验同源。代理调用省略 `X-Chrono-Expected-Subject`。
+
+在「账号 → 组织权限」中选择题目查看、编辑、发布或证明复核。例如，若仅向某个 NyxID 组开放代理读取草稿，在题目查看操作中选择代理条件 `groups`，填入签发方传递的准确组标识。调用者须同时具备获准的当前组织角色，且已验签的断言须包含该组。两把 Key 代表同一主体且声明相同时，判定结果相同。浏览器会话按当前角色及资源权限访问。清除代理条件后，下次请求按角色授权。
 
 将 `PUBLIC_BASE_URL` 设为门户的 HTTPS 来源，由 API 密钥存储注入 `GITHUB_REPOSITORY_WEBHOOK_SECRET`。核对仓库身份和初始树后，服务另行签发仅对该仓库 ID 有 Webhooks 写入权限的令牌，并向门户的 `/api/github/webhook` 配置启用的 JSON `workflow_run` webhook。投递 URL 携带发布标识，重试可据此在原仓找回 webhook 并重新写入签名密钥。发现配置冲突时，发布保留在 `configuring_workflow_hook` 并记录错误。[仓库 webhook](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
 

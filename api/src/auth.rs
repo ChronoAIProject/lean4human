@@ -558,6 +558,8 @@ pub struct Actor {
     pub user: User,
     pub kind: &'static str,
     #[serde(skip)]
+    pub(crate) proxy_claims: Option<Value>,
+    #[serde(skip)]
     token: Option<ProxyCredential>,
     #[serde(skip)]
     grant: Option<String>,
@@ -576,6 +578,7 @@ fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     Ok(Some(Actor {
         user: session.user,
         kind: "browser",
+        proxy_claims: None,
         token: None,
         grant: session.grant,
     }))
@@ -600,7 +603,7 @@ pub async fn publisher(
     )?;
     let token = actor.verified_token(a).await?;
     let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
-    if permissions::allowed(a, org, &role, action).await? {
+    if permissions::allowed(a, org, &role, action, actor.proxy_claims.as_ref()).await? {
         Ok(actor.user)
     } else {
         Err(DENIED)
@@ -613,15 +616,16 @@ fn proxy_request(h: &HeaderMap) -> bool {
         || h.contains_key(DELEGATION_HEADER)
 }
 
-async fn proxy_user(a: &App, h: &HeaderMap) -> Result<User> {
+async fn proxy_user(a: &App, h: &HeaderMap) -> Result<(User, Value)> {
     if !h.contains_key(IDENTITY_HEADER) {
         return Err(BAD);
     }
     let c = a.identity.verify(&a.http, h).await?;
-    Ok(User {
+    let user = User {
         subject: c["sub"].as_str().unwrap().into(),
         name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
-    })
+    };
+    Ok((user, c))
 }
 
 fn valid_token(token: &str) -> Result<&str> {
@@ -650,13 +654,14 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
 async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
     let write = method != Method::GET;
     let actor = if proxy_request(h) {
-        let user = proxy_user(a, h).await?;
+        let (user, claims) = proxy_user(a, h).await?;
         if method == Method::DELETE {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
         Some(Actor {
             user,
             kind: "proxy",
+            proxy_claims: Some(claims),
             token: match one(h, DELEGATION_HEADER)? {
                 Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
                 None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),

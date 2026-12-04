@@ -22,3 +22,8 @@
 .permission-state a { text-decoration: underline; }
 .permission-saved { color: var(--text-accent); }
 .permissions button:disabled { cursor: default; opacity: .55; }
+
+.permission-editor .proxy-condition { border-top: 1px solid var(--line); padding-top: .6rem; }
+.proxy-condition p { max-width: 65ch; margin: 0 0 .4rem; color: var(--muted); }
+.permission-editor .proxy-condition label { display: grid; gap: .25rem; width: min(100%, 25rem); }
+.proxy-condition select, .proxy-condition input { box-sizing: border-box; width: 100%; padding: .4rem .55rem; border: 1px solid var(--line); border-radius: .3rem; background: var(--panel-raised); color: var(--fg); font: inherit; }

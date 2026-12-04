@@ -245,7 +245,8 @@
         "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
         "Casbin enforces MongoDB overrides on the next business request. Restoring defaults removes the action override. Concurrent edits and writes from another session subject or organization cannot overwrite the displayed policy.",
         "The deployment organization can configure who moderates other people’s discussion comments. Reads and writes to personal threads retain their resource ownership checks.",
-        "Problem reads, edits, publication and proof review each use their own action defaulting to administrators. Browser and delegated publishing use current membership."
+        "For creating an organization thread, an administrator can add or clear one exact signed proxy role, group or permission condition. The current organization and visibility rules also apply. Missing, malformed or unmatched claims deny the conditioned request. The browser relies on its existing session and organization permissions. Keys with identical subject claims receive identical decisions without additional calls to NyxID.",
+        "Problem reads, edits, publication and proof review each use their own action defaulting to administrators. Browser and delegated publishing use current membership. Authorized proxy calls may also require an exact signed role, group or permission. Matching claims cannot expand live membership. Equal claims for the same subject yield the same decision. Evaluating the condition adds zero NyxID requests."
       ],
       "evidence": [
         "https://github.com/ChronoAIProject/chrono-app-template/issues/91",

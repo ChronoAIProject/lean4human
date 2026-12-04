@@ -125,7 +125,9 @@ async fn publishing_discovery_requires_authorization() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let role = Arc::new(Mutex::new("admin"));
+    let calls = Arc::new(AtomicUsize::new(0));
     let upstream = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
@@ -134,6 +136,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                 get(|h: HeaderMap| async move {
                     let (id, active) = match h["authorization"].to_str().unwrap() {
                         "Bearer delegated" => ("agent-user", true),
+                        "Bearer second-agent" => ("second-user", true),
                         "Bearer other-subject" => ("browser-admin", true),
                         "Bearer inactive" => ("agent-user", false),
                         "Bearer expired" => return StatusCode::UNAUTHORIZED.into_response(),
@@ -169,7 +172,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                                     return StatusCode::BAD_GATEWAY.into_response();
                                 }
                                 "Bearer delegated" if role == "other-org" => ("other", "admin"),
-                                "Bearer delegated" => ("publisher", role),
+                                "Bearer delegated" | "Bearer second-agent" => ("publisher", role),
                                 "Bearer forwarded" | "Bearer browser-token" => {
                                     ("publisher", "admin")
                                 }
@@ -179,7 +182,14 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                         }
                     }
                 }),
-            ),
+            )
+            .layer(axum::middleware::map_request({
+                let calls = calls.clone();
+                move |request: Request<Body>| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    async move { request }
+                }
+            })),
     )
     .await;
     let mut env = settings();
@@ -336,6 +346,135 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         .await["organizationsError"],
         "organization_unavailable"
     );
+
+    // A warm delegated read uses the existing active-account and membership lookups.
+    let before = calls.load(Ordering::Relaxed);
+    expect(
+        &app,
+        M::GET,
+        PROBLEMS,
+        &agent("agent-user", Some("delegated")),
+        Value::Null,
+        200,
+    )
+    .await;
+    let ordinary_read = calls.load(Ordering::Relaxed) - before;
+    assert_eq!(ordinary_read, 2);
+
+    // The editor can set each of the four publishing conditions independently.
+    let mut revision = expect(
+        &app,
+        M::GET,
+        policy_path,
+        &browser_headers,
+        Value::Null,
+        200,
+    )
+    .await["revision"]
+        .clone();
+    for (action, claim, value) in [
+        ("problem.read", "groups", "reviewers"),
+        ("problem.edit", "permissions", "draft.write"),
+        ("problem.publish", "roles", "publisher"),
+        ("proof.review", "groups", "referees"),
+    ] {
+        let result = expect(
+            &app,
+            M::PUT,
+            policy_path,
+            &browser_headers,
+            json!({"organizationId":"publisher", "subject":"browser-admin", "revision":revision,
+                "action":action,"roles":null,"proxyCondition":{"claim":claim,"value":value}}),
+            200,
+        )
+        .await;
+        revision = result["revision"].clone();
+        let action = result["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == action)
+            .unwrap();
+        assert_eq!(
+            action["proxyCondition"],
+            json!({"claim":claim,"value":value})
+        );
+    }
+
+    let reader = || {
+        agent_with_claims(
+            "agent-user",
+            Some("delegated"),
+            json!({"groups":["reviewers"]}),
+        )
+    };
+    for headers in [reader(), reader()] {
+        let start = calls.load(Ordering::Relaxed);
+        expect(&app, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
+        assert_eq!(calls.load(Ordering::Relaxed) - start, ordinary_read);
+    }
+    let other = agent_with_claims(
+        "second-user",
+        Some("second-agent"),
+        json!({"groups":["writers"]}),
+    );
+    expect(&app, M::GET, PROBLEMS, &other, Value::Null, 403).await;
+    let mut missing = agent("agent-user", Some("delegated"));
+    missing.insert("x-nyxid-groups", "reviewers".parse().unwrap());
+    expect(&app, M::GET, PROBLEMS, &missing, Value::Null, 403).await;
+    expect(&app, M::GET, PROBLEMS, &browser_headers, Value::Null, 200).await;
+
+    let write = || {
+        agent_with_claims(
+            "agent-user",
+            Some("delegated"),
+            json!({"permissions":["draft.write"]}),
+        )
+    };
+    expect(&app, M::POST, PROBLEMS, &reader(), fixture("Refused"), 403).await;
+    let list = expect(&app, M::GET, PROBLEMS, &reader(), Value::Null, 200).await;
+    assert_eq!(list["problems"], json!([]));
+    let draft = expect(&app, M::POST, PROBLEMS, &write(), fixture("Accepted"), 201).await;
+    let path = format!("{PROBLEMS}/{}/publish", draft["id"].as_str().unwrap());
+    expect(&app, M::POST, &path, &write(), json!({"revision":1}), 403).await;
+    expect(&app, M::POST, PROOF_REPLAY, &reader(), Value::Null, 403).await;
+    let referee = agent_with_claims(
+        "agent-user",
+        Some("delegated"),
+        json!({"groups":["referees"]}),
+    );
+    expect(&app, M::POST, PROOF_REPLAY, &referee, Value::Null, 404).await;
+    let removed = expect(
+        &app,
+        M::PUT,
+        policy_path,
+        &browser_headers,
+        json!({
+            "organizationId":"publisher", "subject":"browser-admin", "revision":revision,
+            "action":"problem.edit", "roles":null, "proxyCondition":null
+        }),
+        200,
+    )
+    .await;
+    assert!(removed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "problem.edit")
+        .unwrap()["proxyCondition"]
+        .is_null());
+    expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &reader(),
+        fixture("After clearing"),
+        201,
+    )
+    .await;
+    expect(&app, M::POST, &path, &reader(), json!({"revision":1}), 403).await;
+    *role.lock().unwrap() = "viewer";
+    expect(&app, M::POST, PROBLEMS, &write(), fixture("Revoked"), 403).await;
     app.store.db.drop().await.unwrap();
 }
 

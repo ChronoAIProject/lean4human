@@ -4,7 +4,7 @@
   "currentRole": "Your NyxID role",
   "actions": "Application actions",
   "allowed": "Allowed roles",
-  "source": "Policy source",
+  "source": "Role policy source",
   "code": "Code default",
   "database": "Database override",
   "none": "No roles",
@@ -33,5 +33,15 @@
   "action.problem.read": "Read problem drafts",
   "action.problem.edit": "Edit drafts and problem metadata",
   "action.problem.publish": "Publish or recover a problem",
-  "action.proof.review": "Review and merge verified proofs"
+  "action.proof.review": "Review and merge verified proofs",
+  "proxyCondition": "Signed identity for proxy calls",
+  "proxyHelp": "The caller must satisfy the organization and resource rules. Proxy calls must also carry the selected value in the signed NyxID identity.",
+  "proxyField": "Identity field",
+  "noCondition": "No additional condition",
+  "claim.roles": "NyxID role",
+  "claim.groups": "NyxID group",
+  "claim.permissions": "NyxID permission",
+  "exactValue": "Exact value (case-sensitive)",
+  "invalidClaim": "Use 1–256 UTF-8 bytes with no control characters or surrounding whitespace.",
+  "action.discussion.create-thread": "Create a thread in the deployment organization"
 }

@@ -1,7 +1,18 @@
+export const claimFields = ['roles', 'groups', 'permissions'] as const
+export type ClaimField = typeof claimFields[number]
+export type ProxyCondition = { claim: ClaimField; value: string }
+
+export function validClaimValue(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value === value.trim() &&
+    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 256
+}
+
 export type PermissionAction = {
   id: string
   defaultRoles: string[]
   roles: string[]
+  supportsProxyCondition?: boolean
+  proxyCondition?: ProxyCondition | null
   overridden: boolean
 }
 
@@ -14,10 +25,19 @@ export type PermissionPolicy = {
   actions: PermissionAction[]
 }
 
-export type PermissionChange = { organizationId: string; revision: number; action: string; roles: string[] | null }
+export type PermissionChange = { organizationId: string; revision: number; action: string; roles: string[] | null; proxyCondition?: ProxyCondition | null }
 
 const roleList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(role => typeof role === 'string' && role.length > 0)
+
+function validProxyPolicy(action: PermissionAction): boolean {
+  if (action.supportsProxyCondition === undefined) return action.proxyCondition === undefined
+  if (typeof action.supportsProxyCondition !== 'boolean') return false
+  if (action.proxyCondition === null) return true
+  const condition = action.proxyCondition
+  return action.supportsProxyCondition && !!condition && claimFields.includes(condition.claim) &&
+    validClaimValue(condition.value)
+}
 
 export async function requestPermissions(
   subject: string, signal: AbortSignal, change?: PermissionChange, request: typeof fetch = fetch,
@@ -45,7 +65,7 @@ export async function requestPermissions(
       !Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Array.isArray(data.actions) || !data.actions.every((a: PermissionAction | null) => a &&
         typeof a.id === 'string' && a.id && typeof a.overridden === 'boolean' &&
-        roleList(a.defaultRoles) && roleList(a.roles) &&
+        roleList(a.defaultRoles) && roleList(a.roles) && validProxyPolicy(a) &&
         [...a.roles, ...a.defaultRoles].every(role => data.roles.includes(role)))) {
     throw new Error(change ? 'saveFailed' : 'unavailable')
   }

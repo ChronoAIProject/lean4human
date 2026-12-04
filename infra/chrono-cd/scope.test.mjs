@@ -38,6 +38,8 @@ test('scope restricts paths and query and fixes every non-image field in the liv
 test('organization scope requires its own org_id query and honors the selected owner', () => {
   const owned = { ...current, owner_type: 'org', owner: org };
   const input = scopeInputs({ ...opts, org }, owned, [service]);
+  assert.deepEqual(input.put.body.properties.services.properties['sample-api'].properties.env,
+    { type: 'exact', value: { NYXID_ORG_ID: org } });
   assert.deepEqual(input.put.query, { org_id: { required: true, rule: { type: 'exact', value: org } } });
   assert.throws(() => scopeInputs(opts, owned, [service]));
   assert.throws(() => scopeInputs({ ...opts, org }, current, [service]));

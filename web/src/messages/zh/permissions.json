@@ -4,7 +4,7 @@
   "currentRole": "你的 NyxID 角色",
   "actions": "应用操作",
   "allowed": "允许的角色",
-  "source": "策略来源",
+  "source": "角色规则来源",
   "code": "代码默认值",
   "database": "数据库配置",
   "none": "无角色",
@@ -33,5 +33,15 @@
   "action.problem.read": "查看题目草稿",
   "action.problem.edit": "编辑题目草稿及元数据",
   "action.problem.publish": "发布或恢复题目",
-  "action.proof.review": "复核并合入已验证的证明"
+  "action.proof.review": "复核并合入已验证的证明",
+  "proxyCondition": "代理调用的签名身份条件",
+  "proxyHelp": "调用者须满足组织角色和资源权限。通过代理调用时，NyxID 签名身份里还须包含所选的值。",
+  "proxyField": "身份字段",
+  "noCondition": "无附加条件",
+  "claim.roles": "NyxID 角色",
+  "claim.groups": "NyxID 组",
+  "claim.permissions": "NyxID 权限",
+  "exactValue": "精确值（区分大小写）",
+  "invalidClaim": "请输入 1 至 256 个 UTF-8 字节，去掉首尾空白及控制字符。",
+  "action.discussion.create-thread": "在部署组织内创建话题"
 }
