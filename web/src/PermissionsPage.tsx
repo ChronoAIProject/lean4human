@@ -3,8 +3,8 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { requestPermissions } from './permissions'
-import type { PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
+import { claimFields, requestPermissions, validClaimValue } from './permissions'
+import type { ClaimField, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
 
@@ -24,10 +24,18 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
 }) {
   const [custom, setCustom] = useState(action.overridden)
   const [selected, setSelected] = useState(action.roles)
-  const changed = custom !== action.overridden || (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
+  const original = action.proxyCondition
+  const [claim, setClaim] = useState<ClaimField | ''>(original?.claim ?? '')
+  const [claimValue, setClaimValue] = useState(original?.value ?? '')
+  const conditionChanged = claim !== (original?.claim ?? '') || (claim !== '' && claimValue !== original?.value)
+  const valid = !claim || validClaimValue(claimValue)
+  const changed = conditionChanged || custom !== action.overridden || (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
   return <form className="permission-editor" onSubmit={event => {
     event.preventDefault()
-    save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id, roles: custom ? selected : null })
+    if (!valid) return
+    save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
+      roles: custom ? selected : null,
+      ...(conditionChanged && { proxyCondition: claim ? { claim, value: claimValue } : null }) })
   }}>
     <fieldset disabled={saving}>
       <legend>{copy.editFor.replace('{action}', label(copy, 'action', action.id))}</legend>
@@ -40,8 +48,27 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
           setSelected(previous => checked ? [...previous, role] : previous.filter(item => item !== role))
         }} />{label(copy, 'role', role)}</label>)}</div>}
     </fieldset>
+    {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
+      <legend>{copy.proxyCondition}</legend>
+      <p id="proxy-condition-help">{copy.proxyHelp}</p>
+      <label>{copy.proxyField}
+        <select value={claim} aria-describedby="proxy-condition-help" onChange={event => {
+          const field = claimFields.find(item => item === event.target.value) ?? ''
+          setClaim(field)
+        }}>
+          <option value="">{copy.noCondition}</option>
+          {claimFields.map(field => <option key={field} value={field}>{copy['claim.' + field]}</option>)}
+        </select>
+      </label>
+      {claim && <label>{copy.exactValue}
+        <input type="text" value={claimValue} required maxLength={256} spellCheck={false}
+          aria-invalid={!!claimValue && !valid} aria-describedby={claimValue && !valid ? 'proxy-value-help' : undefined}
+          onChange={event => setClaimValue(event.target.value)} />
+      </label>}
+      {claim && claimValue && !valid && <small id="proxy-value-help">{copy.invalidClaim}</small>}
+    </fieldset>}
     <div className="permission-controls">
-      <button className="primary-button" disabled={!changed || saving}>{saving ? copy.saving : copy.save}</button>
+      <button className="primary-button" disabled={!valid || !changed || saving}>{saving ? copy.saving : copy.save}</button>
       <button type="button" className="secondary-button" disabled={saving} onClick={cancel}>{copy.cancel}</button>
     </div>
   </form>
@@ -108,6 +135,11 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
             onClick={() => { setEditing(action.id); setSaved('') }}>{copy.edit}</button>}</div>
         <dl className="permission-mapping">
           <dt>{copy.allowed}</dt><dd>{roleNames(copy, action.roles, locale)}</dd>
+          {action.supportsProxyCondition && <>
+            <dt>{copy.proxyCondition}</dt><dd>{action.proxyCondition
+              ? <>{copy['claim.' + action.proxyCondition.claim]} · <code><bdi>{action.proxyCondition.value}</bdi></code></>
+              : copy.noCondition}</dd>
+          </>}
           <dt>{copy.source}</dt><dd>{action.overridden ? copy.database : copy.code}</dd>
           {action.overridden && <><dt>{copy.code}</dt><dd>{roleNames(copy, action.defaultRoles, locale)}</dd></>}
         </dl>

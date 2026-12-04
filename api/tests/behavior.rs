@@ -446,6 +446,8 @@ async fn default_proxy_validates_signature_claims_and_single_use() {
 }
 
 async fn proxy_contract(redis_url: Option<String>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
     let keys = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
@@ -471,7 +473,14 @@ async fn proxy_contract(redis_url: Option<String>) {
                     };
                     Json(json!({"id":"org","your_role":role}))
                 }),
-            ),
+            )
+            .layer(axum::middleware::from_fn({
+                let calls = calls.clone();
+                move |req, next: axum::middleware::Next| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async move { next.run(req).await }
+                }
+            })),
     )
     .await;
     let mut e: Settings = [
@@ -493,6 +502,8 @@ async fn proxy_contract(redis_url: Option<String>) {
         "MONGODB_DATABASE".into(),
         format!("rust_proxy_test_{}", ObjectId::new()),
     );
+    e.extend(settings());
+    e.insert("NYXID_ORG_ID".into(), "org".into());
     if let Some(url) = redis_url {
         e.insert("EVENT_STORE_PROVIDER".into(), "redis".into());
         e.insert("REDIS_URL".into(), url);
@@ -678,6 +689,96 @@ async fn proxy_contract(redis_url: Option<String>) {
         401,
     )
     .await;
+    // Drive the policy through its browser editor and send signed requests to the actual create route.
+    let exp = now() + 600;
+    let browser_grant =
+        a.browser
+            .as_ref()
+            .unwrap()
+            .seal("grant:alice:operator", "delegated-admin", exp);
+    a.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":"operator", "subject":"alice", "ciphertext":browser_grant,
+            "expiresAt": DateTime::from_millis((exp * 1000) as i64)
+        })
+        .await
+        .unwrap();
+    let administrator = browser(&a, "alice", Some("operator".into()));
+    let body =
+        json!({"ownerType":"organization","orgId":"org","title":"Claim-gated post","body":"post"});
+    let make_proxy = |field: &str, items: Value, token: &str| {
+        let mut c = claims.clone();
+        c["jti"] = json!(ObjectId::new().to_hex());
+        c[field] = items;
+        let mut h = make(&c);
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h
+    };
+    let path = "/api/v1/admin/permissions";
+    let mut edit = json!({"organizationId":"org","subject":"alice","revision":0,
+        "action":"discussion.create-thread","roles":null});
+    let send = |h| {
+        let body = body.clone();
+        let app = &a;
+        async move {
+            call(app, M::POST, "/api/v1/threads", h, body)
+                .await
+                .0
+                .as_u16()
+        }
+    };
+    let start = calls.load(Ordering::SeqCst);
+    assert_eq!(send(forwarded("alice", "member-token")).await, 201);
+    let baseline = calls.load(Ordering::SeqCst) - start;
+    assert_eq!(
+        baseline, 2,
+        "one userinfo and one organization membership request"
+    );
+
+    for field in ["roles", "groups", "permissions"] {
+        edit["proxyCondition"] = json!({"claim":field,"value":"reviewers"});
+        let updated = expect(&a, M::PUT, path, &administrator, edit.clone(), 200).await;
+        edit["revision"] = updated["revision"].clone();
+        let view = expect(&a, M::GET, path, &administrator, Value::Null, 200).await;
+        assert_eq!(view["actions"][1]["proxyCondition"], edit["proxyCondition"]);
+        for (items, status) in [
+            (json!(["reviewers"]), 201),
+            (json!(["Reviewers"]), 403),
+            (json!("reviewers"), 403),
+            (json!(["reviewers", 1]), 403),
+            (Value::Null, 403),
+        ] {
+            let before = calls.load(Ordering::SeqCst);
+            assert_eq!(send(make_proxy(field, items, "member-token")).await, status);
+            assert_eq!(calls.load(Ordering::SeqCst) - before, baseline);
+        }
+        assert_eq!(
+            send(make_proxy(field, json!(["reviewers"]), "viewer-token")).await,
+            403
+        );
+        assert_eq!(send(forwarded("alice", "member-token")).await, 403);
+        assert_eq!(send(administrator.clone()).await, 201);
+    }
+    let mut role_only = edit.clone();
+    role_only.as_object_mut().unwrap().remove("proxyCondition");
+    let kept = expect(&a, M::PUT, path, &administrator, role_only, 200).await;
+    assert_eq!(kept["actions"][1]["proxyCondition"], edit["proxyCondition"]);
+    edit["revision"] = kept["revision"].clone();
+    for (claim, value, status) in [
+        ("groups", "", 400),
+        ("permissions", " reviewers", 400),
+        ("sub", "alice", 422),
+    ] {
+        let mut bad = edit.clone();
+        bad["proxyCondition"] = json!({"claim":claim,"value":value});
+        expect(&a, M::PUT, path, &administrator, bad, status).await;
+    }
+    edit["proxyCondition"] = Value::Null;
+    expect(&a, M::PUT, path, &administrator, edit, 200).await;
+    assert_eq!(send(forwarded("alice", "member-token")).await, 201);
     a.store.db.drop().await.unwrap();
 }
 

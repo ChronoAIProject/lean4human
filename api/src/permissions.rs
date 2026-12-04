@@ -10,14 +10,23 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
+mod decision;
+
 pub struct Action {
+    pub supports_proxy_condition: bool,
     pub id: &'static str,
     pub default_roles: &'static [&'static str],
 }
 
 pub const MODERATE_COMMENTS: Action = Action {
     id: "discussion.moderate-comments",
+    supports_proxy_condition: false,
     default_roles: &["admin"],
+};
+pub const CREATE_THREAD: Action = Action {
+    id: "discussion.create-thread",
+    default_roles: &["admin", "member"],
+    supports_proxy_condition: true,
 };
 pub const READ_PROBLEMS: Action = Action {
     id: "problem.read",
@@ -41,6 +50,7 @@ pub const REVIEW_PROOFS: Action = Action {
 };
 const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
+    &CREATE_THREAD,
     &READ_PROBLEMS,
     &EDIT_PROBLEMS,
     &PUBLISH_PROBLEMS,
@@ -66,12 +76,45 @@ struct Grant {
     roles: Vec<String>,
 }
 
+#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum Claim {
+    Roles,
+    Groups,
+    Permissions,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ProxyCondition {
+    claim: Claim,
+    value: String,
+}
+
+impl ProxyCondition {
+    fn matches(&self, signed: &Value) -> bool {
+        let field = match self.claim {
+            Claim::Roles => "roles",
+            Claim::Groups => "groups",
+            Claim::Permissions => "permissions",
+        };
+        signed[field].as_array().is_some_and(|values| {
+            values.iter().all(Value::is_string)
+                && values
+                    .iter()
+                    .any(|s| s.as_str() == Some(self.value.as_str()))
+        })
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Policy {
     #[serde(rename = "_id")]
     organization: String,
     revision: i64,
     overrides: Vec<Grant>,
+    #[serde(default)]
+    proxy_conditions: std::collections::BTreeMap<String, ProxyCondition>,
 }
 
 impl Policy {
@@ -87,6 +130,7 @@ impl Policy {
                 organization: organization.into(),
                 revision: 0,
                 overrides: vec![],
+                proxy_conditions: Default::default(),
             }))
     }
 
@@ -129,6 +173,8 @@ impl Policy {
                     default_roles: action.default_roles,
                     roles: roles.into_iter().map(str::to_owned).collect(),
                     overridden,
+                    supports_proxy_condition: action.supports_proxy_condition,
+                    proxy_condition: self.proxy_conditions.get(action.id).cloned(),
                 }
             })
             .collect();
@@ -164,6 +210,8 @@ pub(super) struct ActionPermissions {
     /// Effective roles after applying the stored override.
     roles: Vec<String>,
     overridden: bool,
+    supports_proxy_condition: bool,
+    proxy_condition: Option<ProxyCondition>,
 }
 
 // Each check reads the authoritative Mongo document. Replicas can reuse their compiled
@@ -176,11 +224,15 @@ pub async fn allowed(
     organization: &str,
     verified_role: &str,
     action: &Action,
+    signed_claims: Option<&Value>,
 ) -> Result<bool> {
     if a.organization_id.as_deref() != Some(organization) || !ROLES.contains(&verified_role) {
         return Ok(false);
     }
     let policy = Policy::read(a, organization).await?;
+    let proxy_check = signed_claims.zip(policy.proxy_conditions.get(action.id));
+    let required = proxy_check.is_some();
+    let matches = proxy_check.is_some_and(|(signed, condition)| condition.matches(signed));
     let mut cache = a.policy_cache.0.lock().await;
     let enforcer = match cache.as_ref() {
         Some((loaded, enforcer)) if *loaded == policy => enforcer,
@@ -189,9 +241,10 @@ pub async fn allowed(
             &cache.insert((policy, enforcer)).1
         }
     };
-    enforcer
+    let role_allowed = enforcer
         .enforce((verified_role, organization, action.id))
-        .map_err(|_| POLICY_ERROR)
+        .map_err(|_| POLICY_ERROR)?;
+    Ok(decision::permitted(role_allowed, required, matches))
 }
 
 pub fn routes() -> Router<App> {
@@ -240,6 +293,16 @@ pub(super) struct Edit {
     #[schema(required = true)]
     #[serde(deserialize_with = "Deserialize::deserialize")]
     roles: Option<Vec<String>>,
+    /// Omit to keep the condition, send null to clear it, or set an exact signed claim.
+    #[serde(default, deserialize_with = "condition_change")]
+    #[schema(value_type = Option<ProxyCondition>)]
+    proxy_condition: Option<Option<ProxyCondition>>,
+}
+
+fn condition_change<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<ProxyCondition>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 /// Update a single action using the subject, organization and revision returned by the editor.
@@ -268,12 +331,32 @@ pub(super) async fn update(
     if subject != edit.subject {
         return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
     }
-    if !ACTIONS.iter().any(|action| action.id == edit.action) {
-        return Err(invalid("unknown_action"));
-    }
+    let action = ACTIONS
+        .iter()
+        .find(|action| action.id == edit.action)
+        .ok_or(invalid("unknown_action"))?;
     let mut policy = Policy::read(&a, org).await?;
     if edit.revision != policy.revision {
         return Err(CONFLICT);
+    }
+    match edit.proxy_condition {
+        Some(Some(condition)) => {
+            if !action.supports_proxy_condition
+                || condition.value.is_empty()
+                || condition.value.len() > 256
+                || condition.value.trim() != condition.value
+                || condition.value.chars().any(char::is_control)
+            {
+                return Err(invalid("invalid_proxy_condition"));
+            }
+            policy
+                .proxy_conditions
+                .insert(edit.action.clone(), condition);
+        }
+        Some(None) => {
+            policy.proxy_conditions.remove(&edit.action);
+        }
+        None => {}
     }
     policy.overrides.retain(|grant| grant.action != edit.action);
     if let Some(roles) = edit.roles {

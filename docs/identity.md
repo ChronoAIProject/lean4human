@@ -28,6 +28,12 @@ The API keeps an encrypted OAuth access grant in MongoDB for organization lookup
 
 Browser writes require a signed-in session on the app’s origin. An external agent can also use its NyxID connection to post, reply and edit under the same resource permissions. A private personal thread is visible to its owner. For internal organization threads, the API verifies the access-token subject and checks the current NyxID role. Viewers can read, members can start and reply to internal threads, and admins can also publish on behalf of the organization. An internal thread with restricted replies stays protected when an admin tries to publish it. [Discussion permissions](../api/README.md#discussion-spaces)
 
+### Limit a proxy operation with a signed identity claim
+
+Open **Account → Organization permissions** as a current administrator of the deployment organization. Edit **Create an organization thread**, select a claim field and enter its exact value. For example, if NyxID assigns the group `reviewers` to a subject, select **Groups** and enter `reviewers`. Save and reopen the action to check the rule. Clear the condition to return to organization and resource checks alone.
+
+The API reads `roles`, `groups` or `permissions` from the verified identity assertion. A proxy must present the selected value in an array of strings and still have permission to create the thread with its requested visibility. Browser requests use the signed-in session and live organization role. Keys representing the same subject with the same claims receive the same decision. The application evaluates the claim locally. NyxID can issue a new assertion with updated values on the next proxy request.
+
 </details>
 
 ## Connect Nyx Assistant for text or voice

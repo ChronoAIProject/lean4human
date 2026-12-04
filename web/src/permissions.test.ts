@@ -76,3 +76,32 @@ test('reports stale revisions, session changes and authorization failures for re
       async () => Response.json({ error }, { status })), { message: reason })
   }
 })
+
+test('editing uses one signed claim field, preserves untouched conditions and can clear the condition', async () => {
+  for (const condition of [undefined, null, { claim: 'groups' as const, value: 'publication' }]) {
+    const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: null,
+      ...(condition !== undefined && { proxyCondition: condition }) }
+    const data = { ...policy, actions: [{ ...policy.actions[0], supportsProxyCondition: true, proxyCondition: condition ?? null }] }
+    const result = await requestPermissions(subject, signal, change, async (_url, options) => {
+      const edit = JSON.parse(String(options?.body))
+      assert.equal(Object.hasOwn(edit, 'proxyCondition'), condition !== undefined)
+      assert.deepEqual(edit.proxyCondition, condition)
+      return Response.json(data)
+    })
+    assert.deepEqual(result.actions[0].proxyCondition, condition ?? null)
+  }
+})
+
+test('invalid identity conditions cannot be displayed as an unrestricted operation', async () => {
+  for (const props of [
+    { supportsProxyCondition: false, proxyCondition: { claim: 'groups', value: 'review' } },
+    { supportsProxyCondition: true },
+    { supportsProxyCondition: true, proxyCondition: { claim: 'sub', value: 'review' } },
+    ...['', ' review', 'group\nname', '组'.repeat(86)].map(value => ({
+      supportsProxyCondition: true, proxyCondition: { claim: 'roles', value },
+    })),
+  ]) {
+    await assert.rejects(requestPermissions(subject, signal, undefined,
+      async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], ...props }] })), /unavailable/)
+  }
+})

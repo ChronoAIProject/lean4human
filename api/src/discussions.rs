@@ -162,7 +162,7 @@ async fn can_moderate_comments(a: &App, thread: &Document, p: &Access) -> Result
     {
         return match p.org_role.as_deref() {
             Some(role) => {
-                permissions::allowed(a, owner, role, &permissions::MODERATE_COMMENTS).await
+                permissions::allowed(a, owner, role, &permissions::MODERATE_COMMENTS, None).await
             }
             None => Ok(false),
         };
@@ -254,9 +254,22 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         &who.user.subject
     };
     let manager = if org {
-        match who.role(&a, owner_id).await?.as_deref() {
-            Some("admin") => true,
-            Some("member") if v != "public" => false,
+        let role = who.role(&a, owner_id).await?.ok_or(DENIED)?;
+        if a.organization_id.as_deref() == Some(owner_id)
+            && !permissions::allowed(
+                &a,
+                owner_id,
+                &role,
+                &permissions::CREATE_THREAD,
+                who.proxy_claims.as_ref(),
+            )
+            .await?
+        {
+            return Err(DENIED);
+        }
+        match role.as_str() {
+            "admin" => true,
+            "member" if v != "public" => false,
             _ => return Err(DENIED),
         }
     } else {
