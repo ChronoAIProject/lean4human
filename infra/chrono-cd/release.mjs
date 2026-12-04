@@ -30,6 +30,10 @@ export function deploymentTarget({ repository, project, app, org = '' }) {
   };
 }
 
+export function serviceUpdate(target, kind, image) {
+  return kind === 'api' && target.org ? { image, env: { NYXID_ORG_ID: target.org } } : { image };
+}
+
 export function imageSpecs(target, digests) {
   const create = { addons: { mongodb: {} }, services: {} };
   if (target.org) create.target_org_id = target.org;
@@ -38,12 +42,11 @@ export function imageSpecs(target, digests) {
     if (!/^sha256:[a-f\d]{64}$/.test(digests[kind] ?? '')) throw new Error(kind + ' requires a valid image digest');
     const name = target.prefix + '-' + kind;
     const image = target.imagePrefix + '-' + kind + '@' + digests[kind];
-    create.services[name] = { image, port: 8080, routes: [route], health_path: health };
+    update.services[name] = serviceUpdate(target, kind, image);
+    create.services[name] = { ...update.services[name], port: 8080, routes: [route], health_path: health };
     if (kind === 'api') {
-      if (target.org) create.services[name].env = { NYXID_ORG_ID: target.org };
       create.services[name].addon_env = { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } };
     }
-    update.services[name] = { image };
   }
   return { create, update };
 }

@@ -184,7 +184,7 @@ fn page(key: &str, mut rows: Vec<Value>) -> Json<Value> {
     Json(json!({(key):rows,"nextCursor":cursor}))
 }
 async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
-    let who = auth::actor(&a, &h, &Method::GET).await?;
+    let who = auth::actor(&a, &h, &Method::GET, Some("getDiscussionContext")).await?;
     let orgs = match &who {
         Some(w) => w.organizations(&a).await,
         None => Ok(vec![]),
@@ -195,7 +195,7 @@ async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     ))
 }
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Result<Json<Value>> {
-    let who = auth::actor(&a, &h, &Method::GET).await?;
+    let who = auth::actor(&a, &h, &Method::GET, Some("listDiscussionThreads")).await?;
     let mut filter = match q.get("space").map(String::as_str).unwrap_or("public") {
         "public" => doc! {"visibility":"public"},
         space => {
@@ -231,7 +231,9 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
     ))
 }
 async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Response> {
-    let who = auth::actor(&a, &h, &Method::POST).await?.ok_or(LOGIN)?;
+    let who = auth::actor(&a, &h, &Method::POST, Some("createDiscussionThread"))
+        .await?
+        .ok_or(LOGIN)?;
     let data = input(
         &h,
         &body,
@@ -304,7 +306,17 @@ async fn thread(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, &method).await?;
+    let who = auth::actor(
+        &a,
+        &h,
+        &method,
+        Some(if method == Method::GET {
+            "getDiscussionThread"
+        } else {
+            "updateDiscussionThread"
+        }),
+    )
+    .await?;
     let (row, p, mut guard) = load(&a, who.as_ref(), &key, doc! {"comments":0}).await?;
     if method == Method::GET {
         return Ok(Json(json!({"thread":thread_view(row,&p)?})).into_response());
@@ -371,7 +383,17 @@ async fn comments(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, &method).await?;
+    let who = auth::actor(
+        &a,
+        &h,
+        &method,
+        Some(if method == Method::GET {
+            "listDiscussionComments"
+        } else {
+            "createDiscussionComment"
+        }),
+    )
+    .await?;
     if method == Method::GET {
         let cond = before(&q)?
             .map(|id| Bson::Document(doc! {"$lt":["$$c.id",id.to_hex()]}))
@@ -434,7 +456,7 @@ async fn comment(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, &method).await?;
+    let who = auth::actor(&a, &h, &method, Some("updateDiscussionComment")).await?;
     id(&cid)?;
     let (row, p, mut guard) = load(
         &a,

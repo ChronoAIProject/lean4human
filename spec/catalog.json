@@ -238,6 +238,21 @@
       ]
     },
     {
+      "id": "app/agent-key-permissions",
+      "title": "Limit each Agent Key's access to this application",
+      "behavior": "A signed-in owner or current organization administrator narrows a linked parent Agent Key's operations from the account page. The deployment administrator controls an independent site limit.",
+      "acceptance": [
+        "Register keys from verified NyxID calls with signed parent ID, owner type and owner ID. Child credentials inherit their parent policy. Lists show only keys linked to this site in the current scope.",
+        "Personal owners and current organization administrators may edit the owner limit. Deployment administrators can edit the site limit. Each writer uses the current subject, organization and policy revision.",
+        "An empty selection denies all registered proxy operations; restoring the inherited limit in one layer keeps the other layer. Every request still requires its existing service, role and resource permissions.",
+        "Existing unclassified assertions cannot register a key or perform an operation disallowed for any linked key in the same issuer and audience. Public guest and browser workflows retain their existing authorization."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/100",
+        "https://github.com/ChronoAIProject/NyxID/issues/3264"
+      ]
+    },
+    {
       "id": "app/organization-permissions",
       "title": "Manage the deployment organization’s permissions",
       "behavior": "NyxID organization administrators reach the permission editor from the account menu or account center, inspect effective roles and edit grants.",

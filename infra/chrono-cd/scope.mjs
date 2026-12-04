@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { deploymentTarget, imageSpecs } from './release.mjs';
+import { deploymentTarget, imageSpecs, serviceUpdate } from './release.mjs';
 import { updateSpec } from './deploy.mjs';
 
 const exact = value => ({ type: 'exact', value });
@@ -25,7 +25,7 @@ export function scopeInputs(options, baseline, listings) {
     const owned = {};
     for (const [index, kind] of ['web', 'api'].entries()) {
       // updateSpec verifies the live image package and strips CD's read-only observations.
-      owned[names[index]] = { image: target.imagePrefix + '-' + kind };
+      owned[names[index]] = serviceUpdate(target, kind, target.imagePrefix + '-' + kind);
     }
     spec = updateSpec(baseline, owned);
   } else {

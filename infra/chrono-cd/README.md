@@ -57,7 +57,7 @@ The template repository deploys its default branch `dev` to the ChronoAI organiz
 
 ## Updates and recovery
 
-For a manual update choose the same project, app and organization in **Publish Nyx app**. Download the new artifacts and run the update command. Its `PATCH` changes the two service image references while preserving other environment, resource and service settings. To roll back, apply a previous successful run's `images.patch.json` to the same target while its digests are still available in GHCR.
+For a manual update choose the same project, app and organization in **Publish Nyx app**. Download the new artifacts and run the update command. Its `PATCH` updates both images and, for an organization deployment, sets the API’s `NYXID_ORG_ID` to the selected owner. Other environment, resource and service settings are preserved. To roll back, apply a previous successful run's `images.patch.json` to the same target while its digests are still available in GHCR.
 
 After an automatic apply, the deployment job allows 60 seconds for startup and reads status once. If the app is still `progressing`, retain the run's artifact. Once rollout completes, rerun the deployment job with that artifact. An already-applied release can be verified without another write.
 

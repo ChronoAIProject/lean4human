@@ -4,6 +4,7 @@ mod contributions;
 mod discussions;
 mod github;
 mod identity;
+mod key_permissions;
 mod permissions;
 mod problem_ids;
 mod problems;
@@ -198,6 +199,7 @@ fn router(app: App) -> Router {
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .merge(proofs::routes())
+        .merge(key_permissions::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::map_response(

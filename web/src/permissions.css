@@ -22,3 +22,13 @@
 .permission-state a { text-decoration: underline; }
 .permission-saved { color: var(--text-accent); }
 .permissions button:disabled { cursor: default; opacity: .55; }
+
+.key-permissions { grid-column: 1 / -1; min-width: 0; }
+.key-permissions summary { width: fit-content; color: var(--text-accent); cursor: pointer; }
+.key-permissions details[open] > summary { margin-bottom: 1rem; }
+.key-selectors { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; }
+.key-selectors label { display: grid; gap: .3rem; max-width: 100%; }
+.key-selectors select { max-width: 100%; min-width: 0; color: var(--fg); background: var(--panel-raised); padding: .45rem; border: 1px solid var(--line); border-radius: .3rem; font: inherit; }
+.key-actions { display: grid; gap: .4rem; padding-inline-start: 1.3rem; }
+.key-permissions .permission-controls { margin-top: 1rem; }
+.key-permissions [role=status] { overflow-wrap: anywhere; }

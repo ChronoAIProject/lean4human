@@ -10,6 +10,14 @@ Sign in to the site, then choose **Account → Agent service access → Add to m
 
 After signing in to the site, select **Use services with Nyx Assistant** and review the permissions in NyxID. For a published catalog entry, the request includes this site, `llm-nyx` and `chrono-llm-public`. For a custom connection, select a personal key authorized for those three services. Service chat inherits the selected key's grants. Try “Create a private thread called Meeting notes on this site, then read its title back.” Text chat discovers and calls the site's operations through NyxID MCP with the same posting permissions as an external agent. Switch back to the page assistant to use voice and page tools.
 
+## Manage Agent Key permissions on this site
+
+Sign in and choose **Manage this Key’s access to this site** on the account page. Use the target Key to call `getMyIdentity` through this site's NyxID connection and refresh. The first business call that carries signed parent Key attribution also links the Key. The list shows the public ID of each linked parent Key. Its child credentials share the same settings.
+
+Choose your personal keys or an organization you currently administer to edit its owner limit. A current deployment organization administrator can choose site management and independently limit a linked Key. Save a selection to apply it and reload its saved settings. An empty selection blocks all registered operations. Restoring inheritance clears the selected layer's restriction.
+
+Every business request must pass both layers and the existing service, membership and resource checks. Reload after an account change or a concurrent edit. An older issuer that omits credential attribution can perform only operations allowed for every linked Key on this deployment. Once the issuer supports attribution, use the Key to call `getMyIdentity` to link it.
+
 ## Sign in a browser user with OAuth
 
 1. Register a confidential OAuth client for this deployment. Use the exact callback `/api/auth/nyxid/callback` on your app’s origin and keep the client secret and cookie encryption key on the API. [Configure browser sign-in](../api/oauth.md)

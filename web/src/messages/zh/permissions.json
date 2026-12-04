@@ -33,5 +33,14 @@
   "action.problem.read": "查看题目草稿",
   "action.problem.edit": "编辑题目草稿及元数据",
   "action.problem.publish": "发布或恢复题目",
-  "action.proof.review": "复核并合入已验证的证明"
+  "action.proof.review": "复核并合入已验证的证明",
+  "action.getMyIdentity": "读取调用者身份",
+  "action.getDiscussionContext": "读取讨论身份和组织",
+  "action.listDiscussionThreads": "列出话题",
+  "action.createDiscussionThread": "创建话题",
+  "action.getDiscussionThread": "阅读话题",
+  "action.updateDiscussionThread": "编辑话题",
+  "action.listDiscussionComments": "列出回复",
+  "action.createDiscussionComment": "发表回复",
+  "action.updateDiscussionComment": "编辑回复"
 }

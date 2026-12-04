@@ -562,6 +562,15 @@ pub struct Actor {
     #[serde(skip)]
     grant: Option<String>,
 }
+pub(crate) async fn manager_issuer(a: &App) -> Result<String> {
+    let browser = a.browser.as_ref().ok_or(LOGIN)?;
+    let (issuer, audience) = a.identity.trust_domain().ok_or(MISSING)?;
+    if browser.provider(&a.http).await?.issuer != issuer {
+        return Err(DENIED);
+    }
+    Ok(key_permissions::namespace(issuer, audience))
+}
+
 fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     let Some((browser, session)) = a
         .browser
@@ -591,7 +600,9 @@ pub async fn publisher(
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
     ))?;
-    let actor = request_actor(a, h, &method).await?.ok_or(LOGIN)?;
+    let actor = request_actor(a, h, &method, Some(action.id))
+        .await?
+        .ok_or(LOGIN)?;
     expected_subject(
         h,
         Some(&actor.user.subject),
@@ -613,11 +624,12 @@ fn proxy_request(h: &HeaderMap) -> bool {
         || h.contains_key(DELEGATION_HEADER)
 }
 
-async fn proxy_user(a: &App, h: &HeaderMap) -> Result<User> {
+async fn proxy_user(a: &App, h: &HeaderMap, action: &str) -> Result<User> {
     if !h.contains_key(IDENTITY_HEADER) {
         return Err(BAD);
     }
     let c = a.identity.verify(&a.http, h).await?;
+    key_permissions::authorize(a, &c, action).await?;
     Ok(User {
         subject: c["sub"].as_str().unwrap().into(),
         name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
@@ -647,10 +659,15 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
         .transpose()
 }
 
-async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+async fn request_actor(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    action: Option<&str>,
+) -> Result<Option<Actor>> {
     let write = method != Method::GET;
     let actor = if proxy_request(h) {
-        let user = proxy_user(a, h).await?;
+        let user = proxy_user(a, h, action.ok_or(DENIED)?).await?;
         if method == Method::DELETE {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
@@ -669,8 +686,13 @@ async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option
     Ok(actor)
 }
 
-pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
-    let actor = request_actor(a, h, method).await?;
+pub async fn actor(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    action: Option<&str>,
+) -> Result<Option<Actor>> {
+    let actor = request_actor(a, h, method, action).await?;
     expected(
         a,
         h,

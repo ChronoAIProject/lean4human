@@ -173,6 +173,11 @@ impl Verifier {
             keys: Keys::new(),
         })
     }
+    pub(crate) fn trust_domain(&self) -> Option<(&str, &str)> {
+        self.proxy
+            .as_ref()
+            .map(|p| (p.issuer.as_str(), p.audience.as_str()))
+    }
     pub async fn verify(&self, http: &reqwest::Client, h: &HeaderMap) -> Result<Value> {
         let proxy = self.proxy.as_ref().ok_or(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,

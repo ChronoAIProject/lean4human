@@ -386,7 +386,17 @@ async fn draft_access_intersects_key_permissions_with_the_current_organization_r
         .identity
         .test_key_url(provider.url.join("keys").unwrap());
     let expires = now() + 600;
-    let ciphertext = state.browser.as_ref().unwrap().seal(
+    let browser_auth = state.browser.as_ref().unwrap();
+    assert!(browser_auth
+        .provider
+        .set(Provider {
+            issuer: "https://id.example".into(),
+            authorization_endpoint: provider.url.join("authorize").unwrap(),
+            token_endpoint: provider.url.join("token").unwrap(),
+            jwks_uri: provider.url.join("keys").unwrap(),
+        })
+        .is_ok());
+    let ciphertext = browser_auth.seal(
         &format!("grant:{SUBJECT}:owner-grant"),
         "browser-token",
         expires,
@@ -404,12 +414,12 @@ async fn draft_access_intersects_key_permissions_with_the_current_organization_r
     let mut owner = browser(&app, SUBJECT, Some("owner-grant".into()));
     owner.insert("x-chrono-expected-subject", SUBJECT.parse().unwrap());
     let key = |id| {
-        agent_credential(
+        agent_headers(
             SUBJECT,
             Some("delegated"),
-            json!({
+            Some(json!({
                 "kind": "agent_key", "owner_type": "personal", "owner_id": SUBJECT, "key_id": id,
-            }),
+            })),
         )
     };
     for id in [REVIEWER, EDITOR] {

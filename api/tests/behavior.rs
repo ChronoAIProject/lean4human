@@ -506,7 +506,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     };
     let a = replica().await;
     let b = replica().await;
-    let mut claims = json!({"iss":"https://id.example","aud":"portal","sub":"alice","nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":"single"});
+    let mut claims = json!({"iss":"https://id.example","aud":"portal","sub":"alice","nyx_service_id":"service","nyx_credential":{"kind":"session"},"iat":now(),"exp":now()+60,"jti":"single"});
     let make = |c: &Value| {
         let mut h = HeaderMap::new();
         h.insert("x-nyxid-identity-token", signed(c).parse().unwrap());
@@ -1948,5 +1948,235 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     change["revision"] = json!(2);
     let reset = expect(&app, M::PUT, settings_path, &alice, change, 200).await;
     assert_eq!(reset["actions"], defaults["actions"]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
+    const OWNER: &str = "20000000-0000-4000-a000-000000000001";
+    const ORG: &str = "20000000-0000-4000-a000-000000000002";
+    const FIRST: &str = "30000000-0000-4000-a000-000000000001";
+    const SECOND: &str = "30000000-0000-4000-a000-000000000002";
+    const TEAM_KEY: &str = "30000000-0000-4000-a000-000000000003";
+    const PATH: &str = "/api/v1/account/agent-keys";
+    let granted = Arc::new(Mutex::new(true));
+    let org_access = granted.clone();
+    let server = MockServer::start(Router::new()
+        .route("/keys", get(jwks))
+        .route("/oauth/userinfo", get(move || async { Json(json!({"sub":OWNER})) }))
+        .route("/api/v1/orgs",get(move ||{
+            let admin = *org_access.lock().unwrap();
+            async move { Json(json!({"orgs":[{"id":ORG,"slug":"team","your_role":if admin {"admin"} else {"member"}}]})) }
+        }))).await;
+    let mut env = settings();
+    for (k, v) in [
+        ("NYXID_SERVICE_ID", "service"),
+        ("NYXID_JWT_ISSUER", "https://id.example"),
+        ("NYXID_JWKS_URL", "https://id.example/keys"),
+        ("NYXID_JWT_AUDIENCE", "portal"),
+        ("NYXID_ORG_ID", ORG),
+    ] {
+        env.insert(k.into(), v.into());
+    }
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("key_policy_test_{}", ObjectId::new()),
+    );
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = server.url.clone();
+    state
+        .identity
+        .test_key_url(server.url.join("keys").unwrap());
+    let b = state.browser.as_ref().unwrap();
+    assert!(b
+        .provider
+        .set(Provider {
+            issuer: "https://id.example".into(),
+            authorization_endpoint: server.url.join("authorize").unwrap(),
+            token_endpoint: server.url.join("token").unwrap(),
+            jwks_uri: server.url.join("keys").unwrap(),
+        })
+        .is_ok());
+    let exp = now() + 600;
+    let cipher = b.seal(&format!("grant:{OWNER}:grant"), "token", exp);
+    state.store.grants().await.unwrap().insert_one(doc!{
+        "_id":"grant","subject":OWNER,"ciphertext":cipher,"expiresAt":DateTime::from_millis(exp as i64 * 1000)
+    }).await.unwrap();
+    let mut person = browser(&app, OWNER, Some("grant".into()));
+    person.insert("x-chrono-expected-subject", OWNER.parse().unwrap());
+    let other = browser(&app, "unrelated", None);
+    let claim = |cred: Value| {
+        let claims = json!({"iss":"https://id.example","aud":"portal","sub":OWNER,
+            "nyx_service_id":"service","jti":ObjectId::new().to_hex(),"iat":now(),"exp":now()+60,"nyx_credential":cred});
+        let mut h = HeaderMap::new();
+        h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
+        h
+    };
+    let legacy = || {
+        let mut h = HeaderMap::new();
+        let c = json!({"iss":"https://id.example","aud":"portal","sub":OWNER,"nyx_service_id":"service",
+            "jti":ObjectId::new().to_hex(),"iat":now(),"exp":now()+60});
+        h.insert("x-nyxid-identity-token", signed(&c).parse().unwrap());
+        h
+    };
+    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 200).await;
+    let key = |id, owner_type, owner| {
+        claim(json!({"kind":"agent_key","key_id":id,"owner_type":owner_type,"owner_id":owner}))
+    };
+    for cred in [
+        Value::Null,
+        json!({"kind":"unattributed"}),
+        json!({"kind":"agent_key","key_id":FIRST}),
+    ] {
+        expect(&app, M::GET, "/api/v1/me", &claim(cred), Value::Null, 401).await;
+    }
+    for (id, ty, owner) in [
+        (FIRST, "personal", OWNER),
+        (SECOND, "personal", OWNER),
+        (TEAM_KEY, "organization", ORG),
+    ] {
+        expect(
+            &app,
+            M::GET,
+            "/api/v1/me",
+            &key(id, ty, owner),
+            Value::Null,
+            200,
+        )
+        .await;
+    }
+    let view = expect(&app, M::GET, PATH, &person, Value::Null, 200).await;
+    assert_eq!(view["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(view["keys"][0]["id"], FIRST);
+    assert_eq!(view["canManageSite"], true);
+    let rows = expect(
+        &app,
+        M::GET,
+        &format!("{PATH}?after={FIRST}"),
+        &person,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(rows["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["keys"][0]["id"], SECOND);
+    let hidden = expect(&app, M::GET, PATH, &other, Value::Null, 200).await;
+    assert_eq!(hidden["keys"], json!([]));
+    assert_eq!(hidden["organizationsUnavailable"], true);
+    let save = |scope: &str, org: Option<&str>, id: &str, rev, actions: Value| {
+        json!({
+            "subject":OWNER,"scope":scope,"organizationId":org,"keyId":id,"revision":rev,"actions":actions
+        })
+    };
+    let edit = save("personal", None, FIRST, 0, json!(["getMyIdentity"]));
+    expect(&app, M::PUT, PATH, &person, edit.clone(), 200).await;
+    expect(&app, M::PUT, PATH, &person, edit, 409).await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/threads",
+        &key(FIRST, "personal", OWNER),
+        Value::Null,
+        403,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/threads",
+        &key(SECOND, "personal", OWNER),
+        Value::Null,
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &person,
+        save("site", None, FIRST, 1, json!([])),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &person,
+        save("personal", None, FIRST, 2, Value::Null),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/me",
+        &key(FIRST, "personal", OWNER),
+        Value::Null,
+        403,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &person,
+        save("site", None, FIRST, 3, Value::Null),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/me",
+        &key(FIRST, "personal", OWNER),
+        Value::Null,
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &person,
+        save("organization", Some(ORG), TEAM_KEY, 0, json!([])),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/me",
+        &key(TEAM_KEY, "organization", ORG),
+        Value::Null,
+        403,
+    )
+    .await;
+    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 403).await;
+    *granted.lock().unwrap() = false;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &person,
+        save("organization", Some(ORG), TEAM_KEY, 1, Value::Null),
+        403,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        &format!("{PATH}?scope=site"),
+        &person,
+        Value::Null,
+        403,
+    )
+    .await;
     app.store.db.drop().await.unwrap();
 }

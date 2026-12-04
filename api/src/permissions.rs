@@ -202,7 +202,7 @@ async fn administrator<'a>(
     method: &Method,
 ) -> Result<(&'a str, String)> {
     let org = a.organization_id.as_deref().ok_or(MISSING)?;
-    let actor = auth::actor(a, h, method).await?.ok_or(LOGIN)?;
+    let actor = auth::actor(a, h, method, None).await?.ok_or(LOGIN)?;
     if actor.kind != "browser" || actor.role(a, org).await?.as_deref() != Some("admin") {
         return Err(DENIED);
     }

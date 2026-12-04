@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, signInHref } from './account'
+import { AgentKeyPermissions } from './AgentKeyPermissions'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -127,6 +128,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
           {prompt && <CliPrompt key={prompt} prompt={prompt} copy={copy} />}
         </div>
       </section>}
+      {session?.user && !error && !leaving && agent && <AgentKeyPermissions key={session.user.subject}
+        subject={session.user.subject} locale={locale} refresh={account.refresh} />}
     </div>
   </main>
 }
