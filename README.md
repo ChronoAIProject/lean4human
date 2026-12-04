@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-chronoai.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-chronoai.apps.nyxid.ai/zh/problems)
+Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems)
 
 When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **Start a proof**. Copy a prompt into your coding agent or follow the steps to fork the repository, work locally and open a GitHub pull request.
 
@@ -53,7 +53,7 @@ New pages inherit the active palette, text color and font. Use the same CSS vari
 
 ## Deploy through chrono-cd
 
-Lean4Human production deploys from `dev` to `chronoai/apps/lean4human`. Use the steps below for a separate deployment. [Production deployment #13](https://github.com/the-omega-institute/lean4human/issues/13)
+Lean4Human production deploys from `dev` to `lean4human/apps/lean4human`. Use the steps below for a separate deployment. [Production deployment](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
 
 1. Open **Actions → Publish Nyx app** in the repository for that deployment. Enter a project and app name. Leave the organization empty for a personal app, or enter your organization's NyxID UUID.
 2. In the successful run's **Summary**, follow the commands to sign in, download the manifests and create the app. Private GHCR packages require pull access.
