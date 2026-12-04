@@ -38,6 +38,8 @@ const result = await response.json();
 console.log(response.status, result.id, result.identity_propagation_mode, result.identity_jwt_audience);
 ```
 
+同一部署可用 `NYXID_ADDITIONAL_SERVICE_IDS` 指定额外组织连接的 ID，以英文逗号分隔。账户页继续使用主连接 `NYXID_SERVICE_ID`。在每个连接上配置本站 JWT 受众。需要管理组织讨论时，在连接上启用 `account:read` 委托。API 核对签名主体、被委托账号的活跃状态和当前组织角色。
+
 ## 为个人用户开放添加入口
 
 由 NyxID 目录维护者登记本部署的 HTTPS 根地址，同时用作服务目标和 JWT 受众。启用 JWT 身份传递，选择无上游凭据，关闭访问令牌转发，登记发现地址 `/api/nyxid/openapi.json`。发布时核对使用人群。公开的无凭据服务可能在任何用户列出连接时自动配置。私有条目可通过 `developer_app_ids` 关联本站的 OAuth 客户端，为已同意该客户端的用户配置连接。[NyxID 自动配置规则](https://github.com/ChronoAIProject/NyxID/blob/0b238d0052deb0d2bdeab3feb20985e195361df3/backend/src/services/unified_key_service.rs#L1840)

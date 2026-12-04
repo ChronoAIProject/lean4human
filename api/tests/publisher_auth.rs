@@ -310,7 +310,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
             200
         )
         .await["organizationsError"],
-        "organization_sign_in_required"
+        "organization_unavailable"
     );
     app.store.db.drop().await.unwrap();
 }

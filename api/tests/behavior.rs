@@ -245,6 +245,9 @@ async fn account_links_follow_the_hosted_deployment_identity() {
     };
     let a = Application::new(defaults(), &env).await.unwrap();
     assert_eq!(config(a).await["agentService"], json!({"id":"custom"}));
+    env.insert("NYXID_ADDITIONAL_SERVICE_IDS".into(), "extra,".into());
+    assert!(Application::new(defaults(), &env).await.is_err());
+    env.remove("NYXID_ADDITIONAL_SERVICE_IDS");
     env.insert("NYXID_CATALOG_SLUG".into(), "studio".into());
     assert!(Application::new(defaults(), &env).await.is_err());
     env.insert("NYXID_CATALOG_SERVICE_ID".into(), "canonical".into());
@@ -434,9 +437,17 @@ async fn proxy_contract(redis_url: Option<String>) {
                 get(|| async { Json(json!({"sub":"alice"})) }),
             )
             .route(
+                "/api/v1/users/me/authorization",
+                get(|h: HeaderMap| async move {
+                    let active = h["authorization"] != "Bearer disabled";
+                    Json(json!({"id":"alice","is_active":active}))
+                }),
+            )
+            .route(
                 "/api/v1/orgs/org/authorization",
                 get(|h: HeaderMap| async move {
                     let role = match h["authorization"].to_str().unwrap() {
+                        "Bearer delegated-admin" => "admin",
                         "Bearer member-token" => "member",
                         "Bearer viewer-token" => "viewer",
                         _ => panic!("unexpected role credential"),
@@ -447,6 +458,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     )
     .await;
     let mut e: Settings = [
+        ("NYXID_ADDITIONAL_SERVICE_IDS", "admin-service"),
         ("NYXID_CATALOG_SERVICE_ID", "catalog-id"),
         ("NYXID_CATALOG_SLUG", "studio"),
         ("NYXID_SERVICE_ID", "service"),
@@ -492,6 +504,11 @@ async fn proxy_contract(redis_url: Option<String>) {
         json!({"subject":"alice","serviceId":"catalog-id"})
     );
     expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    let mut admin = catalog.clone();
+    admin["nyx_service_id"] = json!("admin-service");
+    let response = expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 200).await;
+    assert_eq!(response["serviceId"], "admin-service");
+    expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
     let h = make(&claims);
     let (first, second) = tokio::join!(
         call(&b, M::GET, "/api/v1/me", h.clone(), Value::Null),
@@ -599,6 +616,17 @@ async fn proxy_contract(redis_url: Option<String>) {
         403,
     )
     .await;
+    let publish = json!({"ownerType":"organization","orgId":"org","visibility":"public","title":"Published","body":"text"});
+    for (subject, token, status) in [
+        ("alice", "delegated-admin", 201),
+        ("alice", "member-token", 403),
+        ("bob", "delegated-admin", 401),
+        ("alice", "disabled", 401),
+    ] {
+        let mut h = fresh(subject);
+        h.insert("x-nyxid-delegation-token", token.parse().unwrap());
+        expect(&a, M::POST, "/api/v1/threads", &h, publish.clone(), status).await;
+    }
     let forwarded = |subject, token| {
         let mut h = fresh(subject);
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());

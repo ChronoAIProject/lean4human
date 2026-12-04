@@ -6,6 +6,9 @@ rust-version = "1.97"
 publish = false
 autotests = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
+
 [dependencies]
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.4.0" }
 axum = "0.8"

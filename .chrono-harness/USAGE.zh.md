@@ -52,6 +52,12 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 若最后一次成功的本地完整检查报告也应到期，在同一条命令加上 `-d 'expire_local_check_slots=[".chrono-harness/state/collection/check.json"]'`，将示例路径换成本仓登记的实际报告路径。默认列表为空。需要长期使用的结果应在窗口内转入持久存储。
 
+<a id="rust-verus"></a>
+
+## Rust 业务验证
+
+讨论区话题和评论共用 `api/src/discussions/pagination.rs`。`verify.discussion-page` 证明保留的记录是输入的前缀，以及返回的游标位置是本页最后一条。MongoDB 查询顺序和 HTTP 响应由 API 行为测试验收。修改 Rust 业务时，先写明业务契约，再把生产函数、Verus 操作和受影响的测试登记在 FILEMAP 和 projects 中。运行 `mise exec -- chrono-harness check` 检查已提交的候选。
+
 ## 依赖更新
 
 模板每天检查 GitHub Actions、网页 npm 包（含 Assistant SDK 标签）和 API 的 Cargo 依赖，更新目标是仓库当前的默认分支。在 GitHub 仓库设置中开启 **Allow auto-merge**，并为该分支指定实际 PR 状态检查为必需，Dependabot PR 便会在检查通过后自动合并。

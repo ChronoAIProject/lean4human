@@ -3,29 +3,31 @@
   "status": "active",
   "files": [
     {"path": ".chrono-harness/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
-    {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}, {"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/USAGE.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/USAGE.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/check-template-host.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "program", "roots": [{"path": ".chrono-harness/verification/template_setup.rs", "operation": "verify.setup-source"}]}},
     {"path": ".chrono-harness/ci/app-jobs.sh", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": ".chrono-harness/ci/bootstrap.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}]},
-    {"path": ".chrono-harness/ci/check.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/ci/check.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}, {"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/ci/github.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
-    {"path": ".chrono-harness/config.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/config.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}, {"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/install-tools.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/judges.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/licenses/methodology-attribution.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/licenses/methodology-attribution.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/licenses/trureturing-Apache-2.0.txt", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/pr-policy.json", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
-    {"path": ".chrono-harness/projects.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/projects.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}, {"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/rules.json", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/setup.sh", "owner": "setup", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "program", "roots": [{"path": ".chrono-harness/verification/template_setup.rs", "operation": "verify.setup-source"}]}},
     {"path": ".chrono-harness/template-answers.yml", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}]},
     {"path": ".chrono-harness/verification/README.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/verification/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/verification/check.sh", "owner": "setup-proof", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}]},
+    {"path": ".chrono-harness/verification/rust_projects.py", "owner": "rust-proof-policy", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-proof-policy-tests"}]},
     {"path": ".chrono-harness/verification/template_setup.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "program", "roots": [{"path": ".chrono-harness/verification/template_setup.rs", "operation": "verify.setup-source"}]}},
+    {"path": ".chrono-harness/verification/test_rust_projects.py", "owner": "rust-proof-policy-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-proof-policy-tests"}]},
     {"path": ".chrono-harness/workflow.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/worktree.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "data", "roots": []}},
     {"path": ".config/mise/conf.d/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
@@ -70,6 +72,7 @@
     {"path": "api/src/contributions.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/discussion-openapi.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/discussions.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/discussions/pagination.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/discussions/pagination.rs", "operation": "verify.discussion-page"}]}},
     {"path": "api/src/github.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/identity.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/main.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
@@ -182,7 +185,8 @@
     },
     "test:api-tests": {
       "operations": [
-        "test.api"
+        "test.api",
+        "verify.discussion-page"
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
@@ -201,6 +205,14 @@
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
+    },
+    "test:rust-proof-policy-tests": {
+      "operations": [
+        "validate.rust-proofs",
+        "test.rust-proof-policy"
+      ],
+      "timeout_seconds": 30,
+      "output_limit_bytes": 65536
     }
   },
   "cost_models": {
@@ -227,6 +239,10 @@
     },
     {
       "test": "deploy-spec-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "rust-proof-policy-tests",
       "cost": "unmeasured"
     }
   ]

@@ -21,7 +21,8 @@
       "setup-proof",
       "api-tests",
       "web-tests",
-      "deploy-spec-tests"
+      "deploy-spec-tests",
+      "rust-proof-policy-tests"
     ],
     "bind": [
       "base",

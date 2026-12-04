@@ -36,6 +36,8 @@ const result = await response.json();
 console.log(response.status, result.id, result.identity_propagation_mode, result.identity_jwt_audience);
 ```
 
+A deployment serving additional organization connections accepts their IDs in the comma-separated `NYXID_ADDITIONAL_SERVICE_IDS`. The primary `NYXID_SERVICE_ID` remains the account page's connection. Configure each extra connection with this site's JWT audience. For organization discussion management, enable delegation with scope `account:read` on the connection. The API verifies the signed subject, the delegated account's active status and the current organization role.
+
 ## Let people add the deployment to their own NyxID
 
 Have the NyxID catalog publisher register the deployment’s HTTPS origin as the destination and JWT audience. Use JWT identity propagation, no upstream credential, no access-token forwarding, and the discovery URL `/api/nyxid/openapi.json`. Confirm the intended audience with the publisher. NyxID can automatically provision public credential-free services for every user who lists their connections. A private entry linked through `developer_app_ids` can be provisioned for users who have consented to the site’s OAuth client. [NyxID provisioning rules](https://github.com/ChronoAIProject/NyxID/blob/0b238d0052deb0d2bdeab3feb20985e195361df3/backend/src/services/unified_key_service.rs#L1840)

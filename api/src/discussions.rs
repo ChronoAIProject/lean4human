@@ -11,8 +11,9 @@ use mongodb::{
     options::ReturnDocument,
 };
 
+mod pagination;
 type Params = HashMap<String, String>;
-const PAGE: i64 = 20;
+const PAGE: i64 = pagination::PAGE_SIZE as i64;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 pub fn routes() -> Router<App> {
     Router::new()
@@ -161,9 +162,7 @@ fn reply_view(row: Document, who: Option<&Actor>, p: &Access) -> Result<Value> {
     Ok(value)
 }
 fn page(key: &str, mut rows: Vec<Value>) -> Json<Value> {
-    let more = rows.len() > PAGE as usize;
-    rows.truncate(PAGE as usize);
-    let cursor = more.then(|| rows.last().unwrap()["id"].clone());
+    let cursor = pagination::retain_page(&mut rows).map(|last| rows[last]["id"].clone());
     Json(json!({(key):rows,"nextCursor":cursor}))
 }
 async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {

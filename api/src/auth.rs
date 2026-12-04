@@ -547,13 +547,18 @@ pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     }
     Ok(r)
 }
+enum ProxyCredential {
+    Bearer(String),
+    Delegated(String),
+}
+
 #[derive(Serialize)]
 pub struct Actor {
     #[serde(flatten)]
     pub user: User,
     pub kind: &'static str,
     #[serde(skip)]
-    token: Option<String>,
+    token: Option<ProxyCredential>,
     #[serde(skip)]
     grant: Option<String>,
 }
@@ -610,7 +615,7 @@ pub async fn publisher(a: &App, h: &HeaderMap, method: Method) -> Result<User> {
 }
 
 fn proxy_request(h: &HeaderMap) -> bool {
-    h.contains_key(IDENTITY_HEADER) || h.contains_key("authorization")
+    h.contains_key(IDENTITY_HEADER) || h.contains_key("authorization") || h.contains_key(DELEGATION_HEADER)
 }
 
 async fn proxy_user(a: &App, h: &HeaderMap) -> Result<User> {
@@ -657,7 +662,10 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
         Some(Actor {
             user,
             kind: "proxy",
-            token: forwarded_bearer(h)?.map(str::to_owned),
+            token: match one(h, DELEGATION_HEADER)? {
+                Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
+                None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
+            },
             grant: None,
         })
     } else {
@@ -711,7 +719,14 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
 
 impl Actor {
     async fn verified_token(&self, a: &App) -> Result<String> {
-        let token = if let Some(t) = &self.token {
+        if let Some(ProxyCredential::Delegated(token)) = &self.token {
+            let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
+            if account["id"] != self.user.subject || account["is_active"] != true {
+                return Err(BAD);
+            }
+            return Ok(token.clone());
+        }
+        let token = if let Some(ProxyCredential::Bearer(t)) = &self.token {
             t.clone()
         } else {
             let id = self.grant.as_ref().ok_or(ORG_LOGIN)?;
