@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, LibraryBig, UserRound } from 'lucide-react'
+import { ArrowUpRight, LibraryBig } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
@@ -9,6 +9,7 @@ import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
+import { AccountMenu } from './AccountMenu'
 import { Account } from './AccountPage'
 import { PermissionsPage } from './PermissionsPage'
 import { useBrowserAccount } from './useBrowserAccount'
@@ -40,8 +41,13 @@ function Application() {
   const [{ page, locale }, setRoute] = useState(readRoute)
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
-  const title = page === 'admin' ? messages(locale, 'permissions').title : t[page]
-  const account = useBrowserAccount(base?.assistant === true || page === 'account' || page === 'admin' || page === 'home')
+  const title = page === 'admin' ? messages(locale, 'permissions').title : page === 'account' ? messages(locale, 'account').title : t[page]
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
+  const account = useBrowserAccount(accountMenuOpen || page === 'account')
+  const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
+  const atService = page === 'account' && location.hash === '#registration-heading'
+  const destination = atService ? 'registration' : page
+  const previousDestination = useRef(destination)
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && base?.agentService)
@@ -69,6 +75,19 @@ function Application() {
   useEffect(() => {
     document.title = title + ' · ' + (base?.name ?? 'Lean4Human')
   }, [title, base?.name])
+
+  useEffect(() => {
+    if (atService && showService) {
+      const heading = document.getElementById('registration-heading')
+      heading?.focus({ preventScroll: true })
+      heading?.scrollIntoView({ block: 'start' })
+    } else if (previousDestination.current !== destination && page === 'account' && !location.hash) {
+      document.getElementById('account-heading')?.focus({ preventScroll: true })
+    } else if (previousDestination.current !== destination && page === 'admin') {
+      document.getElementById('permissions-heading')?.focus({ preventScroll: true })
+    }
+    previousDestination.current = destination
+  }, [page, destination, atService, showService, locale])
 
   useEffect(() => {
     const request = new AbortController()
@@ -129,10 +148,9 @@ function Application() {
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
-        <a className="nav-account" aria-label={t.account} aria-current={page === 'account' ? 'page' : undefined} href={pageHref(locale, 'account')}>
-          <UserRound size={16} strokeWidth={1.7} aria-hidden="true" /><span>{t.account}</span>
-        </a>
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
+        <AccountMenu account={account} label={t.account} locale={locale} atCenter={page === 'account' && !atService}
+          atService={atService} atAdmin={page === 'admin'} showService={showService} onOpenChange={setAccountMenuOpen} />
       </div>
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />

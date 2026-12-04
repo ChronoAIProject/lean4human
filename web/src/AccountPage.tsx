@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, Copy, KeyRound, LogIn, LogOut, Network, RefreshCw } from 'lucide-react'
-import { authNotice, cliServicePrompt, githubNotice } from './account'
+import { ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { authNotice, cliServicePrompt, githubNotice, signInHref } from './account'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
 
-import { messages } from './messages'
+import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 
@@ -53,43 +53,59 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   }, [])
 
   async function logout() {
+    if (!session?.user) return
     setNotice('')
     setGitHubOutcome('')
-    try { await account.logout(); setNotice('signedOut') } catch { /* The session card shows the error. */ }
+    try { await account.logout(session.user.subject); setNotice('signedOut') } catch { /* The session card shows the error. */ }
+  }
+
+  let identityDescription
+  let sessionAction
+  if (error) {
+    identityDescription = <p role="alert">{copy[error]}</p>
+    sessionAction = <button className="secondary-button" onClick={account.refresh}><RefreshCw size={15} aria-hidden="true" />{copy.check}</button>
+  } else if (!session) {
+    identityDescription = <p role="status">{copy.checking}</p>
+  } else if (session.user) {
+    identityDescription = <>
+      <p>{copy.signedIn.replace('{appName}', () => displayName)}</p>
+      <dl className="account-details">
+        <dt>{copy.accountId}</dt><dd><code><bdi translate="no">{session.user.subject}</bdi></code></dd>
+      </dl>
+    </>
+    sessionAction = <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} aria-hidden="true" />{leaving ? copy.signingOut : copy.signOut}</button>
+  } else if (session.enabled) {
+    identityDescription = <p>{copy.signInDescription.replace('{appName}', () => displayName)}</p>
+    sessionAction = <a className="primary-button" id="nyxid-sign-in" href={signInHref(locale)}><LogIn size={15} aria-hidden="true" />{copy.signIn}</a>
+  } else {
+    identityDescription = <p>{copy.disabled}</p>
+    sessionAction = <a className="secondary-button" href={oauthSetupHref(locale)} target="_blank" rel="noreferrer">{copy.setup} <ArrowUpRight size={14} aria-hidden="true" /></a>
   }
 
   return <main className="shell account">
     <header className="account-heading">
       <a className="back-link" href={pageHref(locale, 'problems')}><ArrowLeft size={15} aria-hidden="true" /> {copy.catalog}</a>
-      <h1>{copy.title}</h1>
+      <h1 id="account-heading" tabIndex={-1}>{copy.title}</h1>
     </header>
     {notice && <p className="notice" role="status">{copy[notice]}</p>}
     {githubOutcome && <p className="notice" role="status">{copy[githubOutcome]}</p>}
+    <section className="account-identity" aria-labelledby="browser-heading">
+      <span className="identity-icon"><Fingerprint size={28} aria-hidden="true" /></span>
+      <div className="identity-summary">
+        <h2 id="browser-heading">{session?.user?.name?.trim() ? <bdi translate="no">{session.user.name}</bdi> : copy.session}</h2>
+        {identityDescription}
+      </div>
+      {sessionAction}
+    </section>
     <div className="account-grid">
-      <section className="account-card" aria-labelledby="browser-heading">
-        <h2 id="browser-heading"><KeyRound aria-hidden="true" />{copy.session}</h2>
-        <div className="account-body">
-          {error ? <>
-            <p role="alert">{copy[error]}</p>
-            <button className="secondary-button" onClick={account.refresh}><RefreshCw size={15} /> {copy.check}</button>
-          </> : !session ? <p role="status">{copy.checking}</p>
-          : session.user ? <>
-            <p>{copy.signedIn.replace('{appName}', () => displayName)}</p>
-            <dl className="account-details">
-              {session.user.name && <><dt>{copy.name}</dt><dd>{session.user.name}</dd></>}
-              <dt>{copy.accountId}</dt><dd><code>{session.user.subject}</code></dd>
-            </dl>
-            <a className="secondary-button" href={pageHref(locale, 'admin')}>{messages(locale, 'permissions').title}</a>
-            <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} />{leaving ? copy.signingOut : copy.signOut}</button>
-          </> : session.enabled ? <>
-            <p>{copy.signInDescription.replace('{appName}', () => displayName)}</p>
-            <a className="primary-button" id="nyxid-sign-in" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}><LogIn size={15} /> {copy.signIn}</a>
-          </> : <p>{copy.disabled}</p>}
-        </div>
-      </section>
+      {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin')}>
+        <ShieldCheck size={22} aria-hidden="true" />
+        <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
+        <ArrowRight size={17} aria-hidden="true" />
+      </a>}
       {session?.user && !error && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
-        <h2 id="registration-heading"><Network aria-hidden="true" />{copy.registration}</h2>
+        <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">
           {agent && <>
             <p>{setupDescription}</p>

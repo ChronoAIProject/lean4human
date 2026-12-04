@@ -54,6 +54,7 @@
       "title": "Sign in with a browser and register a service",
       "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
       "acceptance": [
+        "On desktop and narrow screens, the header account menu shows the current identity, account center and available Agent service setup. Guests can sign in and signed-in users can sign out with the keyboard on the current page.",
         "Account offers a copyable prompt for any terminal assistant in the selected language. It installs a missing NyxID CLI, reuses an accessible connection or starts catalog setup for the deployment, and verifies the service identity through the proxy. A visitor without a shared connection can add a personal credential-free connection to the HTTPS public API, verify its configuration and discover operations.",
         "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out.",
@@ -238,8 +239,9 @@
     {
       "id": "app/organization-permissions",
       "title": "Manage the deployment organization’s permissions",
-      "behavior": "NyxID organization administrators inspect the mapping of live roles to application actions and edit persisted grants from the account page.",
+      "behavior": "NyxID organization administrators reach the permission editor from the account menu or account center, inspect effective roles and edit grants.",
       "acceptance": [
+        "The account menu and account center show the localized editor link only after the server confirms administrator access for the current browser account. Guests, denied or unavailable checks, and pending session changes leave it hidden.",
         "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
         "Casbin enforces MongoDB overrides on the next business request. Restoring defaults removes the action override. Concurrent edits and writes from another session subject or organization cannot overwrite the displayed policy.",
         "The deployment organization can configure who moderates other people’s discussion comments. Reads and writes to personal threads retain their resource ownership checks.",

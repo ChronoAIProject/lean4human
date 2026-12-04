@@ -125,7 +125,7 @@ export function PermissionsPage({ locale, account }: { locale: Locale; account: 
   const subject = account.session?.user?.subject
   return <main className="shell permissions">
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{session.title}</a>
-    <h1>{copy.title}</h1>
+    <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
     {account.error ? <div className="permission-state"><p role="alert">{session[account.error]}</p>
       <button type="button" className="secondary-button" onClick={account.refresh}>{session.check}</button></div>
       : !account.session || account.leaving ? <p role="status">{account.leaving ? session.signingOut : session.checking}</p>
