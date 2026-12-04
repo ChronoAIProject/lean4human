@@ -2011,13 +2011,14 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
     let mut person = browser(&app, OWNER, Some("grant".into()));
     person.insert("x-chrono-expected-subject", OWNER.parse().unwrap());
     let other = browser(&app, "unrelated", None);
-    let claim = |cred: Value| {
-        let claims = json!({"iss":"https://id.example","aud":"portal","sub":OWNER,
+    let attributed = |sub: &str, cred: Value| {
+        let claims = json!({"iss":"https://id.example","aud":"portal","sub":sub,
             "nyx_service_id":"service","jti":ObjectId::new().to_hex(),"iat":now(),"exp":now()+60,"nyx_credential":cred});
         let mut h = HeaderMap::new();
         h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
         h
     };
+    let claim = |cred| attributed(OWNER, cred);
     let legacy = || {
         let mut h = HeaderMap::new();
         let c = json!({"iss":"https://id.example","aud":"portal","sub":OWNER,"nyx_service_id":"service",
@@ -2025,7 +2026,7 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
         h.insert("x-nyxid-identity-token", signed(&c).parse().unwrap());
         h
     };
-    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 200).await;
+    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 401).await;
     let key = |id, owner_type, owner| {
         claim(json!({"kind":"agent_key","key_id":id,"owner_type":owner_type,"owner_id":owner}))
     };
@@ -2158,7 +2159,26 @@ async fn key_owners_and_site_admins_can_only_narrow_their_own_layer() {
         403,
     )
     .await;
-    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 403).await;
+    expect(&app, M::GET, "/api/v1/me", &legacy(), Value::Null, 401).await;
+    let unrelated_owner = "40000000-0000-4000-8000-000000000001";
+    let unrelated_key = "40000000-0000-4000-8000-000000000002";
+    let independently_attributed = attributed(
+        unrelated_owner,
+        json!({
+            "kind":"agent_key", "key_id":unrelated_key,"owner_type":"personal","owner_id":unrelated_owner
+        }),
+    );
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/me",
+        &independently_attributed,
+        Value::Null,
+        200,
+    )
+    .await;
+    let non_key = attributed(unrelated_owner, json!({"kind":"oauth"}));
+    expect(&app, M::GET, "/api/v1/me", &non_key, Value::Null, 200).await;
     *granted.lock().unwrap() = false;
     expect(
         &app,

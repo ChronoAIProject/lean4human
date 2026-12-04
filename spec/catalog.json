@@ -245,7 +245,7 @@
         "Register keys from verified NyxID calls with signed parent ID, owner type and owner ID. Child credentials inherit their parent policy. Lists show only keys linked to this site in the current scope.",
         "Personal owners and current organization administrators may edit the owner limit. Deployment administrators can edit the site limit. Each writer uses the current subject, organization and policy revision.",
         "An empty selection denies all registered proxy operations; restoring the inherited limit in one layer keeps the other layer. Every request still requires its existing service, role and resource permissions.",
-        "Existing unclassified assertions cannot register a key or perform an operation disallowed for any linked key in the same issuer and audience. Public guest and browser workflows retain their existing authorization."
+        "Protected proxy operations require signed credential attribution. A change to one Key’s limits cannot affect a different owner. Public guest and browser workflows retain their existing authorization."
       ],
       "evidence": [
         "https://github.com/ChronoAIProject/chrono-app-template/issues/100",

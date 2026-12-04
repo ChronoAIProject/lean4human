@@ -12,11 +12,13 @@ After signing in to the site, select **Use services with Nyx Assistant** and rev
 
 ## Manage Agent Key permissions on this site
 
-Sign in and choose **Manage this Key’s access to this site** on the account page. Use the target Key to call `getMyIdentity` through this site's NyxID connection and refresh. The first business call that carries signed parent Key attribution also links the Key. The list shows the public ID of each linked parent Key. Its child credentials share the same settings.
+Sign in and choose **Manage Key access to this site** on the account page. Use the target Key to call `getMyIdentity` through this site's NyxID connection and refresh. The first business call that carries signed parent Key attribution also links the Key. The list shows the public ID of each linked parent Key. Its child credentials share the same settings.
+
+NyxID manages the lifecycle of specialist, per-thread and scheduled credentials. When NyxID signs the stable parent Key ID for one of these calls, the site applies the parent’s limits. A protected call requires signed credential attribution. If rotation gives a replacement Key a new parent ID, link it through `getMyIdentity`, set and verify both applicable limits, then give the replacement to the agent or scheduler.
 
 Choose your personal keys or an organization you currently administer to edit its owner limit. A current deployment organization administrator can choose site management and independently limit a linked Key. Save a selection to apply it and reload its saved settings. An empty selection blocks all registered operations. Restoring inheritance clears the selected layer's restriction.
 
-Every business request must pass both layers and the existing service, membership and resource checks. Reload after an account change or a concurrent edit. An older issuer that omits credential attribution can perform only operations allowed for every linked Key on this deployment. Once the issuer supports attribution, use the Key to call `getMyIdentity` to link it.
+Every business request must pass both layers and the existing service, membership and resource checks. Reload after an account change or a concurrent edit. Before deploying to an existing site, verify that every serving NyxID signer supplies credential attribution on the REST and MCP paths used by the site. Missing or unrecognized attribution returns HTTP 401 with `credential_attribution_required` on protected proxy calls. After the issuer upgrade, use the Key to call `getMyIdentity` to link it.
 
 ## Sign in a browser user with OAuth
 
