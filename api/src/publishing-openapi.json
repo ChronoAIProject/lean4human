@@ -2,13 +2,13 @@
   "paths": {
     "/api/v1/admin/problems": {
       "get": {
-        "summary": "List problems for publishing administrators",
+        "summary": "List problems for authorized publishers",
         "operationId": "listAdminProblems",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "responses": {
           "200": {"description": "The next page of summaries, including private stages.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblemsPage"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "400": {"description": "The pagination or locale query is invalid."}
@@ -25,7 +25,7 @@
         "responses": {
           "201": {"description": "The saved draft starts at revision 1 and has no assigned problem ID.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "400": {"description": "Unsupported or invalid fields, including attempts to assign a problem ID.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -46,7 +46,7 @@
           "400": {"description": "Invalid preview locale or query."},
           "200": {"description": "The current revision, editable original and translations, and localized preview.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
@@ -59,7 +59,7 @@
         "responses": {
           "200": {"description": "The saved draft and its new revision.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -80,7 +80,7 @@
         "responses": {
           "200": {"description": "The publication with its permanent identifier and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -106,7 +106,7 @@
         "responses": {
           "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the problem has no frozen publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"}
@@ -122,7 +122,7 @@
         "responses": {
           "200": {"description": "The corrected display metadata and new revision. The frozen publication, repo and proof target retain their identities.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "Only current administrators of the configured publishing organization may proceed. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -140,12 +140,12 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-NyxID-Delegation-Token",
-        "description": "Short-lived token injected by NyxID with account:read scope. The account must be active and match the signed subject. NyxID must confirm the account is a current administrator of the configured publishing organization."
+        "description": "Short-lived token injected by NyxID with account:read scope. The account must be active and match the signed subject. The verified current organization role must be allowed by the action policy."
       },
       "NyxIDForwardedBearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "NyxID access token forwarded when the delegation header is absent. NyxID userinfo must match the signed subject and NyxID must confirm the current publishing organization administrator role."
+        "description": "NyxID access token forwarded when the delegation header is absent. NyxID userinfo must match the signed subject and the verified current organization role must be allowed by the action policy."
       }
     },
     "responses": {

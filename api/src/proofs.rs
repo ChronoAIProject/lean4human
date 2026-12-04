@@ -1133,7 +1133,13 @@ async fn replay_attempt(
     headers: HeaderMap,
     Path((identifier, run, attempt)): Path<(String, u64, i64)>,
 ) -> Result<Json<ReceiptStatus>> {
-    auth::publisher(&app, &headers, axum::http::Method::POST).await?;
+    auth::publisher(
+        &app,
+        &headers,
+        axum::http::Method::POST,
+        &permissions::REVIEW_PROOFS,
+    )
+    .await?;
     let problem = ready_attempt_problem(&app, &identifier, run, attempt).await?;
     let registration = Registration::read(&problem)?;
     let url = registered_repository_url(&problem)?;
@@ -1188,7 +1194,13 @@ async fn merge_attempt(
     Path((identifier, run, number)): Path<(String, u64, i64)>,
     body: Bytes,
 ) -> Result<Json<LandedProof>> {
-    auth::publisher(&app, &headers, axum::http::Method::POST).await?;
+    auth::publisher(
+        &app,
+        &headers,
+        axum::http::Method::POST,
+        &permissions::REVIEW_PROOFS,
+    )
+    .await?;
     if !body.is_empty() {
         return Err(invalid("unexpected_proof_merge_body"));
     }

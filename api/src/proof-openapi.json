@@ -51,7 +51,7 @@
         },
         "400": { "description": "The problem identifier, run ID or attempt is malformed." },
         "401": { "description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required." },
-        "403": { "description": "Only current administrators of the configured publishing organization can replay an attempt. Browser requests require the same origin." },
+        "403": { "description": "Replaying an attempt requires proof.review in the deployment organization. Browser requests require the same origin." },
         "404": { "description": "There is no ready problem with this identifier." },
         "409": { "description": "The browser account changed or the stored attempt is bound to a different registration." },
         "503": { "description": "Publisher authorization, registration or storage is unavailable." }
@@ -76,7 +76,7 @@
         },
         "400": { "description": "The identifier, run or attempt is malformed or the request included a body." },
         "401": { "description": "Publisher authentication is required." },
-        "403": { "description": "The configured publishing organization requires a current administrator. Browser requests require the same origin." },
+        "403": { "description": "Merging a verified attempt requires proof.review in the deployment organization. Browser requests require the same origin." },
         "404": { "description": "The problem or its verified archive was not found." },
         "409": { "description": "The candidate changed, GitHub rejected it, or another merge is active for the repository." },
         "503": { "description": "GitHub, authorization or storage is unavailable, or a sent merge has an unknown result. Repeating the same archived attempt can confirm a landing while the repository lock remains active." }

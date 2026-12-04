@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, KeyRound, LogIn, LogOut, Network, RefreshCw } from 'lucide-react'
-import { authNotice, githubNotice } from './account'
+import { ArrowLeft, ArrowUpRight, Copy, KeyRound, LogIn, LogOut, Network, RefreshCw } from 'lucide-react'
+import { authNotice, cliServicePrompt, githubNotice } from './account'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -8,6 +8,26 @@ import type { BrowserAccount } from './useBrowserAccount'
 import { messages } from './messages'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
+
+function CliPrompt({ prompt, copy }: { prompt: string; copy: Record<string, string> }) {
+  const [status, setStatus] = useState('')
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt)
+      setStatus(copy.cliCopied)
+    } catch {
+      setStatus(copy.cliManual)
+    }
+  }
+
+  return <details className="cli-prompt">
+    <summary>{copy.cliTitle}</summary>
+    <textarea aria-label={copy.cliPromptLabel} value={prompt} readOnly rows={7} />
+    <button type="button" className="secondary-button" onClick={copyPrompt}><Copy size={15} />{copy.cliCopy}</button>
+    <span role="status">{status}</span>
+  </details>
+}
 
 export function Account({ config, locale, account, serviceChat, changeChat }: {
   config: AppConfig | null; locale: Locale; account: BrowserAccount; serviceChat: boolean; changeChat: () => void
@@ -58,6 +78,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
               {session.user.name && <><dt>{copy.name}</dt><dd>{session.user.name}</dd></>}
               <dt>{copy.accountId}</dt><dd><code>{session.user.subject}</code></dd>
             </dl>
+            <a className="secondary-button" href={pageHref(locale, 'admin')}>{messages(locale, 'permissions').title}</a>
             <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} />{leaving ? copy.signingOut : copy.signOut}</button>
           </> : session.enabled ? <>
             <p>{copy.signInDescription.replace('{appName}', () => displayName)}</p>
@@ -80,6 +101,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
               href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug ? {} : { service: agent.id }) })}>
               {copy.authorizeKey} <ArrowUpRight size={14} /></a>
           </div>
+          <CliPrompt key={locale + ':' + agent.id + ':' + (agent.catalogSlug ?? '')}
+            prompt={cliServicePrompt(copy, location.origin, agent)} copy={copy} />
           {config?.assistant && session?.hostedNyxID && session.user && <>
             <p>{agent.catalogSlug ? copy.chatDescription : copy.existingChatDescription}</p>
             <button className="secondary-button" onClick={changeChat}>{serviceChat ? copy.pageChat : copy.serviceChat}</button>

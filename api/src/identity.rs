@@ -123,7 +123,8 @@ impl Verifier {
             "NYXID_JWT_AUDIENCE",
             "NYXID_SERVICE_ID",
         ];
-        let proxy = if names.iter().any(|n| env.contains_key(*n)) {
+        let additional = env.get("NYXID_ADDITIONAL_SERVICE_IDS");
+        let proxy = if additional.is_some() || names.iter().any(|n| env.contains_key(*n)) {
             let [issuer, url, aud, svc] =
                 names.map(|n| env.get(n).map(String::as_str).unwrap_or(""));
             endpoint(issuer, false)?;
@@ -131,7 +132,17 @@ impl Verifier {
                 return Err("incomplete NYXID JWT settings".into());
             }
             let mut services = HashMap::new();
-            for id in std::iter::once(svc).chain(agent_service.map(|service| service.id.as_str())) {
+            let configured = std::iter::once(svc)
+                .chain(agent_service.map(|service| service.id.as_str()))
+                .chain(
+                    additional
+                        .into_iter()
+                        .flat_map(|ids| ids.split(',').map(str::trim)),
+                );
+            for id in configured {
+                if !ident(id) {
+                    return Err("invalid trusted NyxID service ID".into());
+                }
                 if services.contains_key(id) {
                     continue;
                 }

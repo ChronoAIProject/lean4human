@@ -60,6 +60,8 @@
 
 `app/nyxid-account`
 
+账户页按当前语言提供可复制到任意终端助手的提示词。助手在缺少 NyxID CLI 时安装，复用可访问的连接或通过本站目录条目开始接入，并通过代理核对服务身份。
+
 用户在账户页主动添加本站时，API 复用本人的目录连接，或为当前部署申请 NyxID 托管确认链接。用户添加连接并授权 Agent Key 后，可让外部 Agent 或 Nyx Assistant 文字聊天通过 MCP 发私有话题并读回。网页登录和页面工具可以独立使用。
 
 访客使用 NyxID 登录并退出。开发者将同源 API 作为 NyxID 自定义服务登记。
@@ -138,9 +140,9 @@
 
 `lean4human/problem-publishing`
 
-部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可通过发布 API 保存和重开草稿、发布及恢复建仓。每次发布读写都重新查询组织管理员角色。浏览器写请求校验同源，带有预期主体的请求还要核对当前浏览器账号。
+部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可通过发布 API 保存和重开草稿、发布及恢复建仓。每次发布读写都重新查询当前组织角色并执行该操作的授权策略。代码默认仅向管理员授权。浏览器写请求校验同源，带有预期主体的请求还要核对当前浏览器账号。
 
-- Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及当前管理员角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
+- Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及其当前组织角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
 - 首次发布在冻结草稿、分配题号及请求建仓之前，使用固定版本的 Mathesis 检查实际要写入 GitHub 的 `Target.lean` 字节。检查失败时返回 HTTP 400，包含 `invalid_lean_target` 和验证器的原始诊断。管理员可以编辑草稿后重新提交。[发布前检查 #68](https://github.com/the-omega-institute/lean4human/issues/68)
@@ -176,3 +178,7 @@
 - 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，也可以提交另一份解答。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+
+## 组织权限
+
+部署组织的当前 NyxID 管理员可从账户页查看角色、业务操作、代码默认授权与 MongoDB 覆盖项。管理员可以设置允许的角色或恢复默认值。Casbin 在下一次业务请求中使用当前策略。并发修改会返回版本冲突。组织话题的他人评论管理使用此授权。本站另设题目查看、编辑、发布与恢复、证明复核四类授权，默认均为管理员。

@@ -52,6 +52,12 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 To expire the last successful full check report too, add `-d 'expire_local_check_slots=[".chrono-harness/state/collection/check.json"]'` to the same command and replace the example with the registered report path. The default list is empty. Move results requiring longer retention to durable storage before expiry.
 
+<a id="rust-verus"></a>
+
+## Rust business proofs
+
+Threads and comments use `api/src/discussions/pagination.rs`. The registered `verify.discussion-page` action proves that the API keeps the ordered prefix and selects its last row for a continuation cursor exactly when more rows exist. The API behavior tests cover MongoDB ordering and HTTP responses. For new Rust decisions, write the business contract on the function used in production and register its source, Verus operation and test plan in FILEMAP and projects. Run `mise exec -- chrono-harness check` on the committed candidate.
+
 ## Dependency updates
 
 This template checks GitHub Actions, web npm packages (including Assistant SDK tags) and API Cargo dependencies daily against the current default branch. Enable **Allow auto-merge** and require the applicable PR checks for that branch to allow passing Dependabot PRs to merge automatically.

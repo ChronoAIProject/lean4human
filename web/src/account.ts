@@ -1,6 +1,14 @@
 import type { Locale } from './locale.ts'
 import { validProblemId } from './problems.ts'
 
+import type { AgentService } from './config'
+
+export function cliServicePrompt(copy: Record<string, string>, origin: string, service: AgentService): string {
+  const values: Record<string, string> = { origin, id: service.id, slug: service.catalogSlug ?? '' }
+  return [copy.cliStart, service.catalogSlug ? copy.cliCatalog : copy.cliShared, copy.cliVerify]
+    .join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
+}
+
 export type BrowserSession = {
   enabled: boolean
   hostedNyxID?: boolean

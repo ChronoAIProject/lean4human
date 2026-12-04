@@ -143,6 +143,23 @@ async fn nyxid_discovery_describes_proxy_calls() {
     )
     .await;
     let paths = &doc["paths"];
+    let policy = "/api/v1/admin/permissions";
+    assert!(paths.get(policy).is_none());
+    let full = expect(
+        &app,
+        M::GET,
+        "/api/openapi.json",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    for method in ["get", "put"] {
+        assert_eq!(
+            full["paths"][policy][method]["security"],
+            json!([{"BrowserSession":[]}])
+        );
+    }
     assert_eq!(paths["/api/v1/me"]["get"]["operationId"], "getMyIdentity");
     assert_eq!(paths["/api/app"]["get"]["operationId"], "getAppConfig");
     assert_eq!(
@@ -245,6 +262,9 @@ async fn account_links_follow_the_hosted_deployment_identity() {
     };
     let a = Application::new(defaults(), &env).await.unwrap();
     assert_eq!(config(a).await["agentService"], json!({"id":"custom"}));
+    env.insert("NYXID_ADDITIONAL_SERVICE_IDS".into(), "extra,".into());
+    assert!(Application::new(defaults(), &env).await.is_err());
+    env.remove("NYXID_ADDITIONAL_SERVICE_IDS");
     env.insert("NYXID_CATALOG_SLUG".into(), "studio".into());
     assert!(Application::new(defaults(), &env).await.is_err());
     env.insert("NYXID_CATALOG_SERVICE_ID".into(), "canonical".into());
@@ -434,9 +454,17 @@ async fn proxy_contract(redis_url: Option<String>) {
                 get(|| async { Json(json!({"sub":"alice"})) }),
             )
             .route(
+                "/api/v1/users/me/authorization",
+                get(|h: HeaderMap| async move {
+                    let active = h["authorization"] != "Bearer disabled";
+                    Json(json!({"id":"alice","is_active":active}))
+                }),
+            )
+            .route(
                 "/api/v1/orgs/org/authorization",
                 get(|h: HeaderMap| async move {
                     let role = match h["authorization"].to_str().unwrap() {
+                        "Bearer delegated-admin" => "admin",
                         "Bearer member-token" => "member",
                         "Bearer viewer-token" => "viewer",
                         _ => panic!("unexpected role credential"),
@@ -447,6 +475,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     )
     .await;
     let mut e: Settings = [
+        ("NYXID_ADDITIONAL_SERVICE_IDS", "admin-service"),
         ("NYXID_CATALOG_SERVICE_ID", "catalog-id"),
         ("NYXID_CATALOG_SLUG", "studio"),
         ("NYXID_SERVICE_ID", "service"),
@@ -492,6 +521,11 @@ async fn proxy_contract(redis_url: Option<String>) {
         json!({"subject":"alice","serviceId":"catalog-id"})
     );
     expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    let mut admin = catalog.clone();
+    admin["nyx_service_id"] = json!("admin-service");
+    let response = expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 200).await;
+    assert_eq!(response["serviceId"], "admin-service");
+    expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
     let h = make(&claims);
     let (first, second) = tokio::join!(
         call(&b, M::GET, "/api/v1/me", h.clone(), Value::Null),
@@ -599,6 +633,17 @@ async fn proxy_contract(redis_url: Option<String>) {
         403,
     )
     .await;
+    let publish = json!({"ownerType":"organization","orgId":"org","visibility":"public","title":"Published","body":"text"});
+    for (subject, token, status) in [
+        ("alice", "delegated-admin", 201),
+        ("alice", "member-token", 403),
+        ("bob", "delegated-admin", 401),
+        ("alice", "disabled", 401),
+    ] {
+        let mut h = fresh(subject);
+        h.insert("x-nyxid-delegation-token", token.parse().unwrap());
+        expect(&a, M::POST, "/api/v1/threads", &h, publish.clone(), status).await;
+    }
     let forwarded = |subject, token| {
         let mut h = fresh(subject);
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -1765,3 +1810,143 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
 
 #[path = "publishing.rs"]
 mod publishing;
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
+    let mut app = mongo_app().await;
+    let routes = Router::new()
+        .route("/oauth/userinfo", get(|h: HeaderMap| async move {
+            Json(json!({"sub":h["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap()}))
+        }))
+        .route("/api/v1/orgs/{id}/authorization", get(|axum::extract::Path(id): axum::extract::Path<String>, h: HeaderMap| async move {
+            let role = if h["authorization"] == "Bearer alice" { "admin" } else { "member" };
+            Json(json!({"id":id,"your_role":role}))
+        }));
+    let server = MockServer::start(routes).await;
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = server.url.clone();
+    state.organization_id = Some("team".into());
+    for subject in ["alice", "bob"] {
+        let exp = now() + 600;
+        let ciphertext = state.browser.as_ref().unwrap().seal(
+            &format!("grant:{subject}:{subject}"),
+            subject,
+            exp,
+        );
+        state
+            .store
+            .grants()
+            .await
+            .unwrap()
+            .insert_one(doc! {
+                "_id":subject, "subject":subject, "ciphertext":ciphertext,
+                "expiresAt":DateTime::from_millis(exp as i64 * 1000)
+            })
+            .await
+            .unwrap();
+    }
+    let alice = browser(&app, "alice", Some("alice".into()));
+    let bob = browser(&app, "bob", Some("bob".into()));
+    let settings_path = "/api/v1/admin/permissions";
+    expect(
+        &app,
+        M::GET,
+        settings_path,
+        &HeaderMap::new(),
+        Value::Null,
+        401,
+    )
+    .await;
+    expect(&app, M::GET, settings_path, &bob, Value::Null, 403).await;
+    let defaults = expect(&app, M::GET, settings_path, &alice, Value::Null, 200).await;
+    assert_eq!(defaults["organizationId"], "team");
+    assert_eq!(defaults["currentRole"], "admin");
+    assert_eq!(defaults["revision"], 0);
+    assert_eq!(defaults["actions"][0]["roles"], json!(["admin"]));
+    assert_eq!(defaults["actions"][0]["overridden"], false);
+    let edit = json!({"organizationId":"team","action":"discussion.moderate-comments","roles":["member"],"subject":"alice","revision":0});
+    let mut wrong_origin = alice.clone();
+    wrong_origin.insert("origin", "https://other.example".parse().unwrap());
+    expect(
+        &app,
+        M::PUT,
+        settings_path,
+        &wrong_origin,
+        edit.clone(),
+        403,
+    )
+    .await;
+    expect(&app, M::PUT, settings_path, &bob, edit.clone(), 403).await;
+    for (field, invalid, status) in [
+        ("subject", json!("bob"), 409),
+        ("organizationId", json!("another-team"), 409),
+        ("action", json!("unknown"), 400),
+        ("roles", json!(["owner"]), 400),
+        ("roles", json!(["admin", "admin"]), 400),
+    ] {
+        let mut bad = edit.clone();
+        bad[field] = invalid;
+        expect(&app, M::PUT, settings_path, &alice, bad, status).await;
+    }
+
+    // Bob can read both organizations. Neither membership grants default moderation.
+    let mut comments = Vec::new();
+    for org in ["team", "another-team"] {
+        let thread = expect(
+            &app,
+            M::POST,
+            "/api/v1/threads",
+            &alice,
+            json!({"ownerType":"organization","orgId":org,"title":"Notice","body":"Meeting"}),
+            201,
+        )
+        .await;
+        let path = format!(
+            "/api/v1/threads/{}/comments",
+            thread["thread"]["id"].as_str().unwrap()
+        );
+        let reply = expect(
+            &app,
+            M::POST,
+            &path,
+            &alice,
+            json!({"expectedVisibility":"internal","body":"Reply"}),
+            201,
+        )
+        .await;
+        let id = reply["comment"]["id"].as_str().unwrap();
+        let item = format!("{path}/{id}");
+        expect(&app, M::DELETE, &item, &bob, Value::Null, 403).await;
+        comments.push((path, item));
+    }
+    // Two administrators submitting the same initial version cannot overwrite each other.
+    let (first, second) = tokio::join!(
+        call(&app, M::PUT, settings_path, alice.clone(), edit.clone()),
+        call(&app, M::PUT, settings_path, alice.clone(), edit.clone())
+    );
+    let mut statuses = [first.0.as_u16(), second.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let saved = expect(&app, M::GET, settings_path, &alice, Value::Null, 200).await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["actions"][0]["roles"], json!(["member"]));
+    assert_eq!(saved["actions"][0]["overridden"], true);
+    let list = expect(&app, M::GET, &comments[0].0, &bob, Value::Null, 200).await;
+    assert_eq!(list["comments"][0]["permissions"]["delete"], true);
+    expect(&app, M::DELETE, &comments[1].1, &bob, Value::Null, 403).await;
+    expect(&app, M::DELETE, &comments[0].1, &bob, Value::Null, 204).await;
+
+    let mut change = edit;
+    change["roles"] = json!([]);
+    change["revision"] = json!(1);
+    let none = expect(&app, M::PUT, settings_path, &alice, change.clone(), 200).await;
+    assert_eq!(none["actions"][0]["roles"], json!([]));
+    assert_eq!(none["actions"][0]["overridden"], true);
+    change["roles"] = Value::Null;
+    expect(&app, M::PUT, settings_path, &alice, change.clone(), 409).await;
+    change["revision"] = json!(2);
+    let reset = expect(&app, M::PUT, settings_path, &alice, change, 200).await;
+    assert_eq!(reset["actions"], defaults["actions"]);
+    app.store.db.drop().await.unwrap();
+}

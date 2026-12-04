@@ -4,6 +4,14 @@
 
 Agents can read your app's published configuration and their verified identity through NyxID. Register `GET /api/nyxid/openapi.json` to expose operations whose OpenAPI security allows public or signed proxy calls. The portal’s full HTTP reference, including browser-session operations, is at `GET /api/openapi.json`. When adding business operations, update the HTTP handler and OpenAPI definition in the same change. [HTTP routes](src/main.rs) · [OpenAPI definition](src/catalog.rs) · [Browser sign-in](oauth.md)
 
+## Organization permissions
+
+New organization deployments set the API’s `NYXID_ORG_ID` to the owner in the deployment manifest. Set the same variable on an existing organization deployment. With browser sign-in configured, a current NyxID administrator of that organization can open **Account → Organization permissions** or visit `/en/admin`. The page shows the verified role, the roles allowed for each action, and whether each rule comes from code or MongoDB.
+
+Define an action ID and its default roles in `src/permissions.rs`, include it in `ACTIONS`, and pass the verified organization and role to `permissions::allowed` in its handler. The editor stores overrides in the MongoDB `organizationPermissions` collection under the organization ID. Each business request reads the current policy. An empty role list denies the action to every role. Restoring the code default removes that override.
+
+Lean4Human also accepts its deployed `L4H_PUBLISHER_ORG_ID`. When both variables are set they must name the same organization. Reading, editing, publishing or recovering problems and reviewing proofs default to administrators. The editor manages these grants separately.
+
 ## Register the connection
 
 Set `APP_URL` to the HTTPS origin in chrono-cd's deployment response, without the trailing slash. Choose a `SERVICE_SLUG`. Use `nyxid service list --output json` to check for an existing connection with that slug and endpoint. For an existing connection, use its ID with `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"` after the new URL is deployed. This retains the connection ID and its grants. For a new organization connection, get its UUID from `nyxid org list --output json` and add `--org <organization UUID>` to the add command. [Deploy your app](../infra/chrono-cd/README.md)
@@ -35,6 +43,8 @@ const response = await fetch('/api/v1/keys/' + encodeURIComponent(serviceId), {
 const result = await response.json();
 console.log(response.status, result.id, result.identity_propagation_mode, result.identity_jwt_audience);
 ```
+
+A deployment serving additional organization connections accepts their IDs in the comma-separated `NYXID_ADDITIONAL_SERVICE_IDS`. The primary `NYXID_SERVICE_ID` remains the account page's connection. Configure each extra connection with this site's JWT audience. For organization discussion management, enable delegation with scope `account:read` on the connection. The API verifies the signed subject, the delegated account's active status and the current organization role.
 
 ## Let people add the deployment to their own NyxID
 

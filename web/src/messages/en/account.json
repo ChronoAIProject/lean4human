@@ -59,5 +59,14 @@
   "signInForService": "Sign in to this site to add the service in NyxID.",
   "serviceSignIn": "Check your account and sign in again to add the service.",
   "serviceUnavailable": "NyxID could not open setup for this account. Check the catalog registration and connection access.",
-  "hostedSignInRequired": "This deployment needs nyxid.ai browser sign-in to add a personal connection from this page."
+  "hostedSignInRequired": "This deployment needs nyxid.ai browser sign-in to add a personal connection from this page.",
+  "cliTitle": "Connect with a CLI assistant",
+  "cliPromptLabel": "Prompt for your CLI assistant",
+  "cliCopy": "Copy prompt",
+  "cliCopied": "Prompt copied.",
+  "cliManual": "Select the prompt above and copy it.",
+  "cliStart": "Connect {origin} to my NyxID account. Run command -v nyxid. If it is missing, follow Step 1 of https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md to install the official CLI for my user, then run nyxid --version. Reuse the installed CLI otherwise. Check the current account with nyxid whoami. If sign-in is required, start nyxid login and let me complete it in NyxID. Keep credentials out of the conversation.",
+  "cliCatalog": "Read nyxid catalog show {slug} --output json. Verify the catalog ID is {id} and the base URL matches {origin}. Read nyxid service list --output json and find a personal connection with catalog_service_id equal to {id}. Reuse a single active match. If there are no matches, run nyxid connect {slug}, let me confirm in NyxID, then read the list again. If several connections match or one is disabled, show me the choices before proceeding.",
+  "cliShared": "Read nyxid service list --output json and find the active connection with ID {id} and endpoint {origin}. Reuse it. If it is missing or disabled, tell me to request access to this connection from its owner. A new custom connection would receive a different ID.",
+  "cliVerify": "Take the selected connection’s slug and ID from the list. Substitute them into nyxid proxy request <slug> api/v1/me --via-service <connection-id> --output json. Report success only when the response contains my verified subject and serviceId {id}. If it fails, report the observed error. Leave other services and grants unchanged."
 }

@@ -6,6 +6,14 @@
 
 需要让访客在网页上登录，见[浏览器 OAuth 客户端配置](oauth.zh.md)。
 
+## 组织权限
+
+组织部署首次创建时，发布规格将部署组织 ID 写入 API 的 `NYXID_ORG_ID`。已有部署可在 API 环境中设置相同的值。启用 NyxID 浏览器登录后，部署组织的管理员可从账户页进入「组织权限」，或直接打开 `/zh/admin`。后台显示当前角色、每项操作允许的角色，以及生效规则来自代码还是数据库。
+
+在 `src/permissions.rs` 中定义操作 ID 和默认角色，将操作加入 `ACTIONS`，并在对应业务处理函数中把已核验的组织和角色交给 `permissions::allowed`。组织管理员在网页保存修改后，API 按组织 ID 将覆盖项写入 MongoDB 的 `organizationPermissions` 集合。每次操作都读取已保存的策略。允许角色为空时，该操作对所有角色关闭；恢复代码默认值会移除对应覆盖项。
+
+本站沿用现有的 `L4H_PUBLISHER_ORG_ID`。同时配置两个值时，它们必须指向同一组织。查看、编辑、发布或恢复题目，以及复核证明默认仅向管理员开放。通过后台可分别授权。
+
 ## 登记自己的连接
 
 从 chrono-cd 部署响应的 `url` 复制应用根地址到 `APP_URL`，去掉末尾的斜杠。为自己的连接选一个 `SERVICE_SLUG`。先用 `nyxid service list --output json` 查找对应的 slug 和 `endpoint_url`。已有连接先等新地址部署就绪，再用该连接的 ID 运行 `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"`，沿用原连接 ID 和授权。创建组织连接时，先用 `nyxid org list --output json` 查出自己管理的组织，在添加命令末尾加 `--org <组织 UUID>`。[部署步骤](../infra/chrono-cd/README.zh.md)
@@ -37,6 +45,8 @@ const response = await fetch('/api/v1/keys/' + encodeURIComponent(serviceId), {
 const result = await response.json();
 console.log(response.status, result.id, result.identity_propagation_mode, result.identity_jwt_audience);
 ```
+
+同一部署可用 `NYXID_ADDITIONAL_SERVICE_IDS` 指定额外组织连接的 ID，以英文逗号分隔。账户页继续使用主连接 `NYXID_SERVICE_ID`。在每个连接上配置本站 JWT 受众。需要管理组织讨论时，在连接上启用 `account:read` 委托。API 核对签名主体、被委托账号的活跃状态和当前组织角色。
 
 ## 为个人用户开放添加入口
 

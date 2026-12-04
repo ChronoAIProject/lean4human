@@ -4,6 +4,7 @@ mod contributions;
 mod discussions;
 mod github;
 mod identity;
+mod permissions;
 mod problem_ids;
 mod problems;
 mod proofs;
@@ -100,7 +101,8 @@ pub struct Application {
     browser: Option<auth::Browser>,
     github: github::GitHub,
     org_base: url::Url,
-    publisher_org: Option<String>,
+    organization_id: Option<String>,
+    policy_cache: permissions::PolicyCache,
     http: reqwest::Client,
     github_webhook_key: Option<ring::hmac::Key>,
     github_repository_webhook_key: Option<ring::hmac::Key>,
@@ -134,9 +136,19 @@ impl Application {
         }
         let store = store::Store::new(env).await?;
         let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
-        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID").cloned();
-        if publisher_org.as_deref().is_some_and(|id| !auth::org_id(id)) {
-            return Err("invalid L4H_PUBLISHER_ORG_ID".into());
+        let deployed_org = env.get("NYXID_ORG_ID");
+        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
+        if matches!((deployed_org, publisher_org), (Some(a), Some(b)) if a != b) {
+            return Err(
+                "NYXID_ORG_ID and L4H_PUBLISHER_ORG_ID must identify the same organization".into(),
+            );
+        }
+        let organization_id = deployed_org.or(publisher_org).cloned();
+        if organization_id
+            .as_deref()
+            .is_some_and(|id| !auth::org_id(id))
+        {
+            return Err("invalid NyxID organization ID".into());
         }
         let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
         let app_secret = env
@@ -161,7 +173,8 @@ impl Application {
             browser,
             github,
             org_base,
-            publisher_org,
+            organization_id,
+            policy_cache: Default::default(),
             identity: identity::Verifier::new(env, &store.db, agent_service.as_ref())?,
             store,
             public_problems: problems::PublicProblems::default(),
@@ -182,6 +195,7 @@ fn router(app: App) -> Router {
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
+        .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .merge(proofs::routes())
         .fallback(|| async { MISSING })

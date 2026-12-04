@@ -36,7 +36,9 @@ test('organization paths bind reads and writes to the selected owner', () => {
   const target = deploymentTarget({ ...input, org });
   assert.equal(target.paths.app, 'api/v1/projects/apps/apps/team-board?org_id=' + org);
   assert.equal(target.paths.status, 'api/v1/projects/apps/apps/team-board/status?org_id=' + org);
-  assert.equal(imageSpecs(target, digests).create.target_org_id, org);
+  const { create } = imageSpecs(target, digests);
+  assert.equal(create.target_org_id, org);
+  assert.deepEqual(create.services['team-board-api'].env, { NYXID_ORG_ID: org });
 });
 
 test('valid long app names and reserved service prefixes yield valid service names', () => {

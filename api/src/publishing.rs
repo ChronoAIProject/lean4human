@@ -484,7 +484,7 @@ struct Page {
 }
 
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
-    auth::publisher(&a, &h, Method::GET).await?;
+    auth::publisher(&a, &h, Method::GET, &permissions::READ_PROBLEMS).await?;
     let locale = LocaleQuery { locale: q.locale }.resolve()?;
     let mut filter = admin_filter();
     if let Some(id) = q.before {
@@ -513,7 +513,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
 }
 
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST).await?;
+    auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut row = document(&input(body)?.normalized()?)?;
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
@@ -541,7 +541,7 @@ async fn read(
     Path(id): Path<String>,
     Query(query): Query<LocaleQuery>,
 ) -> Result<Json<Value>> {
-    auth::publisher(&a, &h, Method::GET).await?;
+    auth::publisher(&a, &h, Method::GET, &permissions::READ_PROBLEMS).await?;
     let locale = query.resolve()?;
     localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
@@ -567,7 +567,7 @@ async fn save(
     Path(id): Path<String>,
     body: Body<DraftEdit>,
 ) -> Result<Json<Value>> {
-    auth::publisher(&a, &h, Method::PUT).await?;
+    auth::publisher(&a, &h, Method::PUT, &permissions::EDIT_PROBLEMS).await?;
     let input = input(body)?;
     let id = parse_id(&id)?;
     let filter = draft_filter(id, input.revision)?;
@@ -585,7 +585,7 @@ async fn edit_metadata(
     Path(id): Path<String>,
     body: Body<MetadataEdit>,
 ) -> Result<Json<Value>> {
-    auth::publisher(&a, &h, Method::PATCH).await?;
+    auth::publisher(&a, &h, Method::PATCH, &permissions::EDIT_PROBLEMS).await?;
     let mut input = input(body)?;
     let id = parse_id(&id)?;
     let mut filter = revision_filter(id, input.revision)?;
@@ -634,7 +634,7 @@ async fn publish(
     Path(id): Path<String>,
     body: Body<Publish>,
 ) -> Result<Response> {
-    let publisher = auth::publisher(&a, &h, Method::POST).await?;
+    let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
@@ -686,7 +686,7 @@ async fn publish(
 }
 
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST).await?;
+    auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     if problem_id(&row).is_none() {
