@@ -1662,6 +1662,11 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
         detail["disproofs"][0]["pullRequestUrl"],
         "https://github.com/example/renamed/pull/15"
     );
+    let citation = &detail["disproofs"][0];
+    assert_eq!(citation["pullRequestNumber"], "15");
+    assert_eq!(citation["author"]["login"], "fixture-author");
+    assert_eq!(citation["runId"], "300");
+    assert_eq!(citation["runAttempt"], 2);
     let history = browse(format!("{list}/{canonical}/proofs")).await;
     assert_eq!(history["status"], detail["status"]);
     assert_eq!(history["proofs"][0]["verdict"], "disproved");

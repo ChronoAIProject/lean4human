@@ -1,7 +1,7 @@
 use super::*;
 use crate::proofs::{
-    decision_verdict, proof_binding, registered_proofs, sha, with_proof_decision, ProofRecord,
-    ProofVerdict,
+    decision_verdict, proof_binding, registered_proofs, sha, with_proof_decision, ProofCitation,
+    ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use axum::extract::{Path, RawQuery};
@@ -518,8 +518,8 @@ struct DetailRow {
 struct PublicProof {
     proof_sha: String,
     commit_url: String,
-    run_url: Option<String>,
-    pull_request_url: Option<String>,
+    #[serde(flatten)]
+    citation: ProofCitation,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -621,14 +621,6 @@ fn detail_query(raw: Option<&str>) -> Result<DetailQuery> {
     Ok(query)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EvidenceRow {
-    #[serde(flatten)]
-    record: ProofRecord,
-    pull_request_number: Option<String>,
-}
-
 #[derive(Default)]
 struct EvidencePage {
     entries: Vec<PublicProof>,
@@ -636,7 +628,7 @@ struct EvidencePage {
 }
 
 async fn evidence_page(
-    collection: &Collection<EvidenceRow>,
+    collection: &Collection<ProofRecord>,
     mut filter: Document,
     before: Option<String>,
     repository: &Url,
@@ -644,10 +636,10 @@ async fn evidence_page(
     if let Some(before) = before {
         filter.insert("proofSha", doc! {"$lt": before});
     }
-    let mut history: Vec<EvidenceRow> = collection
+    let mut history: Vec<ProofRecord> = collection
         .find(filter)
         .projection(doc! {
-            "_id": 0, "verdict": 1, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1
+            "_id": 0, "verdict": 1, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "author": 1
         })
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)
@@ -661,25 +653,18 @@ async fn evidence_page(
     let next_before = history
         .last()
         .filter(|_| more)
-        .map(|proof| proof.record.proof_sha.clone());
+        .map(|proof| proof.proof_sha.clone());
     let entries = history
         .into_iter()
-        .map(|row| {
-            let proof = row.record;
-            let run_url = proof.run_url(repository.as_str());
-            let pull_request_url = row
-                .pull_request_number
-                .as_deref()
-                .map(|number| github_link(repository, ["pull", number]))
-                .transpose()?;
-            Ok(PublicProof {
-                commit_url: github_link(repository, ["commit", &proof.proof_sha])?,
+        .map(|record| {
+            let proof = record.public(repository.as_str());
+            PublicProof {
+                commit_url: proof.proof_url,
                 proof_sha: proof.proof_sha,
-                run_url,
-                pull_request_url,
-            })
+                citation: proof.citation,
+            }
         })
-        .collect::<Result<_>>()?;
+        .collect();
     Ok(EvidencePage {
         entries,
         next_before,

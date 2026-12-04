@@ -49,6 +49,10 @@ export type Proof = {
   commitUrl: string
   runUrl: string | null
   pullRequestUrl: string | null
+  pullRequestNumber: string | null
+  author: { githubId: string; login: string } | null
+  runId: string | null
+  runAttempt: number | null
 }
 
 export type ProblemDetail = Summary & {
