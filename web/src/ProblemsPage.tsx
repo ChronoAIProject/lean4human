@@ -164,23 +164,71 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
       <span>{t.proposition}</span><span>{t.subjects}</span><span>{t.status}</span>
     </div>
     <ol className="catalog-list" aria-label={t.index}>
-      {problems.map(problem => <li className="catalog-row" key={problem.problemId}>
-        <a href={problemHref(locale, problem.problemId)} className="catalog-row-link">
-          <strong>{problem.title}</strong>
-          <span className="catalog-identifier">{problem.problemId}</span>
-        </a>
-        {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
-          {subjectOptions(problem).map(({ key, label }) => <li key={key}><a
-            href={catalogHref(locale, { ...filters, subjects: [key], before: undefined, after: undefined })}
-          >{label}</a></li>)}
-        </ul>}
-        <Status status={problem.status} text={t[problem.status]} />
-      </li>)}
+      {problems.map(problem => <CatalogRow key={problem.problemId} problem={problem} locale={locale} filters={filters} />)}
     </ol>
     {(previousAfter || nextBefore) && <nav className="catalog-pagination" aria-label={t.pagination}>
       {previousAfter && <a href={catalogHref(locale, { ...filters, before: undefined, after: previousAfter })}><ArrowLeft size={15} aria-hidden="true" />{t.previous}</a>}
       {nextBefore && <a href={catalogHref(locale, { ...filters, before: nextBefore, after: undefined })}>{t.next}<ArrowRight size={15} aria-hidden="true" /></a>}
     </nav>}
+  </>
+}
+
+function CatalogRow({ problem, locale, filters }: {
+  problem: ProblemPage['problems'][number]; locale: Locale; filters: ProblemFilters
+}) {
+  const t = messages(locale, 'problems')
+  const [preview, setPreview] = useState<'unopened' | 'open' | 'closed'>('unopened')
+  const expanded = preview === 'open'
+  const href = problemHref(locale, problem.problemId)
+  const panelId = 'preview-' + problem.problemId
+  const toggleText = expanded ? t.hidePreview : t.showPreview
+  return <li className="catalog-row">
+    <div className="catalog-row-summary">
+      <a href={href} className="catalog-row-link">
+        <strong>{problem.title}</strong>
+        <span className="catalog-identifier">{problem.problemId}</span>
+      </a>
+      {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
+        {subjectOptions(problem).map(({ key, label }) => <li key={key}><a
+          href={catalogHref(locale, { ...filters, subjects: [key], before: undefined, after: undefined })}
+        >{label}</a></li>)}
+      </ul>}
+      <div className="catalog-row-actions">
+        <Status status={problem.status} text={t[problem.status]} />
+        <button type="button" aria-expanded={expanded} aria-controls={panelId}
+          aria-label={toggleText + ' · ' + problem.title}
+          onClick={() => setPreview(expanded ? 'closed' : 'open')}>{toggleText}</button>
+      </div>
+    </div>
+    <div id={panelId} className="catalog-preview" hidden={!expanded}>
+      {preview !== 'unopened' && <ProblemPreview locale={locale} identifier={problem.problemId} />}
+    </div>
+  </li>
+}
+
+function ProblemPreview({ locale, identifier }: { locale: Locale; identifier: string }) {
+  const t = messages(locale, 'problems')
+  const [load] = useState(() => (signal: AbortSignal) => readProblem(locale, identifier, signal))
+  const { result, retry } = useCatalogRequest(load)
+  if (!result) return <p role="status">{t.previewLoading}</p>
+  if ('error' in result) {
+    if (result.error instanceof CatalogError && result.error.status === 404) return <p role="status">{t.missing}</p>
+    return <>
+      <p role="alert">{t.previewUnavailable}</p>
+      <button className="catalog-more" type="button" onClick={retry}>{t.retry}</button>
+    </>
+  }
+  const { statement, assumptions } = result.data
+  return <>
+    <h3>{t.statement}</h3>
+    <ProblemMath text={statement} />
+    {assumptions && <>
+      <h3>{t.assumptions}</h3>
+      <ProblemMath text={assumptions} />
+    </>}
+    <a className="catalog-text-link" href={problemHref(locale, identifier)}>
+      {t.openProblem}<ArrowRight size={15} aria-hidden="true" />
+    </a>
   </>
 }
 

@@ -177,6 +177,7 @@
       "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
         "List only ready problems. Default to unproved, filter by proof status and any selected subject, search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
+        "Independently expand multiple catalog rows to compare localized statements and available assumptions. Fetch each detail on first expansion per results page, reuse it when reopened, and handle loading, retries and missing problems within their own row.",
         "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Subject filters use stable keys across languages. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
         "Through a stable locale link, read the statement, assumptions, frozen Lean statement and free-text source, along with the current subjects, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
         "Render LaTeX in the displayed statement and assumptions with KaTeX. Authors can write $...$ or \\(...\\) for inline math and $$...$$ or \\[...\\] for displayed equations. Preserve plain text, and keep unrenderable formulas readable as source text.",
@@ -189,6 +190,7 @@
         "https://github.com/the-omega-institute/lean4human/issues/14",
         "https://github.com/the-omega-institute/lean4human/issues/15",
         "https://github.com/the-omega-institute/lean4human/issues/75",
+        "https://github.com/the-omega-institute/lean4human/issues/105",
         "https://github.com/the-omega-institute/lean4human/issues/93",
         "https://github.com/the-omega-institute/lean4human/issues/96",
         "https://github.com/the-omega-institute/lean4human/issues/100",
