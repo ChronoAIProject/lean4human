@@ -223,7 +223,7 @@
         "properties": {
           "title": {"type": "string", "maxLength": 320},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
-          "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads show a title-derived suggestion when available. Send null or omit to derive it from the title. The limit reserves room for the longest collision suffix."},
+          "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
           "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Empty is accepted."},
           "assumptions": {"type": "string", "maxLength": 32768},

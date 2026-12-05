@@ -143,6 +143,8 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、标签、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
+新命题采用非英文原文时，请在 `translations.en` 中填写已录入的题名、陈述、来源及假设的英文版本。引用的书目信息和原文位置需要翻译时，在该条引用中补充英文。发布前查看默认预览，可编辑内容保留作者原文。草稿省略 `statementSlug` 时，预览和首次发布优先从英文题名生成仓名短句，然后尝试使用符合仓名规则的原题名。
+
 草稿和元数据修订用 `tags` 数组登记标签。每项含稳定键、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。
 
 题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。

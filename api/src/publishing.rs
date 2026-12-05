@@ -384,6 +384,15 @@ fn normalize_metadata(
 }
 
 impl Content {
+    fn statement_slug(&self) -> Option<String> {
+        self.statement_slug.clone().or_else(|| {
+            self.translations
+                .get(&LOCALES.default_locale)
+                .and_then(|text| problem_ids::default_slug(&text.title))
+                .or_else(|| problem_ids::default_slug(&self.title))
+        })
+    }
+
     fn normalized(mut self, saved_tags: &[Tag]) -> Result<Self> {
         normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
         self.tags = Some(normalize_tags(
@@ -479,9 +488,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     let mut content = content(&row)?;
     let preview = if row.get_str("stage").ok() == Some("draft") {
-        if content.statement_slug.is_none() {
-            content.statement_slug = problem_ids::default_slug(&content.title);
-        }
+        content.statement_slug = content.statement_slug();
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
         content
             .statement_slug
@@ -778,10 +785,7 @@ async fn publish(
         return Err(REVISION_CONFLICT);
     }
     let content = content(&row)?;
-    let slug = content
-        .statement_slug
-        .clone()
-        .or_else(|| problem_ids::default_slug(&content.title));
+    let slug = content.statement_slug();
     let frozen = content.frozen()?;
     let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
     if !problem_ids::valid_slug(&slug) {
