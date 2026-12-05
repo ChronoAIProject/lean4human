@@ -1584,9 +1584,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "meteroid-utoipa"
-version = "5.6.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e8d76067a4fda8a1df5c527a281b33ff59a367c1aa15448f2cdf9f0613ffc0f"
+checksum = "cff5ab02c11ecbe358f930bfc92f64533b7dc3f5c4b83d83dbd0fbd5ec31c436"
 dependencies = [
  "indexmap",
  "meteroid-utoipa-gen",
@@ -1596,14 +1596,14 @@ dependencies = [
 
 [[package]]
 name = "meteroid-utoipa-gen"
-version = "5.6.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88cf5adc2ea4747f2c5679a663bd2a9284c783abe51dec1cfb6c976d34dd90e2"
+checksum = "51f2159e69bafe7ed722a59ed5f42eed85dbcc91c908aee470ba7207e30c3dc2"
 dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]

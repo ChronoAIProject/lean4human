@@ -154,6 +154,29 @@ async fn nyxid_discovery_describes_proxy_calls() {
         200,
     )
     .await;
+    let conditions = full["components"]["schemas"]["ProxyCondition"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let exact = conditions
+        .iter()
+        .find(|schema| schema["properties"]["claim"].is_object())
+        .unwrap();
+    assert_eq!(exact["additionalProperties"], false);
+    assert!(conditions
+        .iter()
+        .any(|schema| schema["$ref"] == "#/components/schemas/ClaimAlternatives"));
+    let alternatives = &full["components"]["schemas"]["ClaimAlternatives"];
+    assert_eq!(alternatives["minProperties"], 1, "{alternatives}");
+    assert!(alternatives.get("maxProperties").is_none());
+    assert!(alternatives.get("required").is_none());
+    assert_eq!(alternatives["additionalProperties"], false);
+    let properties = alternatives["properties"].as_object().unwrap();
+    assert_eq!(properties.len(), 3);
+    for field in ["roles", "groups", "permissions"] {
+        assert_eq!(properties[field]["type"], "array");
+        assert_eq!(properties[field]["items"]["type"], "string");
+        assert_eq!(properties[field]["minItems"], 1);
+    }
     let options = format!("{policy}/claim-options");
     assert!(paths.get(&options).is_none());
     assert_eq!(
