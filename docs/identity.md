@@ -68,6 +68,25 @@ These are example grants for real application operations. Organization administr
 | Operation-scoped Key | A connection configured to inject a delegation token rejects this Key in NyxID before the application sees the request. A signed identity alone cannot prove the current write role at the publishing endpoint. |
 | Deployment job | Image updates operate on chrono-cd. That service's deployment grant confers no catalog draft or publishing rights. |
 
+### Default access by caller
+
+Use this deployment's organization as the target. Published problems and draft administration have separate rules. An allowed operation still depends on its resource, visibility and current revision. Keys also require the NyxID service grant and credentials for that operation.
+
+| Caller in the target organization and channel | Public problems | Internal threads | Drafts, publication and proof review (code defaults) | Edit site policy |
+| --- | --- | --- | --- | --- |
+| Anonymous visitor | Read | Denied | Denied | Denied |
+| Signed-in nonmember, including an administrator elsewhere | Read; a browser may vote on unresolved problems | Denied | Denied | Denied |
+| Nonmember's personal Key | Read | Denied | Denied | Denied |
+| Target viewer, browser or personal Key | Read | Read | Denied by default | Denied |
+| Target member, browser or personal Key | Read | Read, reply and by default create internal threads | Denied by default | Denied |
+| Target admin, browser | Read | Read, reply and manage | Allowed by default | Allowed |
+| Target admin's personal Key | Read | Read, reply and edit as permitted; deletion needs a browser | Allowed by default, subject to Agent conditions | Denied |
+| Ordinary Key owned by the target org | Read | Verified role applies; a matching org subject alone allows internal reading | A compatible credential must establish the live own-org admin role, then Agent conditions apply | Denied |
+| Ordinary Key owned by another org | Read | Denied without target org access | Denied without target org access | Denied |
+| Former target member, browser or personal Key | Read | Denied without a current role | Denied without a current role | Denied |
+
+The site can grant `problem.read` alone to a viewer or member. Editing, publishing and reviewing proofs require separate grants. Only a browser session for a current target org admin can edit site policy. An empty allowed-role list denies every role. An empty Agent condition retains the role and resource checks. Internal thread creation also enforces its resource rule: a viewer cannot start an internal thread even if included in the action policy.
+
 [Publishing handlers](../api/src/publishing.rs) · [Proof review and replay](../api/src/proofs.rs) · [API discovery](../api/README.md)
 
 ## Connect Nyx Assistant for text or voice
