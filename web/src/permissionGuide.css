@@ -1,6 +1,6 @@
-.permission-guide { margin-block-start: 2.5rem; scroll-margin-block-start: 5rem; line-height: 1.5; }
+.permission-guide { margin-block-start: 2.5rem; line-height: 1.5; }
 .permission-guide header { padding-block-end: .9rem; border-bottom: 1px solid var(--line); }
-.permission-guide h2 { margin: 0; font-size: 1.45rem; }
+.permission-guide h2 { scroll-margin-block-start: 5rem; margin: 0; font-size: 1.45rem; }
 .permission-guide h3 { margin: 0 0 .8rem; font-size: 1.05rem; }
 .permission-guide header p, .permission-guide dd, .permission-guide li p { margin: .3rem 0 0; }
 .permission-guide header p, .guide-examples p, .guide-claims dd { color: var(--muted); }

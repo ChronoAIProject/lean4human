@@ -46,7 +46,9 @@ function Application() {
   const account = useBrowserAccount(accountMenuOpen || page === 'account')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
   const atService = page === 'account' && location.hash === '#registration-heading'
-  const destination = atService ? 'registration' : page
+  const anchorHeading = atService ? 'registration-heading'
+    : page === 'admin' && location.hash === '#permission-guide' ? 'permission-guide' : null
+  const destination = anchorHeading ?? page
   const previousDestination = useRef(destination)
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
@@ -77,8 +79,8 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (atService && showService) {
-      const heading = document.getElementById('registration-heading')
+    if (anchorHeading && (!atService || showService)) {
+      const heading = document.getElementById(anchorHeading)
       heading?.focus({ preventScroll: true })
       heading?.scrollIntoView({ block: 'start' })
     } else if (previousDestination.current !== destination && page === 'account' && !location.hash) {
@@ -87,7 +89,7 @@ function Application() {
       document.getElementById('permissions-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
-  }, [page, destination, atService, showService, locale])
+  }, [page, destination, anchorHeading, atService, showService, locale])
 
   useEffect(() => {
     const request = new AbortController()
@@ -155,7 +157,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
-      : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
+      : page === 'admin' ? <PermissionsPage locale={locale} account={account} guideFirst={anchorHeading === 'permission-guide'} />
       : <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
     <footer className="footer"><span>Lean4Human</span><a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} /></a></footer>

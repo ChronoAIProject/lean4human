@@ -12,8 +12,8 @@ function Branches({ items }: { items: ReactNode[] }) {
 
 export function PermissionGuide({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'permissionGuide')
-  return <section id="permission-guide" className="permission-guide" aria-labelledby="guide-heading">
-    <header><h2 id="guide-heading" tabIndex={-1}>{copy.title}</h2>
+  return <section className="permission-guide" aria-labelledby="permission-guide">
+    <header><h2 id="permission-guide" tabIndex={-1}>{copy.title}</h2>
       <p>{copy.example} · <strong>{copy.exampleAction}</strong></p></header>
     <div className="guide-paths">
       <section><h3>{copy.configure}</h3>
