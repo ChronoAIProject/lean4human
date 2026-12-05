@@ -10,7 +10,7 @@ pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-templat
 pub(crate) const PROOF_GATE_CONTEXT: &str = "Lean4Human proof-only merge";
 const PROOF_RULESET: &str = "Lean4Human proof-only main";
 const PROOF_UPDATE_RULESET: &str = "Lean4Human App-only topic merges";
-const WORKFLOW_EVENT: &str = "workflow_run";
+const HOOK_EVENTS: [&str; 2] = ["workflow_run", "pull_request"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub struct GitHub {
@@ -63,7 +63,6 @@ pub enum FailureCode {
     TargetPropositionMismatch,
     ProofRulesetUnavailable,
     ProofRulesetConflict,
-    ProofMergeUnconfirmed,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -97,10 +96,6 @@ impl Failure {
 
     pub(crate) fn is_transport_unavailable(&self) -> bool {
         self.transport_unavailable
-    }
-
-    pub(crate) fn proof_merge_unconfirmed(&self) -> bool {
-        self.code == FailureCode::ProofMergeUnconfirmed
     }
 
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
@@ -202,10 +197,18 @@ struct Hook {
 
 impl Hook {
     fn matches(&self, url: &Url) -> bool {
+        self.managed(url) && self.events.len() == HOOK_EVENTS.len()
+    }
+
+    fn managed(&self, url: &Url) -> bool {
         self.id != 0
             && self.name == "web"
             && self.active
-            && self.events == [WORKFLOW_EVENT]
+            && (self.events == ["workflow_run"]
+                || (self.events.len() == HOOK_EVENTS.len()
+                    && HOOK_EVENTS
+                        .iter()
+                        .all(|event| self.events.iter().any(|value| value == event))))
             && self.config.matches(url)
     }
 }
@@ -327,6 +330,36 @@ impl ProofAccess<'_> {
             .bearer_auth(&self.token)
     }
 
+    pub(crate) async fn close_pull(
+        &self,
+        installation: &str,
+        repository: u64,
+        slug: &str,
+        number: u64,
+    ) -> Result<(), Failure> {
+        let error = FailureCode::RepositoryUnavailable;
+        let token = self
+            .github
+            .repository_token(installation, repository, json!({"pull_requests":"write"}))
+            .await?;
+        let pull: Value = read(
+            self.github
+                .request(Method::PATCH, &format!("repos/{slug}/pulls/{number}"))
+                .bearer_auth(token)
+                .json(&json!({"state":"closed"})),
+            StatusCode::OK,
+            error,
+        )
+        .await?;
+        if pull["number"] != number
+            || pull["base"]["repo"]["id"] != repository
+            || pull["state"] != "closed"
+        {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn proof_status(
         &self,
         installation: &str,
@@ -357,7 +390,7 @@ impl ProofAccess<'_> {
             })
     }
 
-    pub(crate) async fn guarded_merge(
+    pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
         repository: u64,
@@ -365,7 +398,7 @@ impl ProofAccess<'_> {
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
-    ) -> Result<Response, Failure> {
+    ) -> Result<reqwest::RequestBuilder, Failure> {
         let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
         let unavailable = FailureCode::ProofRulesetUnavailable;
@@ -417,15 +450,11 @@ impl ProofAccess<'_> {
         {
             return Err(conflict.into());
         }
-        self.github
+        Ok(self
+            .github
             .request(Method::PUT, &format!("{pull_path}/merge"))
             .bearer_auth(token)
-            .json(&json!({"sha": head, "merge_method": "merge"}))
-            .send()
-            .await
-            .map_err(|error| {
-                Failure::from(FailureCode::ProofMergeUnconfirmed).with_transport_error(error)
-            })
+            .json(&json!({"sha": head, "merge_method": "merge"})))
     }
 
     async fn check_merge_rules(
@@ -674,6 +703,64 @@ impl GitHub {
             github: self,
             token,
         })
+    }
+
+    /// Upgrade only the registered portal hook on the repository covered by this token.
+    pub(super) async fn ensure_proof_hook_events(
+        &self,
+        verified: &super::VerifiedRepository,
+        hook_id: &str,
+        intent: &super::Intent,
+    ) -> Result<(), Failure> {
+        let conflict = FailureCode::WorkflowHookConflict;
+        let repository = verified.id.parse::<u64>().map_err(|_| conflict)?;
+        let id = hook_id
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or(conflict)?;
+        let settings = self
+            .workflow_hook
+            .as_ref()
+            .ok_or(FailureCode::WorkflowHookNotConfigured)?;
+        let expected_url = super::Attempt::hook_url(settings, intent)?;
+        let repo_url = crate::problems::repository_url(&verified.url).ok_or(conflict)?;
+        let slug = repo_url.path().trim_start_matches('/');
+        if slug.split_once('/').map(|(owner, _)| owner) != Some(ORGANIZATION) {
+            return Err(conflict.into());
+        }
+        let path = format!("repos/{slug}/hooks/{id}");
+        let token = self
+            .repository_token(
+                &verified.installation_id,
+                repository,
+                json!({"repository_hooks":"write"}),
+            )
+            .await?;
+        let hook: Hook = read(
+            self.request(Method::GET, &path).bearer_auth(&token),
+            StatusCode::OK,
+            FailureCode::WorkflowHookUnavailable,
+        )
+        .await?;
+        if hook.id != id || !hook.managed(&expected_url) {
+            return Err(conflict.into());
+        }
+        if hook.matches(&expected_url) {
+            return Ok(());
+        }
+        let updated: Hook = read(
+            self.request(Method::PATCH, &path)
+                .bearer_auth(&token)
+                .json(&json!({"add_events":["pull_request"]})),
+            StatusCode::OK,
+            FailureCode::WorkflowHookUnconfirmed,
+        )
+        .await?;
+        if updated.id != id || !updated.matches(&expected_url) {
+            return Err(conflict.into());
+        }
+        Ok(())
     }
 
     pub(super) async fn ensure_proof_ruleset(
@@ -1160,7 +1247,7 @@ impl Session<'_> {
             .await?;
             for hook in &hooks {
                 if hook.config.url.as_deref() == Some(url.as_str()) {
-                    if existing.is_some() || !hook.matches(url) {
+                    if existing.is_some() || !hook.managed(url) {
                         return Err(FailureCode::WorkflowHookConflict.into());
                     }
                     existing = Some(hook.id);
@@ -1174,17 +1261,17 @@ impl Session<'_> {
         let error = FailureCode::WorkflowHookUnconfirmed;
         if let Some(id) = existing {
             // GitHub masks the secret on read. Reapply it only to this publication's hook.
-            let config: HookConfig = read(
+            let hook: Hook = read(
                 self.reader
                     .github
-                    .request(Method::PATCH, &format!("{path}/{id}/config"))
+                    .request(Method::PATCH, &format!("{path}/{id}"))
                     .bearer_auth(&token.token)
-                    .json(&serde_json::json!({"secret": settings.secret})),
+                    .json(&json!({"events": HOOK_EVENTS,"config":{"secret": settings.secret}})),
                 StatusCode::OK,
                 error,
             )
             .await?;
-            return if config.matches(url) {
+            return if hook.id == id && hook.matches(url) {
                 Ok(id)
             } else {
                 Err(FailureCode::WorkflowHookConflict.into())
@@ -1199,7 +1286,7 @@ impl Session<'_> {
                 .request(Method::POST, &path)
                 .bearer_auth(&token.token)
                 .json(&serde_json::json!({
-                    "name": "web", "active": true, "events": [WORKFLOW_EVENT],
+                    "name": "web", "active": true, "events": HOOK_EVENTS,
                     "config": {
                         "url": url.as_str(), "content_type": "json", "insecure_ssl": "0",
                         "secret": settings.secret

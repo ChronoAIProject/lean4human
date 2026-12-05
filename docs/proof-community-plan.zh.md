@@ -35,7 +35,7 @@
 1. **冻结本次发布输入。** 服务端从会话取得管理员身份，实时核对配置的 NyxID 组织和 `admin` 角色。以草稿 ID 和版本作为发布幂等键，原子分配并绑定题号，保存发布人、原文、Lean 输入和模板版本。相同草稿的双击或两个并发请求均返回同一条发布记录。
 2. **生成组织仓库。** API 用 App 私钥签发 JWT，换取指定安装的短期 token，再调用 `POST /repos/the-omega-institute/lean4human-prover-template/generate`。目标 `owner=lean4human`，仓名使用完整题号，公开，仅复制默认分支。记录 GitHub 返回的数字 repository ID、仓库地址和初始提交。该接口按模板当前默认分支生成，无法传入提交 SHA。比对新仓初始文件树与选定模板版本，确认使用的模板内容。 [模板生成 API](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
 3. **把这个仓变成这道题。** 使用模板约定的初始化入口写入题号和发布输入，模板在固定 Lean 环境中检查目标为合法的封闭 `Prop`，生成待证基线。站点记录目标 ID、摘要、基线 SHA、目标文件和证明入口。题目页从该固定版本展示正式陈述。初始化完成和数学证明通过有各自的结果。
-4. **开放参与。** 准入时，门户读回固定目标及 `main` 上生效的保护规则，再将题目以「待证明」展示在题库。规则要求 PR 和门户 App 签发的 `Lean4Human proof-only merge` 状态。贡献者从 fork 提交 `lean/proofs/<id>/Solution.lean` 及 `lean/proofs/<id>/Modules/` 下所需的 Lean 辅助文件。 [题仓准入与合入规则](../api/proofs.md#stock-proof-receipts-and-protected-main)
+4. **开放参与。** 准入时，门户读回固定目标及 `main` 上生效的保护规则，再将题目以「待证明」展示在题库。规则要求 PR 和门户 App 签发的 `Lean4Human proof-only merge` 状态。贡献者从 fork 提交 `lean/proofs/<id>/Solution.lean` 及 `lean/proofs/<id>/Modules/` 下所需的 Lean 辅助文件。App 自动合入通过可信 CI 且仍可合并的证明或否证。首证落地后，首证作者或拥有该题仓写权限的用户可以继续提交更新，每个 PR 均须通过 CI。其他作者指向 `main` 的在途、新开和重开 PR 会被自动关闭。[题仓准入与合入规则](../api/proofs.md#stock-proof-receipts-and-protected-main)
 5. **从已完成的步骤恢复。** 发布阶段和 GitHub 返回的对象 ID 随步骤落库。安装权限不足、Lean 类型错误时，后台列出失败步骤及可修正项。生成请求超时先按确定仓名和发布记录核对远端归属、来源与结果。证据清楚就接着初始化，结果未知则保留原请求待核对。遇到已有同名仓且无法证明归属时暂停该题，避免覆盖。初始化中断仍使用原题号和原仓。
 
 ## GitHub 绑定与贡献归属
@@ -55,7 +55,7 @@
 | 验证结论 | 题仓受保护基线的标准工作流及原始制品 | 核对运行、验证环境、`plan.json`、`proof-output/receipt.json` 和 `proof-output/kernel.log`。数学回执中证明 P 对应 `proved`，证明 ¬P 对应 `disproved`。普通构建成功、跳过检查或另一命题的回执均不满足条件。门户核验后，App 为符合条件的当前待合并提交签发必需状态。 |
 | 贡献来自谁 | 运行关联的 PR、题目仓中的 PR 对象和 GitHub 作者 ID | 将署名关联到该次运行对应的 PR。若作者关联暂缺，先展示已验证的证明，取得身份后补上署名。 |
 
-发布时，门户在已核验的题目仓配置启用的 `workflow_run` webhook，向生产站点的 `/api/github/webhook` 投递签名事件。API 对 `action=completed` 校验请求体签名，并按仓库 ID 找到登记的安装与固定目标。事件如果带有安装 ID，也须与登记一致。API 持久保存运行及尝试编号，供回执处理读取原始运行。PR 开放期间即可处理。漏收事件可按运行标识重放同一处理流程。[GitHub webhook 事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [验证 webhook 签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+发布时，门户在已核验的题目仓配置订阅 `workflow_run` 和 `pull_request` 事件的 webhook，向生产站点的 `/api/github/webhook` 投递签名事件。API 对 `action=completed` 校验请求体签名，并按仓库 ID 找到登记的安装与固定目标。事件如果带有安装 ID，也须与登记一致。API 持久保存运行及尝试编号，供回执处理读取原始运行。PR 开放期间即可处理。漏收事件可按运行标识重放同一处理流程。[GitHub webhook 事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads) · [验证 webhook 签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 按题目仓 ID、目标摘要和证明提交 SHA 唯一保存已验证的证明，记录可信运行、验证时间及必要回执字段。读者可区分证明 P 与证明 ¬P 的记录，并打开对应的提交和运行。同一提交的重复通知或重跑只计一次。若多个 PR 引用同一份证明，可分别关联 PR，题目页按提交展示一次。账户页按已关联的 GitHub 作者展示贡献。
 
@@ -69,7 +69,7 @@
 | 发布 API | 在 `/api/v1/admin/problems` 下创建及修订草稿，针对固定草稿版本发起发布、读取进度、恢复失败步骤。所有写入复用现有会话、来源及角色检查。 | 管理员。 |
 | 账号与事件 API | 在现有账户页增加 GitHub 绑定、回调、解绑和我的贡献。`POST /api/github/webhook` 接收逐仓签名事件。 | GitHub 用户授权、题目仓、参与者。 |
 
-建仓使用安装令牌的 `Repository creation: write` 和 `Contents: read`。配置逐仓 webhook 时另签只限该仓且授予 `Webhooks: write` 的安装令牌。初始化需要目标仓内容写权限。读取 PR、工作流或检查用各自的读权限。App 用 `Administration: write` 配置题仓规则，用 `Commit statuses: write` 签发合入状态。App 按操作收窄签发的令牌。用户绑定只走现有 App 的用户授权流程。题目仓的证明作业使用工作流自己的权限。[GitHub App 权限表](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)
+建仓使用安装令牌的 `Repository creation: write` 和 `Contents: read`。配置逐仓 webhook 时另签只限该仓且授予 `Webhooks: write` 的安装令牌。初始化需要目标仓内容写权限。读取 PR、工作流或检查用各自的读权限。App 用 `Administration: write` 配置题仓规则，用 `Commit statuses: write` 签发合入状态，用 `Contents: write` 合并已通过的 PR。关闭不符合作者条件的 PR 时，仅为该题仓申请 `Pull requests: write` 令牌。App 按操作收窄签发的令牌。用户绑定只走现有 App 的用户授权流程。题目仓的证明作业使用工作流自己的权限。[GitHub App 权限表](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)
 
 ## 实施顺序与验收
 

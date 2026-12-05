@@ -9,7 +9,7 @@
 门户保存已发布目标的已验证证明提交，并提供原始 CI 运行次数和 PR 链接。
 
 - GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。门户保存证明完成事件后即可确认收件，随后读取凭据核验。服务重启后自动继续处理未完成的核验，发布管理员也可重放原运行次数。门户核对独立工作流的固定版本、原 PR 和提交、已发布的目标与环境、回执与原始内核日志后，固定命题 P 最初显示「待证明」。可信 CI 验证 P 后显示「已证明」，验证 ¬P 后显示「已否证」。首次确认的终态适用于题库、详情和证明历史；后续失败、关闭 PR 与重复投递均保留已确认的结论。
-- 首个有可信 Lean 回执且已合入受保护 `main` 的证明 PR，以作者的 GitHub 数字 ID 确定题仓维护者。App 对实际候选提交核验原始 Lean 回执并签发必需状态。首证合入后，只有维护者的候选可以获得放行。尚未合入的 PR 无法建立归属。合入证据缺失时，归属保持待确认。[题仓归属路线图](https://github.com/the-omega-institute/lean4human/issues/79)
+- App 核验 Lean CI 回执、当前基线、PR 提交及待合并的文件树后，自动合入符合条件的证明或否证 PR。首个合入受保护 `main` 的有效证明或否证确定首证作者，以其 GitHub 数字 ID 为准。此后，首证作者或对题仓有 `write`、`maintain`、`admin` 权限的用户可以提交更新，每次仍须通过相同的 CI。App 关闭其他作者指向 `main` 的在途、新开和重开 PR。归属或权限无法核实时，保留 PR 并暂停合并。[独占证明规则 #133](https://github.com/the-omega-institute/lean4human/issues/133)
 - 门户可在收到签名的运行中事件后，趁 GitHub 仍指向该次运行，在收件箱保存固定工作流来源。如果第一次成功的通知晚于重跑失败，门户可用保存的原始来源核验第一次运行。来源缺失或不一致时保留待核验状态。
 - 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
 - 以 PR 作者的 GitHub 数字 ID 补充署名，并匹配当前账户绑定。
@@ -111,7 +111,7 @@
 - 建仓前核对安装覆盖新仓并授予 Repository creation 写入及 Contents 读取，令牌限定为这两项及 Metadata 读取。核对源仓是公开模板，保存模板默认分支的提交和树及本次创建标识。
 - 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。
 - 核对初始提交的树与模板树一致后，保存初始提交及十进制字符串形式的仓库 ID 和 App 安装 ID。模板的固定目标验证通过前，题目保留供应中状态。[需求 #6](https://github.com/the-omega-institute/lean4human/issues/6)
-- 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置启用的 JSON `workflow_run` webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
+- 交给目标初始化前，使用仅限已核验仓库 ID 且授予 Webhooks 写入的令牌，在该仓配置订阅 `workflow_run` 和 `pull_request` 事件的 JSON webhook。向 HTTPS 门户的 `/api/github/webhook` 投递仓库密钥签名的事件。保存 webhook ID，响应不明时按原发布标识恢复该 webhook，保留其他 webhook。公开证明状态以核验后的 `proved` 回执为准。[需求 #9](https://github.com/the-omega-institute/lean4human/issues/9)
 - 仓库和 webhook 核验后，在同一个 GitHub 提交中改绑空的 Mathesis 登记表和两个 harness 应答文件，写入冻结的准备文件，并将命题放到仓库 README 开头，并在目标仓的 FILEMAP 中登记新增文件。经核验的模板树没有 FILEMAP 时可直接发布。仅为已核验的仓库 ID 申请 Contents 写入权限，按已检查的分支提交核对后写入。恢复时核对原仓及其分支，尚无就绪目标的工作区可补齐发布文件和登记，保留已有文件、登记内容及已保存的准备链接。
 - 空登记表、准备中的目标或尚缺匹配默认分支演绎证据的目标留在公开题库之外。仅采纳单一已准入的开放命题，且 `Target.lean` 与由冻结格式和文本生成的 Lean 文件逐字节相同。核验原始来源和审核材料、维护者 PR 和固定 Mathesis 演绎记录属于同一仓库及基线，再原子保存目标和 `ready` 状态。
 

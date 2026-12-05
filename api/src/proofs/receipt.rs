@@ -61,6 +61,9 @@ pub(super) fn retryable(reason: &str) -> bool {
             | "artifact_unavailable"
             | "main_activity_pending"
             | "merge_candidate_pending"
+            | "proof_merge_in_progress"
+            | "proof_merge_outcome_unknown"
+            | "proof_merge_checks_pending"
     )
 }
 
@@ -139,10 +142,59 @@ struct PullRef {
 }
 
 #[derive(Deserialize)]
+struct PullAuthor {
+    id: u64,
+    login: Option<String>,
+}
+
+impl PullAuthor {
+    async fn can_update(
+        &self,
+        access: &ProofAccess<'_>,
+        slug: &str,
+        owner: &str,
+    ) -> Verification<bool> {
+        if self.id.to_string() == owner {
+            return Ok(true);
+        }
+        let login = self
+            .login
+            .as_deref()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'[' | b']')
+                    })
+            })
+            .ok_or("repository_permission_unverified")?;
+        let permission: Value = json(access.request(
+            Method::GET,
+            &format!("repos/{slug}/collaborators/{login}/permission"),
+        ))
+        .await
+        .map_err(|reason| {
+            if retryable(reason) {
+                reason
+            } else {
+                "repository_permission_unverified"
+            }
+        })?;
+        if permission["user"]["id"] != self.id {
+            return Err("repository_permission_unverified");
+        }
+        match permission["permission"].as_str() {
+            Some("write" | "maintain" | "admin") => Ok(true),
+            Some("none" | "read" | "triage") => Ok(false),
+            _ => Err("repository_permission_unverified"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct CanonicalPull {
     #[serde(flatten)]
     pull: RunPull,
-    user: GithubId,
+    user: PullAuthor,
     state: Option<String>,
     merged: Option<bool>,
     merge_commit_sha: Option<String>,
@@ -385,20 +437,8 @@ impl Attempt<'_> {
         }
         self.check_topic_source(access, run, identity).await?;
         let author_id = canonical.user.id.to_string();
-        if identity.base != self.registration.baseline_sha {
-            let inbox = app
-                .store
-                .proof_attempts()
-                .await
-                .map_err(|_| OWNER_UNVERIFIED)?;
-            if self
-                .repository_owner(access, inbox, &identity.base, policy_upgrade)
-                .await?
-                .is_some_and(|owner| owner != author_id)
-            {
-                return Err("repository_owner_required");
-            }
-        }
+        self.check_proof_author(app, access, &identity.base, policy_upgrade, &canonical.user)
+            .await?;
         Ok(TopicProof {
             pull_id: canonical.pull.id.to_string(),
             head_repository: run.head_repository.id.to_string(),
@@ -406,6 +446,34 @@ impl Attempt<'_> {
             author_id,
             base_sha: Some(identity.base.clone()),
         })
+    }
+
+    async fn check_proof_author(
+        &self,
+        app: &App,
+        access: &ProofAccess<'_>,
+        base: &str,
+        policy_upgrade: bool,
+        author: &PullAuthor,
+    ) -> Verification<()> {
+        if base == self.registration.baseline_sha {
+            return Ok(());
+        }
+        let inbox = app
+            .store
+            .proof_attempts()
+            .await
+            .map_err(|_| OWNER_UNVERIFIED)?;
+        if let Some(owner) = self
+            .registration
+            .repository_owner(access, self.slug, inbox, base, policy_upgrade)
+            .await?
+        {
+            if !author.can_update(access, self.slug, &owner).await? {
+                return Err("proof_author_or_write_access_required");
+            }
+        }
+        Ok(())
     }
 
     async fn check_policy_change(
@@ -477,7 +545,7 @@ impl Attempt<'_> {
                     ])
             ),
             raw_file(access, &prefix, PROOF_WORKFLOW, base),
-            self.protected_main(access),
+            protected_main(access, self.slug, self.repository),
         )?;
         check_main_activity(&activity, base, created)?;
         if hash(&workflow) != policy.proof_digest {
@@ -486,36 +554,22 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    async fn protected_main(&self, access: &ProofAccess<'_>) -> Verification<String> {
-        let prefix = format!("repos/{}", self.slug);
-        let (repo, main) = tokio::try_join!(
-            json::<Value>(access.request(Method::GET, &prefix)),
-            json::<Value>(access.request(Method::GET, &format!("{prefix}/branches/main"))),
-        )?;
-        if repo["id"] != self.repository
-            || repo["full_name"] != self.slug
-            || repo["default_branch"] != "main"
-            || repo["private"] != false
-            || main["name"] != "main"
-            || main["protected"] != true
-        {
-            return Err("topic_main_mismatch");
-        }
-        main["commit"]["sha"]
-            .as_str()
-            .filter(|value| sha(value))
-            .map(str::to_owned)
-            .ok_or("topic_main_mismatch")
-    }
-
     pub async fn publish_merge_status(
         &self,
+        app: &App,
         access: &ProofAccess<'_>,
         citation: &Document,
         previously_approved: Option<&str>,
     ) -> Verification<String> {
         let evidence = self.merge_evidence(citation)?;
-        let merge = self.current_merge_candidate(access, &evidence).await?;
+        let merge = self
+            .current_merge_candidate(
+                app,
+                access,
+                &evidence,
+                citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
+            )
+            .await?;
         if previously_approved == Some(merge.as_str()) {
             return Ok(merge);
         }
@@ -584,8 +638,10 @@ impl Attempt<'_> {
 
     pub(super) async fn current_merge_candidate(
         &self,
+        app: &App,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        policy_upgrade: bool,
     ) -> Verification<String> {
         let MergeEvidence {
             topic,
@@ -617,12 +673,16 @@ impl Attempt<'_> {
         {
             return Err("merge_head_behind_base");
         }
-        let (main, current) =
-            tokio::try_join!(self.protected_main(access), self.fetch_pull(access, number))?;
+        let (main, current) = tokio::try_join!(
+            protected_main(access, self.slug, self.repository),
+            self.fetch_pull(access, number)
+        )?;
         if main != base {
             return Err("topic_main_mismatch");
         }
         topic.check(&current, self, number, base, head)?;
+        self.check_proof_author(app, access, base, policy_upgrade, &current.user)
+            .await?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
         }
@@ -659,7 +719,7 @@ impl Attempt<'_> {
                 Method::GET,
                 &format!("{prefix}/git/commits/{}", evidence.head)
             )),
-            self.protected_main(access),
+            protected_main(access, self.slug, self.repository),
         )?;
         check_candidate(&commit, &head, &evidence.base, &evidence.head, landed)?;
         if main != landed {
@@ -677,67 +737,188 @@ impl Attempt<'_> {
         Ok(Some(landed.to_owned()))
     }
 
-    pub(super) async fn request_guarded_merge(
+    pub(super) async fn prepare_merge(
         &self,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
-    ) -> MergeRequest {
+    ) -> Verification<RequestBuilder> {
         let url = format!(
             "https://github.com/{}/actions/runs/{}/attempts/{}",
             self.slug, self.run, self.attempt
         );
-        let result = tokio::time::timeout(
-            Duration::from_secs(35),
-            access.guarded_merge(
+        access
+            .prepare_guarded_merge(
                 &self.registration.installation_id,
                 self.repository,
                 self.slug,
                 evidence.number,
                 (&evidence.base, &evidence.head),
                 &url,
-            ),
-        )
-        .await;
-        let response = match result {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) if !error.proof_merge_unconfirmed() => {
-                return MergeRequest::Rejected("proof_merge_provider_unavailable");
-            }
-            _ => return MergeRequest::Unknown,
-        };
-        match response.status() {
-            StatusCode::OK => {
-                if let Ok(bytes) = bounded(response, MAX_JSON).await {
-                    if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
-                        if result["merged"] == true {
-                            if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
-                                return MergeRequest::Reported(sha.to_owned());
-                            }
+            )
+            .await
+            .map_err(|error| {
+                if error.is_transport_unavailable()
+                    || error.http_status().is_some_and(temporary_status)
+                {
+                    "github_temporarily_unavailable"
+                } else {
+                    "proof_merge_provider_unavailable"
+                }
+            })
+    }
+}
+
+pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
+    let Ok(response) = request.send().await else {
+        return MergeRequest::Unknown;
+    };
+    match response.status() {
+        StatusCode::OK => {
+            if let Ok(bytes) = bounded(response, MAX_JSON).await {
+                if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
+                    if result["merged"] == true {
+                        if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
+                            return MergeRequest::Reported(sha.to_owned());
                         }
                     }
                 }
-                MergeRequest::Unknown
             }
-            StatusCode::BAD_REQUEST
-            | StatusCode::UNAUTHORIZED
-            | StatusCode::FORBIDDEN
-            | StatusCode::NOT_FOUND
-            | StatusCode::METHOD_NOT_ALLOWED
-            | StatusCode::CONFLICT
-            | StatusCode::UNPROCESSABLE_ENTITY => MergeRequest::Rejected("proof_merge_rejected"),
-            _ => MergeRequest::Unknown,
+            MergeRequest::Unknown
         }
+        StatusCode::METHOD_NOT_ALLOWED => MergeRequest::Rejected("proof_merge_checks_pending"),
+        StatusCode::BAD_REQUEST
+        | StatusCode::UNAUTHORIZED
+        | StatusCode::FORBIDDEN
+        | StatusCode::NOT_FOUND
+        | StatusCode::CONFLICT
+        | StatusCode::UNPROCESSABLE_ENTITY => MergeRequest::Rejected("proof_merge_rejected"),
+        _ => MergeRequest::Unknown,
     }
+}
 
-    async fn repository_owner(
+pub(super) async fn protected_main(
+    access: &ProofAccess<'_>,
+    slug: &str,
+    repository: u64,
+) -> Verification<String> {
+    let prefix = format!("repos/{slug}");
+    let (repo, main) = tokio::try_join!(
+        json::<Value>(access.request(Method::GET, &prefix)),
+        json::<Value>(access.request(Method::GET, &format!("{prefix}/branches/main"))),
+    )?;
+    if repo["id"] != repository
+        || repo["full_name"] != slug
+        || repo["default_branch"] != "main"
+        || repo["private"] != false
+        || main["name"] != "main"
+        || main["protected"] != true
+    {
+        return Err("topic_main_mismatch");
+    }
+    main["commit"]["sha"]
+        .as_str()
+        .filter(|value| sha(value))
+        .map(str::to_owned)
+        .ok_or("topic_main_mismatch")
+}
+
+impl Registration {
+    pub(super) async fn close_ineligible_pulls(
         &self,
         access: &ProofAccess<'_>,
+        slug: &str,
+        repository: u64,
+        owner: &str,
+        number: Option<u64>,
+    ) -> Verification<()> {
+        let path = format!("repos/{slug}/pulls");
+        let mut numbers = Vec::new();
+        if let Some(number) = number {
+            numbers.push(number);
+        } else {
+            // Finish pagination before closing anything so our writes cannot shift a page.
+            for page in 1_u64.. {
+                #[derive(Deserialize)]
+                struct Entry {
+                    number: u64,
+                }
+                let pulls: Vec<Entry> = json(
+                    access
+                        .request(Method::GET, &path)
+                        .query(&[
+                            ("state", "open"),
+                            ("base", "main"),
+                            ("sort", "created"),
+                            ("direction", "asc"),
+                        ])
+                        .query(&[("per_page", 100), ("page", page)]),
+                )
+                .await?;
+                let last = pulls.len() < 100;
+                numbers.extend(pulls.into_iter().map(|p| p.number));
+                if last {
+                    break;
+                }
+            }
+        }
+        let mut result = Ok(());
+        for number in numbers {
+            if let Err(error) = self
+                .close_ineligible_pull(access, repository, slug, number, owner)
+                .await
+            {
+                // One unavailable PR or permission lookup must not strand other contributors' PRs.
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    async fn close_ineligible_pull(
+        &self,
+        access: &ProofAccess<'_>,
+        repository: u64,
+        slug: &str,
+        number: u64,
+        owner: &str,
+    ) -> Verification<()> {
+        #[derive(Deserialize)]
+        struct OpenPull {
+            number: u64,
+            base: PullRef,
+            state: String,
+            user: PullAuthor,
+        }
+        let pull: OpenPull =
+            json(access.request(Method::GET, &format!("repos/{slug}/pulls/{number}"))).await?;
+        if pull.number != number || pull.base.repo.id != repository || pull.user.id == 0 {
+            return Err("canonical_pull_request_mismatch");
+        }
+        if pull.state == "open"
+            && pull.base.branch == "main"
+            && !pull.user.can_update(access, slug, owner).await?
+        {
+            access
+                .close_pull(&self.installation_id, repository, slug, number)
+                .await
+                .map_err(|_| "pull_closure_unconfirmed")?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn repository_owner(
+        &self,
+        access: &ProofAccess<'_>,
+        slug: &str,
         inbox: &Collection<Document>,
         base: &str,
         policy_upgrade: bool,
     ) -> Verification<Option<String>> {
-        let admission = self.registration.baseline_sha.as_str();
-        let prefix = format!("repos/{}", self.slug);
+        let admission = self.baseline_sha.as_str();
+        if base == admission {
+            return Ok(None);
+        }
+        let prefix = format!("repos/{slug}");
         let mut history = BTreeMap::new();
         let mut page = 1;
         loop {
@@ -784,9 +965,9 @@ impl Attempt<'_> {
                 return Err(OWNER_UNVERIFIED);
             }
             let owner = pull.user.id.to_string();
-            let mut proof = self.registration.proof_filter();
+            let mut proof = self.proof_filter();
             proof.extend(doc! {
-                "problemId": &self.registration.problem_id,
+                "problemId": &self.problem_id,
                 "verifiedReceipt.citation.proofSha": head,
                 "verifiedReceipt.citation.pullRequestNumber": pull.number.to_string(),
                 "verifiedReceipt.citation.author.githubId": &owner,
@@ -844,7 +1025,7 @@ impl Attempt<'_> {
         let mut matching = associated.into_iter().filter(|pull| {
             pull.number > 0
                 && pull.user.id > 0
-                && pull.base.repo.id == self.repository
+                && pull.base.repo.id.to_string() == self.repository_id
                 && pull.base.branch == "main"
                 && pull.merge_commit_sha.as_deref() == Some(merge)
                 && stamp(pull.merged_at.as_deref()).is_some()
@@ -857,7 +1038,9 @@ impl Attempt<'_> {
         }
         Ok(pull)
     }
+}
 
+impl Attempt<'_> {
     fn verify_source(&self, run: &Run, suite: &Suite, saved: &Document) -> Verification<bool> {
         let mut captured_source = None;
         if saved
