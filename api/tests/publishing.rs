@@ -59,6 +59,74 @@ fn agent_with_claims(subject: &str, delegation: Option<&str>, extra: Value) -> H
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inputs() {
+    use crate::publishing::migrate_tag_keys;
+    let app = mongo_app().await;
+    let records = app
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("proofProblems");
+    let frozen = doc! {"statement":"原式", "leanStatement":"def p : Prop := True"};
+    let raw = doc! {"_id":"raw", "revision":4_i64, "stage":"draft", "subjects":["算法","物理学","陌生主题"],
+    "translations":{"zh":{"title":"科学"}}, "frozen": &frozen};
+    let native = doc! {"_id":"native","stage":"draft","tags":[
+    {"key":"integration-pilot","category":"form","en":"Other","zh":"另一项"},
+    {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"},
+    {"key":"其他","category":"subject","en":"Example","zh":"其他"},
+    {"key":"别的","category":"subject","en":"Example","zh":"别的"}]};
+    records
+        .insert_many([raw, native, doc! {"_id":"empty","stage":"draft"}])
+        .await
+        .unwrap();
+    // Two application replicas can initialize the same collection together.
+    let (a, b) = tokio::join!(app.store.problems(), migrate_tag_keys(&records));
+    a.unwrap();
+    b.unwrap();
+    let raw = records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap();
+    let native = records
+        .find_one(doc! {"_id":"native"})
+        .await
+        .unwrap()
+        .unwrap();
+    let tags = |row: &mongodb::bson::Document| -> Vec<crate::tags::Tag> {
+        mongodb::bson::deserialize_from_bson(row["tags"].clone()).unwrap()
+    };
+    let raw_tags = tags(&raw);
+    assert_eq!(raw_tags[0].key, "algorithms");
+    assert_eq!(raw_tags[0].en, "Algorithms");
+    assert_eq!(raw_tags[1].key, "physics");
+    assert!(raw_tags[2].key.starts_with("legacy-"));
+    assert_eq!(raw_tags[2].zh, "陌生主题");
+    assert_eq!(raw.get_document("frozen").unwrap(), &frozen);
+    assert_eq!(raw.get_i64("revision").unwrap(), 4);
+    assert_eq!(raw.get_array("tagKeyAliases").unwrap().len(), 3);
+    let native_tags = tags(&native);
+    assert_ne!(native_tags[0].key, native_tags[1].key);
+    assert_ne!(native_tags[2].key, native_tags[3].key);
+    assert_eq!(native.get_array("tagKeyAliases").unwrap().len(), 3);
+    assert!(records
+        .find_one(doc! {"_id":"empty","tags":[]})
+        .await
+        .unwrap()
+        .is_some());
+    migrate_tag_keys(&records).await.unwrap();
+    assert_eq!(
+        records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap(),
+        raw
+    );
+    assert_eq!(
+        records
+            .find_one(doc! {"_id":"native"})
+            .await
+            .unwrap()
+            .unwrap(),
+        native
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_draft() {
     let role = Arc::new(Mutex::new(Some("admin")));
     let routes = Router::new()
@@ -200,6 +268,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         json!({"key": "paper", "category": "source", "en": "Research paper", "zh": "研究论文"});
     for tags in [
         Value::Null,
+        json!([{"key":"算法","category":"subject","en":"Algorithms","zh":"算法"}]),
+        json!([{"key":"Paper Title","category":"source","en":"Paper","zh":"论文"}]),
         json!([{"key":"paper","category":"source","en":"Research paper"}]),
         json!([{"key":"paper","category":"source","en":" ","zh":"研究论文"}]),
         json!([{"key":"paper","category":"publication","en":"Paper","zh":"论文"}]),
@@ -241,7 +311,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(
         legacy_save["content"]["tags"],
         json!([
-            {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
+            {"key":"integration-pilot","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
         ])
     );
     let zh = expect(
@@ -428,7 +498,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
-    assert_eq!(reset["content"]["translations"], json!({}));
+    assert_eq!(
+        reset["content"]["translations"],
+        json!({"zh":{"subjects":[{"key":"Physics","label":"物理学"}]}})
+    );
     assert_eq!(reset["preview"]["subjects"], json!(["Physics", "数学"]));
     assert_eq!(
         reset["preview"]["references"],

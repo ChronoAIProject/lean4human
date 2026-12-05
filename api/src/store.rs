@@ -74,6 +74,7 @@ impl Store {
                         .build()
                 });
                 problems.create_indexes(indexes).await?;
+                publishing::migrate_tag_keys(&problems).await?;
                 Ok(problems)
             })
             .await
