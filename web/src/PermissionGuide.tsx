@@ -12,18 +12,19 @@ const viewer: MatrixAction[] = [...publicRead, 'internalRead']
 const member: MatrixAction[] = [...viewer, 'internalCreate']
 const admin: MatrixAction[] = [...member, 'draftRead', 'draftEdit', 'publish']
 const webAdmin: MatrixAction[] = [...admin, 'policyEdit']
-const roleExamples: { subject: string; web?: MatrixAction[]; key?: MatrixAction[] }[] = [
+const roleExamples: { subject: string; web?: MatrixAction[]; api?: MatrixAction[] }[] = [
   { subject: 'guest', web: publicRead },
-  { subject: 'outside', web: publicRead, key: publicRead },
-  { subject: 'otherAdmin', web: publicRead, key: publicRead },
-  { subject: 'viewer', web: viewer, key: viewer },
-  { subject: 'member', web: member, key: member },
-  { subject: 'admin', web: webAdmin, key: admin },
-  { subject: 'ownOrg', key: admin },
-  { subject: 'signedOrg', key: viewer },
-  { subject: 'otherOrg', key: publicRead },
-  { subject: 'demoted', web: member, key: member },
-  { subject: 'revoked', web: publicRead, key: publicRead },
+  { subject: 'outside', web: publicRead, api: publicRead },
+  { subject: 'otherAdmin', web: publicRead, api: publicRead },
+  { subject: 'viewer', web: viewer, api: viewer },
+  { subject: 'member', web: member, api: member },
+  { subject: 'admin', web: webAdmin, api: admin },
+  { subject: 'ownOrg', api: admin },
+  { subject: 'signedOrg', api: viewer },
+  { subject: 'otherOrg', api: publicRead },
+  { subject: 'orgServiceAccount', api: publicRead },
+  { subject: 'demoted', web: member, api: member },
+  { subject: 'revoked', web: publicRead, api: publicRead },
 ]
 
 function RoleMatrix({ copy }: { copy: Record<string, string> }) {
@@ -43,12 +44,13 @@ function RoleMatrix({ copy }: { copy: Record<string, string> }) {
     </label>
     <table className="role-matrix">
       <caption>{copy['matrix.action.' + action]}</caption>
-      <thead><tr><th scope="col">{copy.matrixSubject}</th><th scope="col">{copy.matrixBrowser}</th><th scope="col">Agent Key</th></tr></thead>
+      <thead><tr><th scope="col">{copy.matrixSubject}</th><th scope="col">{copy.matrixBrowser}</th><th scope="col">{copy.matrixAPI}</th></tr></thead>
       <tbody>{roleExamples.map(row => <tr key={row.subject}><th scope="row">{copy['matrix.subject.' + row.subject]}</th>
-        <td>{decision(row.web)}</td><td>{decision(row.key)}</td></tr>)}</tbody>
+        <td>{decision(row.web)}</td><td>{decision(row.api)}</td></tr>)}</tbody>
     </table>
     <p>{copy['matrix.note.' + action]}</p>
     <p>{copy.matrixKeys}</p>
+    <p>{copy.matrixSAObserved}</p>
   </section>
 }
 
@@ -115,11 +117,19 @@ Draft QA -----> problem.read
 Translation --> problem.edit
 Publish job --> problem.publish
 Proof replay -> proof.review
-Site deploy --> chrono-cd`}</pre>
+Site deploy --> chrono-cd
+
+Same private draft
+  +-- Org Key ---> 200
+  \`-- General SA -> 401`}</pre>
       <dl className="guide-results">{['indexer','qa','translation','scheduled','replay','deployment'].map(task => <div key={task}>
         <dt>{copy[task + 'Task']}</dt><dd>{copy[task + 'Access']}</dd>
       </div>)}</dl>
       <p>{copy.scopeAndDelegation}</p>
+      <dl className="guide-results">
+        <div><dt>{copy.workloadSATask}</dt><dd>{copy.workloadSAScope}</dd></div>
+        <div><dt>{copy.workloadSALifecycleTask}</dt><dd>{copy.workloadSALifecycle}</dd></div>
+      </dl>
     </section>
     <section className="guide-examples"><h3>{copy.compare}</h3>
       <dl className="guide-results">{['your','colleague','org','foreign','revoked'].map(kind => <div key={kind}>
