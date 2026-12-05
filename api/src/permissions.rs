@@ -1,5 +1,5 @@
 use super::*;
-use axum::http::{header::CACHE_CONTROL, Method};
+use axum::http::Method;
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 use mongodb::{
     bson::doc,
@@ -304,7 +304,7 @@ fn selectable(data: &Value, field: &str) -> Result<Vec<String>> {
     responses((status=200, description="Available signed-claim values for this administrator", body=ClaimOptions),
         (status=401, description="Sign in again"), (status=403, description="A current organization administrator is required"),
         (status=404, description="Unconfigured deployment"), (status=503, description="NyxID claim options unavailable")))]
-pub(super) async fn options(State(a): State<App>, h: HeaderMap) -> Result<Response> {
+pub(super) async fn options(State(a): State<App>, h: HeaderMap) -> Result<Json<ClaimOptions>> {
     let (org, actor) = administrator(&a, &h, &Method::GET).await?;
     let data = actor.introspect_browser_identity(&a).await?;
     let options = ClaimOptions {
@@ -314,7 +314,7 @@ pub(super) async fn options(State(a): State<App>, h: HeaderMap) -> Result<Respon
         groups: selectable(&data, "groups")?,
         permissions: selectable(&data, "permissions")?,
     };
-    Ok(([(CACHE_CONTROL, "private, no-store")], Json(options)).into_response())
+    Ok(Json(options))
 }
 
 /// Read effective role mappings for the deployment organization.

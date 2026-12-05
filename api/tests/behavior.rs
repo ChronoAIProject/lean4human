@@ -782,7 +782,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     assert_eq!(identity_calls.load(Ordering::SeqCst), 0);
     let (_, headers, selected) =
         call(&a, M::GET, options, administrator.clone(), Value::Null).await;
-    assert_eq!(headers["cache-control"], "private, no-store");
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(
         selected,
         json!({"subject":"alice","organizationId":"org","roles":["admin","editor"],
