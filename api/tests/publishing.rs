@@ -277,6 +277,96 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let mut unsafe_reference = fixture("Reference");
     unsafe_reference["references"][0]["url"] = json!("javascript:alert(1)");
     expect(&app, M::POST, PROBLEMS, &headers, unsafe_reference, 400).await;
+    for translations in [
+        json!({}),
+        json!({"en":{"subjects":[{"key":"范畴论","label":"Category theory"}]}}),
+        json!({"zh":{"subjects":[{"key":"范畴论","label":"范畴论"}]}}),
+    ] {
+        let rejected = expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &headers,
+            json!({"subjects":["范畴论"],"translations":translations}),
+            400,
+        )
+        .await;
+        assert_eq!(rejected["error"], "bilingual_subject_names_required");
+    }
+    for (subjects, en, zh, error) in [
+        (
+            json!(["一", "二"]),
+            json!([{"key":"一","label":"Field"}, {"key":"二","label":"Field"}]),
+            json!([{"key":"一","label":"甲"},{"key":"二","label":"乙"}]),
+            "duplicate_tag_key",
+        ),
+        (
+            json!(["专题一"]),
+            json!([{"key":"专题一","label":"A/B"}]),
+            json!([{"key":"专题一","label":"专题一"}]),
+            "explicit_tag_key_required",
+        ),
+    ] {
+        let result = expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &headers,
+            json!({"subjects":subjects,
+            "translations":{"en":{"subjects":en},"zh":{"subjects":zh}}}),
+            400,
+        )
+        .await;
+        assert_eq!(result["error"], error);
+    }
+    let bilingual = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &headers,
+        json!({
+            "subjects":["范畴论"],
+            "translations":{"en":{"subjects":[{"key":"范畴论","label":"Category theory"}]},
+                            "zh":{"subjects":[{"key":"范畴论","label":"范畴论"}]}}
+        }),
+        201,
+    )
+    .await;
+    let category_theory = json!([{"key":"category-theory","category":"subject","en":"Category theory","zh":"范畴论"}]);
+    assert_eq!(bilingual["content"]["tags"], category_theory);
+    let legacy_path = format!("{PROBLEMS}/{}", bilingual["id"].as_str().unwrap());
+    let saved = expect(
+        &app,
+        M::PUT,
+        &legacy_path,
+        &headers,
+        json!({
+            "revision":1,"content":{"subjects":["范畴论"]}
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(saved["content"]["tags"], category_theory);
+    let collection = app.store.problems().await.unwrap();
+    collection.update_one(doc!{"_id":ObjectId::parse_str(bilingual["id"].as_str().unwrap()).unwrap()},
+        doc!{"$unset":{"tags":"","tagKeyAliases":"","translations":""}, "$set":{"subjects":["一个已保存的旧主题"]}}
+    ).await.unwrap();
+    let preserved = expect(
+        &app,
+        M::PUT,
+        &legacy_path,
+        &headers,
+        json!({
+            "revision":2,"content":{"subjects":["一个已保存的旧主题"]}
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(preserved["content"]["tags"][0]["zh"], "一个已保存的旧主题");
+    assert!(preserved["content"]["tags"][0]["key"]
+        .as_str()
+        .unwrap()
+        .starts_with("legacy-"));
     let paper =
         json!({"key": "paper", "category": "source", "en": "Research paper", "zh": "研究论文"});
     for tags in [
@@ -368,8 +458,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     localized["statementSlug"] = json!("LocalizedProposition");
     localized["subjects"] = json!(["$数.学", "Physics", "Topology"]);
     localized["translations"] = json!({
-        "en": {"title": "Local proposition", "source": "English source", "subjects": [{"key": "$数.学", "label": "Mathematics"}]},
-        "zh": {"title": "局部命题中译名", "statement": "局部命题的陈述", "subjects": [{"key": "Physics", "label": "物理学"}]}
+        "en": {"title": "Local proposition", "source": "English source", "subjects": [{"key": "$数.学", "label": "Mathematical foundations"}, {"key":"Topology","label":"Topology"}]},
+        "zh": {"title": "局部命题中译名", "statement": "局部命题的陈述", "subjects": [{"key": "Physics", "label": "物理学"}, {"key":"Topology","label":"拓扑学"}, {"key":"$数.学","label":"数学基础"}]}
     });
     localized["references"][0]["translations"] = json!({
         "en": {"citation": "An example paper"},
@@ -483,8 +573,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             json!({
                 "title": if suffix.is_empty() { "Local proposition" } else { "局部命题中译名" }, "statement": expected_statement,
                 "source": "English source", "assumptions": localized["assumptions"],
-                "tags": ["Mathematics", physics, "Topology"],
-                "subjects": ["Mathematics", physics, "Topology"],
+                "tags": [if suffix.is_empty() { "Mathematical foundations" } else { "数学基础" }, physics, if suffix.is_empty() { "Topology" } else { "拓扑学" }],
+                "subjects": [if suffix.is_empty() { "Mathematical foundations" } else { "数学基础" }, physics, if suffix.is_empty() { "Topology" } else { "拓扑学" }],
                 "references": [
                     {"citation": "An example paper", "url": "https://arxiv.org/abs/2401.12345v2", "locator": locator},
                     shannon
@@ -555,9 +645,12 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
     assert_eq!(
         reset["content"]["translations"],
-        json!({"zh":{"subjects":[{"key":"Physics","label":"物理学"}]}})
+        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
     );
-    assert_eq!(reset["preview"]["subjects"], json!(["Physics", "数学"]));
+    assert_eq!(
+        reset["preview"]["subjects"],
+        json!(["Physics", "Mathematics"])
+    );
     assert_eq!(
         reset["preview"]["references"],
         reset["content"]["references"]
@@ -764,6 +857,25 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             .chars()
             .map(|suffix| format!("{}{suffix}", "学".repeat(63))),
     );
+    let field_names = [
+        ("Mechanics", "力学"),
+        ("Mathematical physics", "数学物理"),
+        ("Dynamics", "动力学"),
+        ("Statics", "静力学"),
+        ("Optics", "光学"),
+        ("Acoustics", "声学"),
+        ("Electromagnetism", "电磁学"),
+        ("Thermodynamics", "热力学"),
+        ("Relativity", "相对论"),
+        ("Fluid mechanics", "流体力学"),
+    ];
+    let legacy_labels = |english: bool| {
+        subject_names
+            .iter()
+            .zip(field_names)
+            .map(|(key, (en, zh))| json!({"key":key, "label": if english { en } else { zh }}))
+            .collect::<Vec<_>>()
+    };
     let edited = expect(
         &app,
         M::PATCH,
@@ -772,9 +884,9 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         json!({
             "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
             "translations": {
-                "en": {"assumptions": "Constant velocity"},
+                "en": {"assumptions": "Constant velocity", "subjects":legacy_labels(true)},
                 "zh": {"title": "位移", "statement": "位移可相加。", "source": "  ",
-                    "subjects": [{"key": "Mathematical Physics", "label": "数学物理"}]}
+                    "subjects": legacy_labels(false)}
             },
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4",
                 "translations": {"zh": {"locator": "定理四"}}}]

@@ -147,6 +147,8 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 草稿和元数据修订用 `tags` 数组登记标签。每项含小写英文稳定键（单词间可用短横线）、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。
 
+旧客户端仍可提交 `subjects`。新词要在 `translations.en.subjects` 和 `translations.zh.subjects` 各填写一个同键的 `{key, label}` 条目。英文名 Category theory 会生成键 `category-theory`。英文名无法生成唯一键时，使用 `tags` 显式填写英文键。题目已保存的词和「数学」等已有双语词可以直接复用。
+
 题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
 
 每条文献可单独填写译文，例如 `{"citation":"Motion","locator":"Chapter 2","translations":{"zh":{"citation":"运动","locator":"第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。

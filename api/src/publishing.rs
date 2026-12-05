@@ -355,6 +355,63 @@ fn complete_subject_labels(
     changed
 }
 
+// A new write has a publisher who can supply names. Historical backfill separately
+// preserves original text and identifiers when translations have never existed.
+fn register_new_subjects(
+    subjects: &[String],
+    translations: &Translations,
+    saved_tags: &[Tag],
+    aliases: &mut Vec<TagKeyAlias>,
+) -> Result<()> {
+    let mut keys = HashSet::new();
+    for subject in subjects {
+        let old = saved_key(subject, aliases);
+        if saved_tags.iter().any(|tag| tag.key == old)
+            || crate::tags::known_label(subject).is_some()
+        {
+            continue;
+        }
+        let label = |locale: &str| {
+            translations
+                .get(locale)?
+                .subjects
+                .iter()
+                .find(|entry| entry.key == *subject)
+                .map(|entry| entry.label.as_str())
+        };
+        let (Some(en), Some(_)) = (label("en"), label("zh")) else {
+            return Err(invalid("bilingual_subject_names_required"));
+        };
+        let key = en
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
+        if english_key(&key).as_deref() != Some(&key) {
+            return Err(invalid("explicit_tag_key_required"));
+        }
+        if !keys.insert(key.clone())
+            || saved_tags.iter().any(|tag| tag.key == key)
+            || (subject != &key && subjects.contains(&key))
+            || subjects.iter().any(|other| {
+                other != subject
+                    && crate::tags::known_label(other).is_some()
+                    && english_key(other).as_ref() == Some(&key)
+            })
+        {
+            return Err(invalid("duplicate_tag_key"));
+        }
+        if subject != &key {
+            aliases.push(TagKeyAlias {
+                category: crate::tags::TagCategory::Subject,
+                key,
+                alias: subject.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn normalize_tags(
     tags: Option<Vec<Tag>>,
     subjects: &mut Vec<String>,
@@ -386,6 +443,7 @@ fn normalize_tags(
         tags
     } else {
         normalize_translations(translations, subjects)?;
+        register_new_subjects(subjects, translations, saved_tags, aliases)?;
         let mut tags = tags_from_subjects(subjects, translations, saved_tags, aliases);
         tags.extend(
             saved_tags
@@ -472,6 +530,15 @@ impl Content {
                 .and_then(|text| problem_ids::default_slug(&text.title))
                 .or_else(|| problem_ids::default_slug(&self.title))
         })
+    }
+
+    fn take_saved_tags(&mut self, aliases: &mut Vec<TagKeyAlias>) -> Result<Vec<Tag>> {
+        let mut tags = self
+            .tags
+            .take()
+            .unwrap_or_else(|| tags_from_subjects(&self.subjects, &self.translations, &[], &[]));
+        assign_keys(&mut tags, aliases, true)?;
+        Ok(tags)
     }
 
     fn normalized(mut self, saved_tags: &[Tag], aliases: &mut Vec<TagKeyAlias>) -> Result<Self> {
@@ -587,10 +654,7 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
         loop {
             let mut state: Content = from_fields(&row, &["tags", "subjects", "translations"])?;
             let mut aliases = stored_aliases(&row)?;
-            let mut tags = state.tags.unwrap_or_else(|| {
-                tags_from_subjects(&state.subjects, &state.translations, &[], &[])
-            });
-            assign_keys(&mut tags, &mut aliases, true)?;
+            let tags = state.take_saved_tags(&mut aliases)?;
             let mut update = doc! {"tags": bson::serialize_to_bson(&tags).map_err(|_| BAD_DATA)?};
             if complete_subject_labels(&state.subjects, &mut state.translations, &tags, &aliases) {
                 // Only write the derived per-locale arrays; keep all unrelated BSON fields verbatim.
@@ -871,7 +935,7 @@ async fn save(
     let filter = draft_filter(id, input.revision)?;
     let saved = load(&a, id).await?;
     let mut aliases = stored_aliases(&saved)?;
-    let saved_tags = content(&saved)?.tags.unwrap_or_default();
+    let saved_tags = content(&saved)?.take_saved_tags(&mut aliases)?;
     let mut fields = document(&input.content.normalized(&saved_tags, &mut aliases)?)?;
     write_aliases(&mut fields, &aliases)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
@@ -907,6 +971,7 @@ async fn edit_metadata(
     let saved = load(&a, id).await?;
     let mut aliases = stored_aliases(&saved)?;
     let mut saved = content(&saved)?;
+    let saved_tags = saved.take_saved_tags(&mut aliases)?;
     // Retain other localized fields when the metadata patch omits translations.
     let mut translations = input.translations.take().unwrap_or_else(|| {
         for text in saved.translations.values_mut() {
@@ -919,7 +984,7 @@ async fn edit_metadata(
         input.tags.take(),
         subjects,
         &mut translations,
-        saved.tags.as_deref().unwrap_or_default(),
+        &saved_tags,
         &mut aliases,
     )?);
     input.translations = Some(translations);

@@ -36,6 +36,7 @@ pub(crate) struct Tag {
 
 // Bilingual fallbacks for the subjects already used in the public catalog.
 pub(crate) const LEGACY_LABELS: &[(&str, &str, TagCategory)] = &[
+    ("Mathematics", "数学", TagCategory::Subject),
     ("Computer science", "计算机科学", TagCategory::Subject),
     ("Algorithms", "算法", TagCategory::Subject),
     ("Physics", "物理学", TagCategory::Subject),
@@ -81,7 +82,7 @@ pub(crate) struct TagKeyAlias {
     pub alias: String,
 }
 
-fn known_label(key: &str) -> Option<&'static (&'static str, &'static str, TagCategory)> {
+pub(crate) fn known_label(key: &str) -> Option<&'static (&'static str, &'static str, TagCategory)> {
     LEGACY_LABELS.iter().find(|(en, zh, _)| {
         *en == key || *zh == key || en.to_ascii_lowercase().replace(' ', "-") == key
     })
