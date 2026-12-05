@@ -122,7 +122,25 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         .await
         .unwrap()
         .is_some());
-    assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
+    let rerun = migrate_tag_keys(&records).await.unwrap();
+    assert_eq!(rerun, 0);
+    // The original publisher's issue counter can outlive its last code reference.
+    app.store
+        .db
+        .create_collection("proofCounters")
+        .await
+        .unwrap();
+    let receipt = app
+        .store
+        .tag_migration_receipt(&records, rerun)
+        .await
+        .unwrap();
+    assert_eq!(receipt["updatedProblems"], 0);
+    assert_eq!(receipt["pendingProblems"], 0);
+    assert!(receipt["collections"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("proofCounters")));
     assert_eq!(
         records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap(),
         raw
