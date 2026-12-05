@@ -1651,7 +1651,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(
         detail["tags"][2],
         json!({
-            "key": "discrete-mathematics-abf053217a3837bb35ab5f3f9cca42fa7b8b2d8f31d2ba6623f2c660bb700c81", "category": "subject",
+            "key": "legacy-math-abf053217a3837bb35ab5f3f9cca42fa7b8b2d8f31d2ba6623f2c660bb700c81", "category": "subject",
             "en": "Discrete mathematics", "zh": "离散数学"
         })
     );
@@ -1867,7 +1867,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     assert_eq!(tags.len(), 5);
     assert_eq!(
         tags[0],
-        json!({"category":"form","key":"conjecture-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})
+        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})
     );
     assert!(tags.contains(
         &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点"})
