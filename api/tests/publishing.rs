@@ -501,6 +501,48 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         400,
     )
     .await;
+    // Imported documents can contain an empty localized field instead of omitting it.
+    app.store
+        .problems()
+        .await
+        .unwrap()
+        .update_one(
+            doc! {"_id": ObjectId::parse_str(missing["id"].as_str().unwrap()).unwrap()},
+            doc! {"$set": {"translations.zh.title": ""}},
+        )
+        .await
+        .unwrap();
+    for suffix in ["", "?locale=en", "?locale=zh"] {
+        let summaries = expect(
+            &app,
+            M::GET,
+            &format!("{PROBLEMS}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let title = summaries["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == missing["id"])
+            .unwrap()
+            .get("title")
+            .unwrap();
+        assert_eq!(title, "Local proposition");
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("{missing_path}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["preview"]["title"], *title);
+        assert_eq!(detail["content"]["title"], "局部命题");
+    }
     let reset = expect(
         &app,
         M::PUT,

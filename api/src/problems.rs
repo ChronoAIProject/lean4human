@@ -274,7 +274,10 @@ impl Browse {
 
 pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
     let paths: Vec<Bson> = display_locales(locale)
-        .map(|code| Bson::String(format!("$translations.{code}.{field}")))
+        .map(|code| {
+            let path = format!("$translations.{code}.{field}");
+            Bson::Document(doc! {"$cond": [{"$eq": [&path, ""]}, Bson::Null, &path]})
+        })
         .chain(std::iter::once(original.into()))
         .collect();
     doc! {"$ifNull": paths}.into()
