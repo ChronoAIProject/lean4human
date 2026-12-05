@@ -186,6 +186,17 @@ pub(crate) async fn mock_github(
         ("POST", "/app/installations/20/access_tokens") => {
             assert_app_jwt(&auth);
             let input = serde_json::from_slice::<Value>(&body).unwrap();
+            if input
+                == json!({"repository_ids":[id], "permissions":{
+                    "actions":"read","checks":"read","contents":"read","pull_requests":"read"
+                }})
+            {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-target-read-token"})),
+                )
+                    .into_response();
+            }
             if input["permissions"]["contents"] == "write" {
                 assert_eq!(
                     input,
@@ -449,7 +460,7 @@ pub(crate) async fn mock_github(
             assert_eq!(
                 input,
                 json!({
-                    "name": "web", "active": true, "events": ["workflow_run"],
+                    "name": "web", "active": true, "events": ["workflow_run", "pull_request"],
                     "config": {"url": format!("{PORTAL}/api/github/webhook?publication={publication}"),
                         "content_type": "json", "insecure_ssl": "0"}
                 })
@@ -468,14 +479,29 @@ pub(crate) async fn mock_github(
             }
             (StatusCode::CREATED, Json(input)).into_response()
         }
-        ("PATCH", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}/config") => {
+        ("GET", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}") => {
+            assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            Json(mock.hook.as_ref().unwrap().clone()).into_response()
+        }
+        ("PATCH", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
             let mut input: Value = serde_json::from_slice(&body).unwrap();
-            let secret = input.as_object_mut().unwrap().remove("secret");
+            if input == json!({"add_events":["pull_request"]}) {
+                let events = &mut mock.hook.as_mut().unwrap()["events"];
+                assert_eq!(*events, json!(["workflow_run"]));
+                *events = json!(["pull_request", "workflow_run"]);
+                mock.hook_patch_calls += 1;
+                return Json(mock.hook.clone().unwrap()).into_response();
+            }
+            let secret = input["config"].as_object_mut().unwrap().remove("secret");
             assert!(secret.as_ref().and_then(Value::as_str) == Some(HOOK_SECRET.as_str()));
-            assert_eq!(input, json!({}));
+            assert_eq!(
+                input,
+                json!({"events":["workflow_run","pull_request"],"config":{}})
+            );
+            mock.hook.as_mut().unwrap()["events"] = input["events"].clone();
             mock.hook_patch_calls += 1;
-            Json(mock.hook.as_ref().unwrap()["config"].clone()).into_response()
+            Json(mock.hook.clone().unwrap()).into_response()
         }
         _ => mock
             .target

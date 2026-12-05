@@ -368,7 +368,9 @@ impl TargetMock {
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {
-            "branches/main" => json!({"protected":!self.unprotected,"commit":{"sha":ADMITTED}}),
+            "branches/main" => {
+                json!({"name":"main","protected":!self.unprotected,"commit":{"sha":ADMITTED}})
+            }
             "actions/runs/502/attempts/1" => {
                 assert!(auth.is_empty());
                 json!({
@@ -747,5 +749,64 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         "https://github.com/lean4human/{NAME}/new/main?filename=lean%2Fproofs%2Fexample%2FSolution.lean"
     ));
     assert_eq!(fixture.mock.lock().await.target.mutations, 1);
+    let mut env = settings();
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert("MONGODB_DATABASE".into(), fixture.db.name().to_owned());
+    let mut app = crate::Application::new(
+        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        &env,
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(fixture.origin.clone());
+    let ready = doc! {"_id":fixture.id};
+    fixture
+        .collection
+        .update_one(
+            ready,
+            doc! {"$unset":{"provisioning.pullRequestsReconciled":""}},
+        )
+        .await
+        .unwrap();
+    let prior_patches = {
+        let mut mock = fixture.mock.lock().await;
+        mock.hook.as_mut().unwrap()["events"] = json!(["workflow_run"]);
+        mock.target.unprotected = true;
+        mock.hook_patch_calls
+    };
+    app.problem_provisioner.migrate_proof_hooks(&app).await;
+    let saved = fixture.saved().await;
+    assert!(!saved
+        .get_document("provisioning")
+        .unwrap()
+        .contains_key("pullRequestsReconciled"));
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.hook_patch_calls, prior_patches + 1);
+        assert_eq!(
+            mock.hook.as_ref().unwrap()["events"],
+            json!(["pull_request", "workflow_run"])
+        );
+        mock.target.unprotected = false;
+    }
+    app.problem_provisioner.migrate_proof_hooks(&app).await;
+    assert!(fixture
+        .saved()
+        .await
+        .get_document("provisioning")
+        .unwrap()
+        .get_bool("pullRequestsReconciled")
+        .unwrap());
+    app.problem_provisioner.migrate_proof_hooks(&app).await;
+    assert_eq!(
+        fixture.mock.lock().await.hook_patch_calls,
+        prior_patches + 1
+    );
     fixture.finish(1).await;
 }

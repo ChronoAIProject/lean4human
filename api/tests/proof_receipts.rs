@@ -1534,6 +1534,15 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "permission_repaired",
         "unmerged_prior_proof",
         "owner_update",
+        "write_update",
+        "write_revoked",
+        "maintain_update",
+        "admin_update",
+        "triage_update",
+        "no_permission_update",
+        "unknown_permission",
+        "permission_wrong_user",
+        "permission_lookup_denied",
         "owner_failed_lean",
         "outsider_update",
         "unverified_first_merge",
@@ -1544,10 +1553,30 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "proof_during_policy_upgrade",
         "first_proof_after_upgrade",
     ] {
+        let permission = match scenario {
+            "write_update"
+            | "write_revoked"
+            | "permission_wrong_user"
+            | "permission_lookup_denied" => Some("write"),
+            "maintain_update" => Some("maintain"),
+            "admin_update" => Some("admin"),
+            "triage_update" => Some("triage"),
+            "no_permission_update" => Some("none"),
+            "outsider_update" => Some("read"),
+            "unknown_permission" => Some("unexpected"),
+            _ => None,
+        };
+        let should_close = matches!(
+            scenario,
+            "triage_update" | "no_permission_update" | "outsider_update"
+        );
+        let unknown_permission = matches!(
+            scenario,
+            "unknown_permission" | "permission_wrong_user" | "permission_lookup_denied"
+        );
         let base = match scenario {
-            "owner_update" | "owner_failed_lean" | "outsider_update" | "unverified_first_merge" => {
-                NEW_BASE
-            }
+            _ if permission.is_some() => NEW_BASE,
+            "owner_update" | "owner_failed_lean" | "unverified_first_merge" => NEW_BASE,
             "policy_upgrade_enable_updates" | "proof_during_policy_upgrade" => FIRST_MERGE,
             "first_proof_after_upgrade" => NEW_BASE,
             _ => BASE,
@@ -1563,7 +1592,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     | "policy_upgrade_with_unknown_field"
                     | "policy_upgrade_extra_change"
             );
-        let contributor = if matches!(scenario, "outsider_update" | "unmerged_prior_proof") {
+        let contributor = if permission.is_some() || scenario == "unmerged_prior_proof" {
             999
         } else {
             234
@@ -1603,7 +1632,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let downloads = Arc::new(AtomicUsize::new(0));
         let stale = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicUsize::new(0));
         let provider = Router::new().fallback({
+            let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
             let regenerated = regenerated.clone();
             let (run, source, job, other_job, artifact, bytes, canonical, registry) = (
@@ -1625,6 +1656,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     assert_eq!(input["repository_ids"], json!([REPOSITORY]));
                     let token = if input["permissions"] == json!({"statuses": "write"}) {
                         "status-token"
+                    } else if input["permissions"] == json!({"pull_requests":"write"}) {
+                        "close-token"
                     } else {
                         assert_eq!(input["permissions"], json!({"actions":"read","checks":"read","contents":"read","pull_requests":"read"}));
                         "read-token"
@@ -1646,6 +1679,14 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     if prior == 0 && scenario == "permission_repaired" { return StatusCode::FORBIDDEN.into_response(); }
                     return if prior == 0 { StatusCode::BAD_GATEWAY } else { StatusCode::CREATED }.into_response();
                 }
+                if request.method() == "PATCH" && path == format!("/repos/{SLUG}/pulls/4") {
+                    assert_eq!(auth.as_deref(), Some("Bearer close-token"));
+                    assert!(should_close || scenario == "write_revoked");
+                    let input: Value = serde_json::from_slice(&to_bytes(request.into_body(),4096).await.unwrap()).unwrap();
+                    assert_eq!(input,json!({"state":"closed"}));
+                    closed.fetch_add(1, Ordering::Relaxed);
+                    return Json(json!({"number":4, "state":"closed","base":{"repo":{"id":REPOSITORY}}})).into_response();
+                }
                 assert_eq!(auth.as_deref(), Some("Bearer read-token"));
                 if path == "/graphql" {
                     assert_eq!(request.method(), "POST");
@@ -1663,8 +1704,20 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         json!([{"ref":MAIN_REF,"before":if base == NEW_BASE { FIRST_MERGE } else { TREE },"after":base,"timestamp":
                             if scenario == "late_activity" { "2026-12-01T23:41:00Z" } else { "2026-12-01T23:39:00Z" }}])
                     }
+                    "/collaborators/renamed-author/permission" => {
+                        if scenario == "permission_lookup_denied" { return StatusCode::FORBIDDEN.into_response(); }
+                        let id = if scenario == "permission_wrong_user" { 567 } else { contributor };
+                        let current_permission = if scenario == "write_revoked" && stale.load(Ordering::Relaxed) {
+                            "read"
+                        } else {
+                            permission.expect("only non-owner updates read permission")
+                        };
+                        json!({"user":{"id":id}, "permission":current_permission})
+                    }
+                    "/pulls" => json!([{"number":4}]),
                     "/pulls/4" => {
                         let mut pull = canonical;
+                        if closed.load(Ordering::Relaxed) > 0 { pull["state"] = json!("closed"); }
                         pull["merge_commit_sha"] = json!(current_merge);
                         if stale.load(Ordering::Relaxed)
                             && matches!(scenario, "stale_head" | "advanced_head")
@@ -1966,11 +2019,13 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
             }
-            "outsider_update" | "unverified_first_merge" => {
+            _ if should_close || unknown_permission || scenario == "unverified_first_merge" => {
                 assert_eq!(
                     initial.get_str("receiptReason").unwrap(),
-                    if scenario == "outsider_update" {
-                        "repository_owner_required"
+                    if should_close {
+                        "proof_author_or_write_access_required"
+                    } else if unknown_permission {
+                        "repository_permission_unverified"
                     } else {
                         "repository_owner_unverified"
                     }
@@ -2054,6 +2109,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 let (expected, writes) = match scenario {
                     "stale_base" => ("topic_main_mismatch", 1),
                     "stale_head" => ("merge_candidate_stale", 1),
+                    "write_revoked" => ("proof_author_or_write_access_required", 1),
                     _ => ("success", 2),
                 };
                 assert_eq!(saved.get_str("mergeStatus").unwrap(), expected);
@@ -2091,6 +2147,35 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(
                     history["proofs"].as_array().unwrap().len(),
                     usize::from(!upgrade)
+                );
+            }
+        }
+        if permission.is_some() || matches!(scenario, "owner_update" | "unmerged_prior_proof") {
+            for action in ["closed", "opened", "reopened"] {
+                // For the sweep an outsider already has an open PR. For each
+                // single-PR event GitHub has just opened or reopened it.
+                closed.store(0, Ordering::Relaxed);
+                let event = json!({"action": action, "number": 4, "installation":{"id":20},
+                    "repository":{"id":REPOSITORY}, "pull_request":{"merged":action=="closed"}});
+                for _ in 0..2 {
+                    let mut request = signed_request(&app, &event);
+                    request
+                        .headers_mut()
+                        .insert("x-github-event", "pull_request".parse().unwrap());
+                    assert_eq!(
+                        router(app.clone()).oneshot(request).await.unwrap().status(),
+                        if unknown_permission {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::NO_CONTENT
+                        },
+                        "{scenario} {action}"
+                    );
+                }
+                assert_eq!(
+                    closed.load(Ordering::Relaxed),
+                    usize::from(should_close || scenario == "write_revoked"),
+                    "{scenario} {action}"
                 );
             }
         }

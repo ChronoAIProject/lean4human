@@ -157,6 +157,55 @@ impl ProblemProvisioner {
         })
     }
 
+    /// Resume old topic subscriptions once on startup. Save completion only after
+    /// the hook is live and open PRs from before the subscription were reconciled.
+    pub(crate) async fn migrate_proof_hooks(&self, app: &crate::App) {
+        let Some(github) = self.github.as_ref() else {
+            return;
+        };
+        let documents = self.problems.clone_with_type::<Document>();
+        let mut pending = crate::problems::ready();
+        pending.insert("provisioning.step", "ready");
+        pending.insert("provisioning.pullRequestsReconciled", doc! {"$ne": true});
+        let result: mongodb::error::Result<()> = async {
+            let mut topics = documents.find(pending.clone()).projection(doc!{
+                "problemId":1, "repository":1, "target":1, "provisioning":1
+            }).await?;
+            while let Some(topic) = topics.try_next().await? {
+                let name = topic.get_str("problemId").unwrap_or("unknown");
+                let prepare = async {
+                    let registration: Publication = mongodb::bson::deserialize_from_document(topic.clone())
+                        .map_err(|_| Failure::from(FailureCode::WorkflowHookConflict))?;
+                    let Some(Status { revision, checkpoint: Checkpoint::Ready { intent, workflow_hook_id }, .. }) = registration.provisioning
+                        else { return Err(FailureCode::WorkflowHookConflict.into()); };
+                    let verified = registration.repository.ok_or(FailureCode::RepositoryConflict)?;
+                    github.ensure_proof_hook_events(&verified, &workflow_hook_id, &intent).await?;
+                    let mut snapshot = pending.clone();
+                    snapshot.extend(doc! {"_id": registration.id, "problemId": name,
+                        "provisioning.revision": revision, "provisioning.workflowHookId": workflow_hook_id,
+                        "repository.id": verified.id, "repository.installationId": verified.installation_id});
+                    Ok::<_, Failure>(snapshot)
+                }.await;
+                let snapshot = match prepare {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        eprintln!("Proof webhook migration for {name} remains pending: {error:?}");
+                        continue;
+                    }
+                };
+                if let Err(error) = crate::proofs::reconcile_open_proof_pulls(app, &topic).await {
+                    eprintln!("Open proof PR reconciliation for {name} remains pending: {error:?}");
+                    continue;
+                }
+                documents.update_one(snapshot, doc!{"$set":{"provisioning.pullRequestsReconciled":true}}).await?;
+            }
+            Ok(())
+        }.await;
+        if let Err(error) = result {
+            eprintln!("Could not finish proof webhook migration: {error}");
+        }
+    }
+
     /// Called after the admin flow has authorized access and frozen a publication.
     /// An explicit retry resumes the persisted step for that same MongoDB object.
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
@@ -494,13 +543,19 @@ impl PublisherAttempt<'_> {
         let Ok((repository, Some(mut target))) = read.await else {
             return Ok(());
         };
-        let ruleset = github
-            .ensure_proof_ruleset(
-                &self.verified.installation_id,
-                &repository,
-                &target.baseline_sha,
-            )
-            .await;
+        let ruleset = async {
+            github
+                .ensure_proof_hook_events(&self.verified, &self.hook_id, &self.intent)
+                .await?;
+            github
+                .ensure_proof_ruleset(
+                    &self.verified.installation_id,
+                    &repository,
+                    &target.baseline_sha,
+                )
+                .await
+        }
+        .await;
         match ruleset {
             Ok(id) => target.proof_ruleset_id = Some(id.to_string()),
             Err(error) => {
@@ -851,6 +906,9 @@ impl Attempt<'_> {
             .github
             .as_ref()
             .ok_or(FailureCode::GithubAppNotConfigured)?;
+        github
+            .ensure_proof_hook_events(verified, &workflow_hook_id, &intent)
+            .await?;
         target.proof_ruleset_id = Some(
             github
                 .ensure_proof_ruleset(&verified.installation_id, repository, &target.baseline_sha)
@@ -969,6 +1027,10 @@ impl Attempt<'_> {
             );
         }
         if let Some(target) = target {
+            fields
+                .get_document_mut("provisioning")
+                .map_err(|_| ResumeError::Database)?
+                .insert("pullRequestsReconciled", true);
             fields.insert(
                 "target",
                 serialize_to_document(&target).map_err(|_| ResumeError::Database)?,

@@ -711,13 +711,20 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
         }
     };
     assert_eq!(send(2, Body::from("{}")).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        send(2, Body::empty()).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"proof_merge_outcome_unknown"})
-        )
-    );
+    // Deliver an archived CI success to the ordinary worker. GitHub loses
+    // the merge response. An administrator can reconcile it without a second PUT.
+    let winner = doc! {"_id":"20:7:2:1"};
+    inbox.update_one(winner.clone(), doc! {"$set":{
+        "workflowId":"9", "receiptDueAt":DateTime::now(),
+        "verifiedReceipt.citation.receiptEvidence.workflowKind":"protected_default_branch",
+        "verifiedReceipt.citation.receiptEvidence.workflowRevision":BASE,
+        "verifiedReceipt.citation.receiptEvidence.checkerRevision":crate::provisioning::CHECKER,
+        "verifiedReceipt.citation.receiptEvidence.checkSuiteNodeId":"CS_winner",
+        "verifiedReceipt.citation.receiptEvidence.artifactId":"7",
+        "verifiedReceipt.citation.receiptEvidence.inputDigest":DIGEST,
+        "verifiedReceipt.citation.receiptEvidence.kernelLogSha256":DIGEST
+    }}).await.unwrap();
+    assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);
     assert_eq!(
@@ -727,6 +734,17 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(writes.load(Ordering::Relaxed), 1);
 
     landed.store(true, Ordering::Relaxed);
+    inbox
+        .update_one(
+            winner.clone(),
+            doc! {"$set":{"receiptDueAt":DateTime::now()}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
+    let recovered = inbox.find_one(winner).await.unwrap().unwrap();
+    assert_eq!(recovered.get_str("mergeCommitSha").unwrap(), LANDED);
+    assert_eq!(recovered.get_str("mergeStatus").unwrap(), "success");
     for _ in 0..2 {
         assert_eq!(
             send(2, Body::empty()).await,

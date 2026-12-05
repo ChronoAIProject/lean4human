@@ -110,7 +110,7 @@ fn present_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Object::deserialize(input).map(Some)
 }
 
-fn parse_workflow_event(body: &[u8]) -> Result<WorkflowEvent> {
+fn parse_event<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
     }
@@ -416,11 +416,14 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Err(BAD_SIGNATURE);
     }
 
+    if headers.get("x-github-event").and_then(|v| v.to_str().ok()) == Some("pull_request") {
+        return enforce_pull_event(&app, &body, repository_signature).await;
+    }
     if headers.get("x-github-event").and_then(|v| v.to_str().ok()) != Some("workflow_run") {
         return Ok(StatusCode::NO_CONTENT);
     }
 
-    let event = parse_workflow_event(&body)?;
+    let event: WorkflowEvent = parse_event(&body)?;
     let Object(run) = event.workflow_run;
     let repository_id = event.repository.0.id;
     let capture_source = event.action == "in_progress"
@@ -518,6 +521,97 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     let queue = receipt::can_be_proof_workflow(run.path.as_deref(), run.event.as_deref());
     store_attempt(&app, &attempt, run.workflow_id, queue).await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+struct PullEvent {
+    action: String,
+    repository: Object<GithubId>,
+    #[serde(default, deserialize_with = "present_object")]
+    installation: Option<Object<GithubId>>,
+    number: u64,
+    pull_request: Object<PullEventDetails>,
+}
+
+#[derive(Deserialize)]
+struct PullEventDetails {
+    merged: bool,
+}
+
+async fn enforce_pull_event(
+    app: &App,
+    body: &[u8],
+    repository_signature: bool,
+) -> Result<StatusCode> {
+    let event: PullEvent = parse_event(body)?;
+    let sweep = event.action == "closed" && event.pull_request.0.merged;
+    if !sweep && !matches!(event.action.as_str(), "opened" | "reopened" | "edited") {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let repository = event.repository.0.id;
+    if repository == 0
+        || event.number == 0
+        || (event.installation.is_none() && !repository_signature)
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let Some(problem) = ready_repository(app, repository).await? else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let registration = Registration::read(&problem)?;
+    if event
+        .installation
+        .is_some_and(|Object(id)| id.id.to_string() != registration.installation_id)
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    update_pull_access(
+        app,
+        &problem,
+        &registration,
+        if sweep { None } else { Some(event.number) },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn reconcile_open_proof_pulls(app: &App, problem: &Document) -> Result<()> {
+    let registration = Registration::read(problem)?;
+    update_pull_access(app, problem, &registration, None).await
+}
+
+async fn update_pull_access(
+    app: &App,
+    problem: &Document,
+    registration: &Registration,
+    pull: Option<u64>,
+) -> Result<()> {
+    let repository = registration
+        .repository_id
+        .parse()
+        .map_err(|_| BAD_REGISTRY)?;
+    let url = registered_repository_url(problem)?;
+    let slug = url.path().trim_start_matches('/');
+    let access = app
+        .problem_provisioner
+        .proof_access(&registration.installation_id, repository)
+        .await
+        .map_err(|_| WEBHOOK_UNAVAILABLE)?;
+    let base = receipt::protected_main(&access, slug, repository)
+        .await
+        .map_err(merge_check_error)?;
+    let inbox = app.store.proof_attempts().await?;
+    if let Some(owner) = registration
+        .repository_owner(&access, slug, inbox, &base, true)
+        .await
+        .map_err(merge_check_error)?
+    {
+        registration
+            .close_ineligible_pulls(&access, slug, repository, &owner, pull)
+            .await
+            .map_err(merge_check_error)?;
+    }
+    Ok(())
 }
 
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
@@ -618,6 +712,7 @@ pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
     }
+    app.problem_provisioner.migrate_proof_hooks(app).await;
     loop {
         match process_pending(app).await {
             Ok(RECEIPT_BATCH_SIZE) => continue,
@@ -791,7 +886,8 @@ async fn process_saved(
     }
     let mut outcome = process(app, &attempt, Some(workflow)).await?;
     if outcome.merge_pending {
-        outcome.merge_pending = reconcile_merge_status(app, &attempt, inbox, claim, saved).await?;
+        outcome.merge_pending =
+            reconcile_merge_status(app, &attempt, &problem, inbox, claim, saved).await?;
     }
     Ok(outcome)
 }
@@ -1018,6 +1114,7 @@ fn archived_citation(record: &Document) -> Result<&Document> {
 async fn reconcile_merge_status(
     app: &App,
     attempt: &receipt::Attempt<'_>,
+    problem: &Document,
     inbox: &Collection<Document>,
     claim: &Document,
     saved: &Document,
@@ -1055,14 +1152,23 @@ async fn reconcile_merge_status(
                     "installation_read_unavailable"
                 }
             })?;
+        if citation.get_str("verdict").ok() != Some(receipt::POLICY_UPGRADE)
+            && attempt
+                .slug
+                .split_once('/')
+                .is_some_and(|(owner, _)| owner == provisioning::ORGANIZATION)
+        {
+            let landed = land_verified_attempt(app, attempt, problem, &access, citation)
+                .await
+                .map_err(|error| error.1)?;
+            return Ok(landed.merge_commit_sha);
+        }
         attempt
-            .publish_merge_status(&access, citation, row.get_str("mergeCommitSha").ok())
+            .publish_merge_status(app, &access, citation, row.get_str("mergeCommitSha").ok())
             .await
     };
     let outcome = if attempts < RECEIPT_MAX_CLAIMS {
-        tokio::time::timeout(Duration::from_secs(35), publish)
-            .await
-            .unwrap_or(Err("github_temporarily_unavailable"))
+        publish.await
     } else {
         Err("merge_status_retry_exhausted")
     };
@@ -1237,16 +1343,6 @@ async fn merge_attempt(
         .ok_or(MISSING)?;
     let record = row.get_document("verifiedReceipt").map_err(|_| CHANGED)?;
     let citation = archived_citation(record)?;
-    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
-    if (verdict != receipt::POLICY_UPGRADE && ProofVerdict::parse(verdict).is_none())
-        || citation.get_str("runId").ok() != Some(&run.to_string())
-        || citation.get_i64("runAttempt").ok() != Some(number)
-    {
-        return Err(CHANGED);
-    }
-    let evidence = attempt
-        .merge_evidence(citation)
-        .map_err(merge_check_error)?;
     let access = app
         .problem_provisioner
         .proof_access(&registration.installation_id, attempt.repository)
@@ -1257,11 +1353,35 @@ async fn merge_attempt(
                 "proof_merge_provider_unavailable",
             )
         })?;
+    Ok(Json(
+        land_verified_attempt(&app, &attempt, &problem, &access, citation).await?,
+    ))
+}
+
+async fn land_verified_attempt(
+    app: &App,
+    attempt: &receipt::Attempt<'_>,
+    problem: &Document,
+    access: &provisioning::ProofAccess<'_>,
+    citation: &Document,
+) -> Result<LandedProof> {
+    let registration = attempt.registration;
+    let key = attempt.key();
+    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
+    if (verdict != receipt::POLICY_UPGRADE && ProofVerdict::parse(verdict).is_none())
+        || citation.get_str("runId").ok() != Some(&attempt.run.to_string())
+        || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
+    {
+        return Err(CHANGED);
+    }
+    let evidence = attempt
+        .merge_evidence(citation)
+        .map_err(merge_check_error)?;
     let problems = app.store.problems().await?;
     let mut snapshot = problems::ready();
     snapshot.extend(doc! {
         "_id": problem.get_object_id("_id").map_err(|_| BAD_REGISTRY)?,
-        "problemId": &identifier,
+        "problemId": &registration.problem_id,
         "repository.id": &registration.repository_id,
         "repository.installationId": &registration.installation_id,
         "target.id": &registration.target_id,
@@ -1281,7 +1401,7 @@ async fn merge_attempt(
     }
     if let Some(merge_commit_sha) =
         attempt
-            .landed_merge(&access, &evidence)
+            .landed_merge(access, &evidence)
             .await
             .map_err(|error| {
                 if active.is_some() {
@@ -1307,11 +1427,21 @@ async fn merge_attempt(
             )
             .await?;
         }
-        return Ok(Json(LandedProof { merge_commit_sha }));
+        return Ok(LandedProof { merge_commit_sha });
     }
     if active.is_some() {
         return Err(MERGE_UNKNOWN);
     }
+    // Complete provider preflight before claiming the one outstanding merge write.
+    // The strict base rule and the head SHA on the PUT still bind the prepared request.
+    attempt
+        .current_merge_candidate(app, access, &evidence, verdict == receipt::POLICY_UPGRADE)
+        .await
+        .map_err(merge_check_error)?;
+    let request = attempt
+        .prepare_merge(access, &evidence)
+        .await
+        .map_err(merge_check_error)?;
     let lock = ObjectId::new();
     let mut unlocked = snapshot.clone();
     unlocked.insert("proofMerge", doc! {"$exists": false});
@@ -1330,12 +1460,7 @@ async fn merge_attempt(
     {
         return Err(MERGE_LOCKED);
     }
-    // Check the protected base only once the repository lock is held.
-    if let Err(reason) = attempt.current_merge_candidate(&access, &evidence).await {
-        release_proof_merge(problems, snapshot, lock).await?;
-        return Err(merge_check_error(reason));
-    }
-    let result = attempt.request_guarded_merge(&access, &evidence).await;
+    let result = receipt::send_merge(request).await;
     let expected = match result {
         receipt::MergeRequest::Rejected(reason) => {
             release_proof_merge(problems, snapshot, lock).await?;
@@ -1353,7 +1478,7 @@ async fn merge_attempt(
         receipt::MergeRequest::Unknown => None,
     };
     let merge_commit_sha = attempt
-        .landed_merge(&access, &evidence)
+        .landed_merge(access, &evidence)
         .await
         .map_err(|_| MERGE_UNKNOWN)?
         .ok_or(MERGE_UNKNOWN)?;
@@ -1364,7 +1489,7 @@ async fn merge_attempt(
         return Err(MERGE_UNKNOWN);
     }
     release_proof_merge(problems, snapshot, lock).await?;
-    Ok(Json(LandedProof { merge_commit_sha }))
+    Ok(LandedProof { merge_commit_sha })
 }
 
 async fn release_proof_merge(
@@ -1379,6 +1504,7 @@ async fn release_proof_merge(
 
 fn merge_check_error(reason: &'static str) -> ApiError {
     let status = if reason == "github_temporarily_unavailable"
+        || reason == "repository_permission_unverified"
         || reason == "proof_merge_provider_unavailable"
     {
         StatusCode::SERVICE_UNAVAILABLE
