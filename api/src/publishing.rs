@@ -238,7 +238,11 @@ fn normalize_translations(translations: &mut Translations, subjects: &[String]) 
     Ok(())
 }
 
-fn tags_from_subjects(subjects: &[String], translations: &Translations) -> Vec<Tag> {
+fn tags_from_subjects(
+    subjects: &[String],
+    translations: &Translations,
+    saved_tags: &[Tag],
+) -> Vec<Tag> {
     let label = |locale: &str, key: &str| {
         translations
             .get(locale)?
@@ -249,7 +253,19 @@ fn tags_from_subjects(subjects: &[String], translations: &Translations) -> Vec<T
     };
     subjects
         .iter()
-        .map(|key| Tag::from_subject(key, label("en", key), label("zh", key)))
+        .map(|key| {
+            let en = label("en", key);
+            let zh = label("zh", key);
+            if let Some(saved) = saved_tags.iter().find(|tag| &tag.key == key) {
+                Tag {
+                    en: en.unwrap_or(&saved.en).to_owned(),
+                    zh: zh.unwrap_or(&saved.zh).to_owned(),
+                    ..saved.clone()
+                }
+            } else {
+                Tag::from_subject(key, en, zh)
+            }
+        })
         .collect()
 }
 
@@ -292,11 +308,11 @@ fn normalize_tags(
     } else {
         // A legacy writer only edits subjects. Retain categories it could not see.
         normalize_translations(translations, subjects)?;
-        let mut tags = tags_from_subjects(subjects, translations);
+        let mut tags = tags_from_subjects(subjects, translations, saved_tags);
         tags.extend(
             saved_tags
                 .iter()
-                .filter(|tag| !tag.legacy_subject())
+                .filter(|tag| !tag.legacy_subject() && !subjects.contains(&tag.key))
                 .cloned(),
         );
         tags
@@ -489,7 +505,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         .collect();
     let tags = content
         .tags
-        .get_or_insert_with(|| tags_from_subjects(&content.subjects, &content.translations));
+        .get_or_insert_with(|| tags_from_subjects(&content.subjects, &content.translations, &[]));
     let labels: Vec<_> = tags.iter().map(|tag| tag.label(locale)).collect();
     let references: Vec<_> = content
         .references
