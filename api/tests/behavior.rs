@@ -763,7 +763,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     let administrator = browser(&a, "alice", Some("operator".into()));
     let body =
         json!({"ownerType":"organization","orgId":"org","title":"Claim-gated post","body":"post"});
-    let make_proxy = |field: &str, items: Value, token: &str| {
+    let signed_fields = |fields: Value, token: &str| {
         let mut c = claims.clone();
         c["jti"] = json!(ObjectId::new().to_hex());
         c["sub"] = json!(if token == "bob-member" {
@@ -771,11 +771,15 @@ async fn proxy_contract(redis_url: Option<String>) {
         } else {
             "alice"
         });
-        c[field] = items;
+        c.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
         let mut h = make(&c);
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
         h
     };
+    let make_proxy =
+        |field: &str, items: Value, token: &str| signed_fields(json!({(field):items}), token);
     let options = "/api/v1/admin/permissions/claim-options";
     expect(&a, M::GET, options, &HeaderMap::new(), Value::Null, 401).await;
     expect(&a, M::GET, options, &fresh("alice"), Value::Null, 403).await;
@@ -862,6 +866,55 @@ async fn proxy_contract(redis_url: Option<String>) {
         );
         assert_eq!(send(administrator.clone()).await, 201);
     }
+    let combined = json!({"groups":["reviewers","publishers"],"permissions":["draft:read"]});
+    edit["proxyCondition"] = combined.clone();
+    let updated = expect(&a, M::PUT, path, &administrator, edit.clone(), 200).await;
+    // A stale editor cannot remove the new condition by restoring the previous revision.
+    let mut stale = edit.clone();
+    stale["proxyCondition"] = Value::Null;
+    expect(&a, M::PUT, path, &administrator, stale, 409).await;
+    edit["revision"] = updated["revision"].clone();
+    let reopened = expect(&a, M::GET, path, &administrator, Value::Null, 200).await;
+    assert_eq!(reopened["actions"][1]["proxyCondition"], combined);
+    let threads = a.store.threads().await.unwrap();
+    let count_posts = || threads.count_documents(doc! {"title":"Claim-gated post"});
+    let initial = count_posts().await.unwrap();
+    for (fields, status) in [
+        (
+            json!({"groups":["reviewers"],"permissions":["draft:read"]}),
+            201,
+        ),
+        (
+            json!({"groups":["publishers"],"permissions":["draft:read"]}),
+            201,
+        ),
+        (
+            json!({"groups":["guests"],"permissions":["draft:read"]}),
+            403,
+        ),
+        (
+            json!({"groups":["reviewers"],"permissions":["draft:edit"]}),
+            403,
+        ),
+        (json!({"groups":["reviewers"]}), 403),
+        (
+            json!({"groups":["reviewers"],"permissions":["draft:read",0]}),
+            403,
+        ),
+    ] {
+        let before = calls.load(Ordering::SeqCst);
+        assert_eq!(send(signed_fields(fields, "member-token")).await, status);
+        assert_eq!(calls.load(Ordering::SeqCst) - before, baseline);
+    }
+    let sufficient_claims = json!({"groups":["publishers"],"permissions":["draft:read"]});
+    assert_eq!(
+        send(signed_fields(sufficient_claims, "viewer-token")).await,
+        403
+    );
+    assert_eq!(count_posts().await.unwrap(), initial + 2);
+    assert_eq!(identity_calls.load(Ordering::SeqCst), option_requests);
+    assert_eq!(send(administrator.clone()).await, 201);
+
     let mut role_only = edit.clone();
     role_only.as_object_mut().unwrap().remove("proxyCondition");
     let kept = expect(&a, M::PUT, path, &administrator, role_only, 200).await;
@@ -874,6 +927,21 @@ async fn proxy_contract(redis_url: Option<String>) {
     ] {
         let mut bad = edit.clone();
         bad["proxyCondition"] = json!({"claim":claim,"value":value});
+        expect(&a, M::PUT, path, &administrator, bad, status).await;
+    }
+    for (condition, status) in [
+        (json!({}), 400),
+        (json!({"groups":[]}), 422),
+        (json!({"groups":["reviewers"],"roles":null}), 422),
+        (json!({"groups":["reviewers"],"permissions":[" "]}), 400),
+        (json!({"groups":["reviewers"],"subjects":["alice"]}), 422),
+        (
+            json!({"claim":"groups","value":"reviewers","roles":["admin"]}),
+            422,
+        ),
+    ] {
+        let mut bad = edit.clone();
+        bad["proxyCondition"] = condition;
         expect(&a, M::PUT, path, &administrator, bad, status).await;
     }
     edit["proxyCondition"] = Value::Null;

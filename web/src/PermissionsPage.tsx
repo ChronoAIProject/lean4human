@@ -4,8 +4,8 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { claimFields, requestClaimOptions, requestPermissions, siteClaimValues } from './permissions'
-import type { ClaimField, ClaimOptions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
+import { claimFields, conditionFields, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions'
+import type { ClaimField, ClaimOptions, FieldConditions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
 
@@ -16,7 +16,18 @@ function label(copy: Copy, kind: 'action' | 'role', id: string) {
 }
 
 function roleNames(copy: Copy, roles: string[], locale: Locale) {
-  return roles.length ? new Intl.ListFormat(locale).format(roles.map(role => label(copy, 'role', role))) : copy.none
+  return roles.length ? new Intl.ListFormat(locale, { type: 'disjunction' }).format(roles.map(role => label(copy, 'role', role))) : copy.none
+}
+
+function ConditionSummary({ fields, copy, locale }: { fields: FieldConditions; copy: Copy; locale: Locale }) {
+  const active = claimFields.filter(field => fields[field] !== undefined)
+  if (active.length === 0) return <>{copy.noCondition}</>
+  const alternatives = new Intl.ListFormat(locale, { type: 'disjunction' })
+  return <ul className="condition-summary">{active.map(field => <li key={field}>
+    {copy['claim.' + field]} · {fields[field]!.length === 0 ? copy.chooseValue :
+      alternatives.formatToParts(fields[field]!).map((part, index) => part.type === 'element'
+        ? <code key={index}><bdi>{part.value}</bdi></code> : part.value)}
+  </li>)}</ul>
 }
 
 function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
@@ -25,13 +36,13 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
 }) {
   const [custom, setCustom] = useState(action.overridden)
   const [selected, setSelected] = useState(action.roles)
-  const original = action.proxyCondition
-  const [claim, setClaim] = useState<ClaimField | ''>(original?.claim ?? '')
-  const [claimValue, setClaimValue] = useState(original?.value ?? '')
+  const original = conditionFields(action.proxyCondition)
+  const [fields, setFields] = useState<FieldConditions>(original)
+  const [pending, setPending] = useState<Partial<Record<ClaimField, string>>>({})
   const [options, setOptions] = useState<ClaimOptions | null>(null)
   const [optionsError, setOptionsError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const needsOptions = !!claim
+  const needsOptions = Object.keys(fields).length > 0
   useEffect(() => {
     if (!needsOptions) return
     const controller = new AbortController()
@@ -47,17 +58,32 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     return () => controller.abort()
   }, [needsOptions, policy.subject, policy.organizationId, attempt])
 
-  const available = claim ? options?.[claim] ?? [] : []
-  const configured = claim ? siteClaimValues(policy.actions, claim, available) : []
-  const conditionChanged = claim !== (original?.claim ?? '') || (claim !== '' && claimValue !== original?.value)
-  const valid = !claim || available.includes(claimValue) || configured.includes(claimValue)
+  function setField(field: ClaimField, values: string[] | undefined) {
+    if (values === undefined) setPending(previous => ({ ...previous, [field]: '' }))
+    setFields(previous => {
+      const next = { ...previous }
+      if (values === undefined) delete next[field]
+      else next[field] = values
+      return next
+    })
+  }
+
+  const conditionChanged = claimFields.some(field => {
+    const values = fields[field]
+    const stored = original[field]
+    if (!values || !stored) return values !== stored
+    return values.length !== stored.length || values.some(value => !stored.includes(value))
+  })
+  const pendingValue = claimFields.some(field => pending[field])
+  const valid = !pendingValue && claimFields.every(field => fields[field]?.length !== 0)
+  const effectiveRoles = custom ? selected : action.defaultRoles
   const changed = conditionChanged || custom !== action.overridden || (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
   return <form className="permission-editor" onSubmit={event => {
     event.preventDefault()
     if (!valid) return
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
       roles: custom ? selected : null,
-      ...(conditionChanged && { proxyCondition: claim ? { claim, value: claimValue } : null }) })
+      ...(conditionChanged && { proxyCondition: needsOptions ? fields : null }) })
   }}>
     <fieldset disabled={saving}>
       <legend>{copy.editFor.replace('{action}', label(copy, 'action', action.id))}</legend>
@@ -72,36 +98,81 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     </fieldset>
     {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
       <legend>{copy.proxyCondition}</legend>
-      <p id="proxy-condition-help">{copy.proxyHelp}</p>
-      <label>{copy.proxyField}
-        <select value={claim} aria-describedby="proxy-condition-help" onChange={event => {
-          const field = claimFields.find(item => item === event.target.value) ?? ''
-          setClaim(field)
-          setClaimValue(field === original?.claim ? original.value : '')
-        }}>
-          <option value="">{copy.noCondition}</option>
-          {claimFields.map(field => <option key={field} value={field}>{copy['claim.' + field]}</option>)}
-        </select>
-      </label>
-      {claim && <>
-        <label>{copy.claimValue}
-          <select value={claimValue} required onChange={event => setClaimValue(event.target.value)}>
-            <option value="">{copy.chooseValue}</option>
-            {available.length > 0 && <optgroup label={copy.nyxidValues}>
-              {available.map(value => <option key={value} value={value}>{value}</option>)}
-            </optgroup>}
-            {configured.length > 0 && <optgroup label={copy.siteValues}>
-              {configured.map(value => <option key={value} value={value}>{value}</option>)}
-            </optgroup>}
-          </select>
-        </label>
+      <p>{copy.proxyHelp}</p>
+      {claimFields.map(field => {
+        const values = fields[field]
+        const available = options?.[field] ?? []
+        const configured = siteClaimValues(policy.actions, field, available)
+        const draft = pending[field] ?? ''
+        const duplicate = values?.includes(draft) ?? false
+        const canAdd = validClaimValue(draft) && !duplicate
+
+        function addIdentifier() {
+          if (!values || !canAdd) return
+          setField(field, [...values, draft])
+          setPending(previous => ({ ...previous, [field]: '' }))
+        }
+        return <div key={field} className="condition-field">
+          <label className="condition-toggle"><input type="checkbox" checked={values !== undefined}
+            onChange={event => setField(field, event.target.checked ? [] : undefined)} />
+            {copy['claim.' + field]}</label>
+          {values !== undefined && <div className="condition-values">
+            {values.length > 0 && <ul>{values.map(value => <li key={value}><code><bdi>{value}</bdi></code>
+              {!available.includes(value) && !configured.includes(value) && <small>{copy.providedSource}</small>}
+              <button type="button" className="secondary-button"
+                aria-label={copy.removeValue.replace('{value}', () => value)}
+                onClick={() => setField(field, values.filter(item => item !== value))}>{copy.remove}</button>
+            </li>)}</ul>}
+            <label>{copy.addValue.replace('{field}', copy['claim.' + field])}
+              <select value="" onChange={event => setField(field, [...values, event.target.value])}>
+                <option value="" disabled>{copy.chooseValue}</option>
+                {available.length > 0 && <optgroup label={copy.nyxidValues}>
+                  {available.map(value => <option key={value} value={value} disabled={values.includes(value)}>{value}</option>)}
+                </optgroup>}
+                {configured.length > 0 && <optgroup label={copy.siteValues}>
+                  {configured.map(value => <option key={value} value={value} disabled={values.includes(value)}>{value}</option>)}
+                </optgroup>}
+              </select>
+            </label>
+            {options && available.length === 0 && <small>{copy.noValues}</small>}
+            <label>{copy.provideValue.replace('{field}', copy['claim.' + field])}
+              <textarea rows={1} value={draft} spellCheck={false} autoCapitalize="none"
+                aria-describedby={'provided-help-' + field} aria-invalid={!!draft && !validClaimValue(draft)}
+                onChange={event => {
+                  const value = event.currentTarget.value
+                  setPending(previous => ({ ...previous, [field]: value }))
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    addIdentifier()
+                  }
+                }} />
+            </label>
+            <small id={'provided-help-' + field}>{copy.providedHelp}</small>
+            {draft && <small role="status">{!validClaimValue(draft) ? copy.invalidValue :
+              duplicate ? copy.duplicateValue : copy.pendingValue}</small>}
+            <button className="secondary-button" type="button" disabled={!canAdd}
+              onClick={addIdentifier}>{copy.useValue}</button>
+            {values.length === 0 && !draft && <small>{copy.emptyCondition}</small>}
+          </div>}
+        </div>
+      })}
+      {needsOptions && <>
         <small>{copy.optionsScope}</small>
         {optionsError ? <div><p role="alert">{copy[optionsError]}</p>
           <button className="secondary-button" type="button" onClick={() => setAttempt(v => v + 1)}>{copy.retryOptions}</button>
-        </div> : !options ? <p role="status">{copy.loadingOptions}</p>
-          : available.length === 0 && <p role="status">{copy.noValues}</p>}
+        </div> : !options && <p role="status">{copy.loadingOptions}</p>}
       </>}
     </fieldset>}
+    <dl className="permission-preview" aria-live="polite">
+      <dt>{copy.webPreview}</dt><dd>{effectiveRoles.length
+        ? copy.rolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll}</dd>
+      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length === 0 ? copy.denyAll : pendingValue ? copy.pendingValue : !valid ? copy.emptyCondition : <>
+          {copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale))}
+          {needsOptions && <><p>{copy.requiresAll}</p><ConditionSummary fields={fields} copy={copy} locale={locale} /></>}
+        </>)}</dd>
+    </dl>
     <div className="permission-controls">
       <button className="primary-button" disabled={!valid || !changed || saving}>{saving ? copy.saving : copy.save}</button>
       <button type="button" className="secondary-button" disabled={saving} onClick={cancel}>{copy.cancel}</button>
@@ -171,9 +242,8 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
         <dl className="permission-mapping">
           <dt>{copy.allowed}</dt><dd>{roleNames(copy, action.roles, locale)}</dd>
           {action.supportsProxyCondition && <>
-            <dt>{copy.proxyCondition}</dt><dd>{action.proxyCondition
-              ? <>{copy['claim.' + action.proxyCondition.claim]} · <code><bdi>{action.proxyCondition.value}</bdi></code></>
-              : copy.noCondition}</dd>
+            <dt>{copy.proxyCondition}</dt><dd><ConditionSummary fields={conditionFields(action.proxyCondition)}
+              copy={copy} locale={locale} /></dd>
           </>}
           <dt>{copy.source}</dt><dd>{action.overridden ? copy.database : copy.code}</dd>
           {action.overridden && <><dt>{copy.code}</dt><dd>{roleNames(copy, action.defaultRoles, locale)}</dd></>}

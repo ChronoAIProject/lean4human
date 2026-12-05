@@ -460,17 +460,63 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
     expect(&app, M::GET, PROBLEMS, &missing, Value::Null, 403).await;
     expect(&app, M::GET, PROBLEMS, &browser_headers, Value::Null, 200).await;
 
-    let write = || {
-        agent_with_claims(
-            "agent-user",
-            Some("delegated"),
-            json!({"permissions":["draft.write"]}),
+    // Draft editors must belong to either writing group and have draft.write.
+    // Other actions retain the original single-field rules above.
+    let edit_groups = json!({
+        "groups": ["editors", "on-call"],
+        "permissions": ["draft.write"]
+    });
+    let updated = expect(
+        &app,
+        M::PUT,
+        policy_path,
+        &browser_headers,
+        json!({"organizationId":"publisher", "subject":"browser-admin","revision":revision,
+            "action":"problem.edit","roles":null,"proxyCondition":edit_groups}),
+        200,
+    )
+    .await;
+    revision = updated["revision"].clone();
+    let draft_agent = |claims| agent_with_claims("agent-user", Some("delegated"), claims);
+    for claims in [
+        json!({"groups":["reviewers"], "permissions":["draft.write"]}),
+        json!({"groups":["editors"], "permissions":["draft.read"]}),
+        json!({"permissions":["draft.write"]}),
+    ] {
+        expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &draft_agent(claims),
+            fixture("Refused"),
+            403,
         )
-    };
-    expect(&app, M::POST, PROBLEMS, &reader(), fixture("Refused"), 403).await;
+        .await;
+    }
     let list = expect(&app, M::GET, PROBLEMS, &reader(), Value::Null, 200).await;
     assert_eq!(list["problems"], json!([]));
+    let write = || draft_agent(json!({"groups":["editors"], "permissions":["draft.write"]}));
     let draft = expect(&app, M::POST, PROBLEMS, &write(), fixture("Accepted"), 201).await;
+    let before = calls.load(Ordering::Relaxed);
+    expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &draft_agent(json!({"groups":["on-call"], "permissions":["draft.write"]})),
+        fixture("On call"),
+        201,
+    )
+    .await;
+    assert_eq!(calls.load(Ordering::Relaxed) - before, ordinary_read);
+    expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &browser_headers,
+        fixture("Browser editor"),
+        201,
+    )
+    .await;
     let path = format!("{PROBLEMS}/{}/publish", draft["id"].as_str().unwrap());
     expect(&app, M::POST, &path, &write(), json!({"revision":1}), 403).await;
     expect(&app, M::POST, PROOF_REPLAY, &reader(), Value::Null, 403).await;

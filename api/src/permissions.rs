@@ -76,7 +76,7 @@ struct Grant {
     roles: Vec<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum Claim {
     Roles,
@@ -84,25 +84,95 @@ enum Claim {
     Permissions,
 }
 
+impl Claim {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Roles => "roles",
+            Self::Groups => "groups",
+            Self::Permissions => "permissions",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(untagged, deny_unknown_fields)]
+enum ProxyCondition {
+    Exact { claim: Claim, value: String },
+    Combined(ClaimAlternatives),
+}
+
+/// Every configured field must match at least one of its exact signed values.
 #[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct ProxyCondition {
-    claim: Claim,
-    value: String,
+#[schema(min_properties = 1)]
+struct ClaimAlternatives {
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "selected_values"
+    )]
+    #[schema(min_items = 1)]
+    roles: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "selected_values"
+    )]
+    #[schema(min_items = 1)]
+    groups: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "selected_values"
+    )]
+    #[schema(min_items = 1)]
+    permissions: Vec<String>,
+}
+
+fn selected_values<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let values = Vec::<String>::deserialize(d)?;
+    if values.is_empty() {
+        return Err(serde::de::Error::custom(
+            "choose at least one value for this field",
+        ));
+    }
+    Ok(values)
 }
 
 impl ProxyCondition {
+    fn every_field(&self, accepts: impl Fn(Claim, &[String]) -> bool) -> bool {
+        match self {
+            Self::Exact { claim, value } => accepts(*claim, std::slice::from_ref(value)),
+            Self::Combined(fields) => {
+                let fields = [
+                    (Claim::Roles, &fields.roles),
+                    (Claim::Groups, &fields.groups),
+                    (Claim::Permissions, &fields.permissions),
+                ];
+                fields.iter().any(|(_, values)| !values.is_empty())
+                    && fields
+                        .into_iter()
+                        .all(|(claim, values)| values.is_empty() || accepts(claim, values))
+            }
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.every_field(|_, values| values.iter().all(|value| valid_value(value)))
+    }
+
     fn matches(&self, signed: &Value) -> bool {
-        let field = match self.claim {
-            Claim::Roles => "roles",
-            Claim::Groups => "groups",
-            Claim::Permissions => "permissions",
-        };
-        signed[field].as_array().is_some_and(|values| {
-            values.iter().all(Value::is_string)
-                && values
-                    .iter()
-                    .any(|s| s.as_str() == Some(self.value.as_str()))
+        self.every_field(|claim, alternatives| {
+            signed[claim.field()].as_array().is_some_and(|values| {
+                values.iter().all(Value::is_string)
+                    && values.iter().any(|value| {
+                        alternatives
+                            .iter()
+                            .any(|required| value.as_str() == Some(required.as_str()))
+                    })
+            })
         })
     }
 }
@@ -344,7 +414,7 @@ pub(super) struct Edit {
     #[schema(required = true)]
     #[serde(deserialize_with = "Deserialize::deserialize")]
     roles: Option<Vec<String>>,
-    /// Omit to keep the condition, send null to clear it, or set an exact signed claim.
+    /// Omit to keep the condition or send null to clear it. Each selected field must contain one of its configured values.
     #[serde(default, deserialize_with = "condition_change")]
     #[schema(value_type = Option<ProxyCondition>)]
     proxy_condition: Option<Option<ProxyCondition>>,
@@ -393,7 +463,7 @@ pub(super) async fn update(
     }
     match edit.proxy_condition {
         Some(Some(condition)) => {
-            if !action.supports_proxy_condition || !valid_value(&condition.value) {
+            if !action.supports_proxy_condition || !condition.valid() {
                 return Err(invalid("invalid_proxy_condition"));
             }
             policy
