@@ -1312,8 +1312,8 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"voted":false,"voteCount":0},
-            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"voted":false,"voteCount":0}
+            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"运动学","en":"Kinematics","zh":"运动学"}],"voted":false,"voteCount":0},
+            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[],"voted":false,"voteCount":0}
         ])
     );
     let chinese_feed = format!("{feed}?locale=zh");
@@ -1638,6 +1638,15 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     );
     assert_eq!(chinese["subjects"], by_key["problems"][0]["subjects"]);
     assert_eq!(detail["subjectKeys"], chinese["subjectKeys"]);
+    assert_eq!(detail["tags"], chinese["tags"]);
+    assert_eq!(detail["tags"], by_key["problems"][0]["tags"]);
+    assert_eq!(
+        detail["tags"][2],
+        json!({
+            "key": "$legacy.Math", "category": "subject",
+            "en": "Discrete mathematics", "zh": "离散数学"
+        })
+    );
     assert_eq!(
         detail["subjects"],
         json!(["Computer science", "Physics", "Discrete mathematics"])
@@ -1761,6 +1770,94 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(labels.len(), keys.len());
     assert_eq!(&keys[..2], &[json!("$legacy.Math"), json!("Physics")]);
     assert_eq!(&labels[..2], &[json!("离散数学"), json!("物理学")]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_filters_native_and_legacy_tags_across_categories() {
+    use mongodb::bson::doc;
+
+    let app = mongo_app().await;
+    let headers = HeaderMap::new();
+    let problems = app.store.db.collection("proofProblems");
+    let native = "L4H-20261202-120103-ABCD-Native";
+    let legacy = "L4H-20261202-120102-ABCD-Legacy";
+    let other = "L4H-20261202-120101-ABCD-Other";
+    let paper =
+        doc! {"key": "paper", "category": "source", "en": "Research paper", "zh": "研究论文"};
+    let conjecture = doc! {"key": "$conj.1", "category": "form", "en": "Conjecture", "zh": "猜想"};
+    // A key in the wrong category and a stale subjects array both catch accidental matches.
+    problems.insert_many([
+        doc! {"stage": "ready", "problemId": native, "title": "Conjecture in a paper",
+              "tags": [&paper, &conjecture], "subjects": ["Integration pilot"]},
+        doc! {"stage": "ready", "problemId": legacy, "title": "Legacy pilot",
+              "subjects": ["Arithmetic", "集成试点"]},
+        doc! {"stage": "ready", "problemId": other, "title": "Another paper",
+              "tags": [&paper, {"key": "$conj.1", "category": "collection", "en": "Study", "zh": "研究专题"}]},
+        doc! {"stage": "draft", "problemId": "L4H-20261202-120104-ABCD-Private", "title": "Draft",
+              "tags": [{"key":"private", "category":"collection","en":"Private","zh":"私有"}]},
+    ]).await.unwrap();
+
+    let list = "/api/v1/problems?status=all";
+    for (query, expected) in [
+        ("tag.source=paper&tag.form=%24conj.1", vec![native]),
+        ("tag.form=other&tag.form=%24conj.1", vec![native]),
+        ("tag.collection=%24conj.1", vec![other]),
+        ("tag.source=paper&tag.collection=%24conj.1", vec![other]),
+        (
+            "subject=Arithmetic&subject=paper",
+            vec![native, legacy, other],
+        ),
+        ("subject=Integration+pilot", vec![]),
+        ("tag.subject=%E9%9B%86%E6%88%90%E8%AF%95%E7%82%B9", vec![]),
+        (
+            "tag.collection=%E9%9B%86%E6%88%90%E8%AF%95%E7%82%B9&tag.subject=Arithmetic",
+            vec![legacy],
+        ),
+    ] {
+        let page = expect(
+            &app,
+            M::GET,
+            &format!("{list}&{query}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let ids: Vec<_> = page["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["problemId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{query}");
+    }
+    for query in ["tag.status=proved", "tag.source=", "tag.form=%00", "subject=a&subject=b&subject=c&subject=d&tag.source=a&tag.form=b&tag.subject=c&tag.collection=d&tag.collection=e"] {
+        for path in ["/api/v1/problems", "/api/v1/problems/tags"] {
+            expect(&app, M::GET, &format!("{path}?{query}"), &headers, Value::Null, 400).await;
+        }
+    }
+    let options = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/tags?locale=zh&tag.form=%24conj.1",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    let tags = options["tags"].as_array().unwrap();
+    assert_eq!(tags.len(), 5);
+    assert_eq!(
+        tags[0],
+        json!({"category":"form","key":"$conj.1","en":"Conjecture","zh":"猜想"})
+    );
+    assert!(tags.contains(
+        &json!({"category":"collection","key":"集成试点","en":"Integration pilot","zh":"集成试点"})
+    ));
+    assert!(tags
+        .contains(&json!({"category":"subject","key":"Arithmetic","en":"Arithmetic","zh":"算术"})));
     app.store.db.drop().await.unwrap();
 }
 

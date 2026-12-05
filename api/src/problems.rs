@@ -4,6 +4,7 @@ use crate::proofs::{
     ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
+use crate::tags::{Tag, TagCategory, LEGACY_LABELS};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -12,6 +13,7 @@ use mongodb::{
     Collection, Database, IndexModel,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 use url::Url;
 use utoipa::ToSchema;
@@ -84,7 +86,7 @@ struct Browse {
     locale: &'static str,
     status: Option<ProofStatus>,
     query: String,
-    subjects: Vec<String>,
+    tags: TagFilters,
     before: Option<String>,
     after: Option<String>,
     limit: usize,
@@ -114,17 +116,95 @@ fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::P
     Ok(url::form_urlencoded::parse(raw.as_bytes()))
 }
 
-fn push_subject(subjects: &mut Vec<String>, value: &str) -> Result<()> {
-    let subject = value.trim();
-    if subject.is_empty()
-        || subjects.len() == 8
-        || (subject.len() > MAX_SUBJECT_BYTES && subject.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
-        || subject.chars().any(char::is_control)
-    {
-        return Err(INVALID_QUERY);
+// Legacy URLs have one OR group across all categories. A typed URL has one
+// OR group per category, and a problem must match every requested group.
+#[derive(Default)]
+struct TagFilters {
+    groups: BTreeMap<Option<&'static str>, Vec<String>>,
+}
+
+impl TagFilters {
+    fn push(&mut self, param: &str, value: &str) -> Result<()> {
+        let category = if param == "subject" {
+            None
+        } else {
+            let suffix = param.strip_prefix("tag.").ok_or(INVALID_QUERY)?;
+            Some(
+                TagCategory::ALL
+                    .into_iter()
+                    .map(|category| category.as_str())
+                    .find(|name| *name == suffix)
+                    .ok_or(INVALID_QUERY)?,
+            )
+        };
+        let key = value.trim();
+        let selected = self.groups.values().map(Vec::len).sum();
+        if !crate::tag_filter_budget::can_add(selected)
+            || key.is_empty()
+            || (key.len() > MAX_SUBJECT_BYTES && key.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
+            || key.chars().any(char::is_control)
+        {
+            return Err(INVALID_QUERY);
+        }
+        self.groups
+            .entry(category)
+            .or_default()
+            .push(key.to_owned());
+        Ok(())
     }
-    subjects.push(subject.to_owned());
-    Ok(())
+
+    fn catalog_match(&self) -> Document {
+        let clauses: Vec<_> = self
+            .groups
+            .iter()
+            .map(|(category, keys)| {
+                let canonical = match category {
+                    Some(category) => {
+                        doc! {"tags": {"$elemMatch": {"category": *category, "key": {"$in": keys}}}}
+                    }
+                    None => doc! {"tags.key": {"$in": keys}},
+                };
+                // A legacy record has no tags array. Filter its stable keys directly so
+                // MongoDB only builds bilingual display labels for the returned page.
+                let legacy_keys: Vec<_> = keys
+                    .iter()
+                    .filter(|key| {
+                        category.is_none_or(|expected| {
+                            let actual = LEGACY_LABELS
+                                .iter()
+                                .find(|(en, zh, _)| key.as_str() == *en || key.as_str() == *zh)
+                                .map_or(TagCategory::Subject, |(_, _, category)| *category);
+                            actual.as_str() == expected
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if legacy_keys.is_empty() {
+                    canonical
+                } else {
+                    doc! {"$or": [canonical, {"tags": null, "subjects": {"$in": legacy_keys}}]}
+                }
+            })
+            .collect();
+        doc! {"$and": clauses}
+    }
+
+    fn option_priority(&self) -> Bson {
+        let clauses: Vec<_> = self
+            .groups
+            .iter()
+            .map(|(category, keys)| {
+                let key_matches = doc! {"$in": ["$_id.key", {"$literal": keys}]};
+                match category {
+                    Some(category) => {
+                        doc! {"$and": [{"$eq": ["$_id.category", *category]}, key_matches]}
+                    }
+                    None => key_matches,
+                }
+            })
+            .collect();
+        doc! {"$or": clauses}.into()
+    }
 }
 
 impl Browse {
@@ -133,14 +213,18 @@ impl Browse {
             locale: &LOCALES.default_locale,
             status: Some(ProofStatus::Unproved),
             query: String::new(),
-            subjects: Vec::new(),
+            tags: TagFilters::default(),
             before: None,
             after: None,
             limit: 20,
         };
         let mut seen = std::collections::HashSet::new();
         for (key, value) in params(raw, MAX_BROWSE_QUERY_BYTES)? {
-            if key != "subject" && !seen.insert(key.clone().into_owned()) {
+            if key == "subject" || key.starts_with("tag.") {
+                browse.tags.push(&key, &value)?;
+                continue;
+            }
+            if !seen.insert(key.clone().into_owned()) {
                 return Err(INVALID_QUERY);
             }
             match key.as_ref() {
@@ -155,7 +239,6 @@ impl Browse {
                 }
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
-                "subject" => push_subject(&mut browse.subjects, &value)?,
                 "before" | "after" if crate::problem_ids::valid(&value) => {
                     let cursor = if key == "before" {
                         &mut browse.before
@@ -182,8 +265,8 @@ impl Browse {
 
     fn filter(&self) -> Document {
         let mut filter = ready();
-        if !self.subjects.is_empty() {
-            filter.insert("subjects", doc! { "$in": &self.subjects });
+        if !self.tags.groups.is_empty() {
+            filter.extend(self.tags.catalog_match());
         }
         if !self.query.is_empty() {
             let pattern = doc! { "$regex": literal_regex(&self.query), "$options": "i" };
@@ -229,6 +312,35 @@ pub(crate) fn translated_subjects(locale: &str) -> Document {
     }}
 }
 
+// Old records store subjects and per-locale translations. A stored tags array,
+// including an empty one, is authoritative for records edited through the tag API.
+pub(crate) fn effective_tags() -> Document {
+    let known: Vec<_> = LEGACY_LABELS
+        .iter()
+        .map(|(en, zh, category)| doc! {"en": *en, "zh": *zh, "category": category.as_str()})
+        .collect();
+    let en = subject_translation("en", "$$key");
+    let zh = subject_translation("zh", "$$key");
+    let legacy = doc! {"$map": {
+        "input": {"$ifNull": ["$subjects", []]}, "as": "key",
+        "in": {"$let": {
+            "vars": {
+                "known": {"$arrayElemAt": [{"$filter": {
+                    "input": {"$literal": known}, "as": "entry",
+                    "cond": {"$in": ["$$key", ["$$entry.en", "$$entry.zh"]]}
+                }}, 0]},
+                "en": en, "zh": zh
+            },
+            "in": {
+                "key": "$$key", "category": {"$ifNull": ["$$known.category", "subject"]},
+                "en": {"$ifNull": ["$$en", "$$known.en", "$$key"]},
+                "zh": {"$ifNull": ["$$zh", "$$known.zh", "$$en", "$$known.en", "$$key"]}
+            }
+        }}
+    }};
+    doc! {"$ifNull": ["$tags", legacy]}
+}
+
 fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
@@ -256,6 +368,7 @@ struct SummaryRow {
     title: String,
     #[serde(flatten)]
     subjects: Subjects,
+    tags: Vec<Tag>,
     status: ProofStatus,
 }
 
@@ -267,6 +380,7 @@ struct ProblemSummary {
     title: String,
     #[serde(flatten)]
     subjects: Subjects,
+    tags: Vec<Tag>,
     status: ProofStatus,
 }
 
@@ -279,6 +393,7 @@ impl TryFrom<SummaryRow> for ProblemSummary {
             problem_id,
             title: row.title,
             subjects: row.subjects,
+            tags: row.tags,
             status: row.status,
         })
     }
@@ -305,6 +420,10 @@ struct ProblemPage {
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
+        ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
+        ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated source keys match any within this category. Every selected category must match (up to eight keys total)."),
+        ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated form keys match any within this category. Every selected category must match (up to eight keys total)."),
+        ("tag.collection" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated collection keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("before" = Option<String>, Query, description = "Canonical problemId for the next page. Use with the same filters"),
         ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
@@ -342,7 +461,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     pipeline.push(
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
-            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "status": 1
+            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": effective_tags(), "status": 1
         }},
     );
     let mut rows: Vec<SummaryRow> = collection
@@ -409,16 +528,17 @@ struct SubjectRow {
 )]
 async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
     let mut locale = None;
-    let mut selected = Vec::new();
+    let mut filters = TagFilters::default();
     for (key, value) in params(raw.as_deref(), MAX_BROWSE_QUERY_BYTES)? {
         match key.as_ref() {
             "locale" if locale.is_none() => {
                 locale = Some(registered_locale(&value).ok_or(INVALID_QUERY)?)
             }
-            "subject" => push_subject(&mut selected, &value)?,
+            "subject" => filters.push(&key, &value)?,
             _ => return Err(INVALID_QUERY),
         }
     }
+    let selected = filters.groups.remove(&None).unwrap_or_default();
     // Any ready problem can supply a label for its key. Prefer the requested language
     // across all of them, then English. Within one language choose a deterministic label.
     let mut group = doc! {"_id": "$subjects"};
@@ -452,6 +572,53 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
         subject_keys,
         subjects,
     }))
+}
+
+#[derive(Serialize, ToSchema)]
+struct TagOptions {
+    tags: Vec<Tag>,
+}
+
+/// Return up to 100 bilingual tag options from public problems, prioritizing selected keys.
+#[utoipa::path(get, path = "/api/v1/problems/tags", operation_id = "listProofTags",
+    params(
+        ("locale" = Option<String>, Query, description = "Registered display language used to order suggestions. Defaults to English."),
+        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected legacy stable keys in any category."),
+        ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected subject keys (up to eight total)."),
+        ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected source keys (up to eight total)."),
+        ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected form keys (up to eight total)."),
+        ("tag.collection" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected collection keys (up to eight total).")
+    ),
+    responses((status = 200, body = TagOptions), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
+)]
+async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
+    let mut locale = None;
+    let mut filters = TagFilters::default();
+    for (key, value) in params(raw.as_deref(), MAX_BROWSE_QUERY_BYTES)? {
+        match key.as_ref() {
+            "locale" if locale.is_none() => {
+                locale = Some(registered_locale(&value).ok_or(INVALID_QUERY)?)
+            }
+            _ => filters.push(&key, &value)?,
+        }
+    }
+    let language = locale.unwrap_or(&LOCALES.default_locale);
+    let collection = app.public_problems.collection(&app.store.db).await?;
+    let tags = collection.aggregate([
+        doc! {"$match": ready()},
+        doc! {"$project": {"tags": effective_tags()}},
+        doc! {"$unwind": "$tags"},
+        doc! {"$group": {
+            "_id": {"category": "$tags.category", "key": "$tags.key"},
+            "en": {"$max": "$tags.en"}, "zh": {"$max": "$tags.zh"}
+        }},
+        doc! {"$set": {"selected": filters.option_priority()}},
+        doc! {"$sort": {"selected": -1, "_id.category": 1, language: 1, "_id.key": 1}},
+        doc! {"$limit": 100},
+        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1}},
+    ]).with_type::<Tag>().collation(catalog_collation()).max_time(MAX_TIME)
+        .await?.try_collect().await?;
+    Ok(Json(TagOptions { tags }))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -506,6 +673,7 @@ struct DetailRow {
     lean_statement: String,
     #[serde(flatten)]
     subjects: Subjects,
+    tags: Vec<Tag>,
     #[serde(default)]
     references: Vec<publishing::Reference>,
     repository: RepositoryRow,
@@ -534,6 +702,7 @@ struct ProblemDetail {
     lean_statement: String,
     #[serde(flatten)]
     subjects: Subjects,
+    tags: Vec<Tag>,
     references: Vec<Reference>,
     repository: Repository,
     target: Target,
@@ -701,7 +870,7 @@ async fn detail(
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "references": 1,
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": effective_tags(), "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
                 "verdict": decision_verdict()
             }},
@@ -793,6 +962,7 @@ async fn detail(
         assumptions: row.assumptions,
         lean_statement: row.lean_statement,
         subjects: row.subjects,
+        tags: row.tags,
         references,
         repository,
         target: row.target,
@@ -805,7 +975,7 @@ async fn detail(
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, detail, subjects),
+    paths(list, detail, subjects, tags),
     components(schemas(
         ProofStatus,
         ProblemPage,
@@ -815,6 +985,9 @@ async fn detail(
         Repository,
         Target,
         PublicProof,
+        Tag,
+        TagCategory,
+        TagOptions,
         Subjects
     ))
 )]
@@ -824,5 +997,6 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
         .route("/api/v1/problems/subjects", get(subjects))
+        .route("/api/v1/problems/tags", get(tags))
         .route("/api/v1/problems/{problemId}", get(detail))
 }
