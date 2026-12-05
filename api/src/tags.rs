@@ -36,6 +36,7 @@ pub(crate) struct Tag {
 
 // Bilingual fallbacks for the subjects already used in the public catalog.
 pub(crate) const LEGACY_LABELS: &[(&str, &str, TagCategory)] = &[
+    ("Mathematics", "数学", TagCategory::Subject),
     ("Computer science", "计算机科学", TagCategory::Subject),
     ("Algorithms", "算法", TagCategory::Subject),
     ("Physics", "物理学", TagCategory::Subject),
@@ -47,9 +48,7 @@ pub(crate) const LEGACY_LABELS: &[(&str, &str, TagCategory)] = &[
 
 impl Tag {
     pub(crate) fn from_subject(key: &str, english: Option<&str>, chinese: Option<&str>) -> Self {
-        let known = LEGACY_LABELS
-            .iter()
-            .find(|(en, zh, _)| key == *en || key == *zh);
+        let known = known_label(key);
         let en = english.or(known.map(|entry| entry.0)).unwrap_or(key);
         Self {
             key: key.to_owned(),
@@ -72,8 +71,74 @@ impl Tag {
 
     pub(crate) fn legacy_subject(&self) -> bool {
         self.category == TagCategory::Subject
-            || LEGACY_LABELS.iter().any(|(en, zh, category)| {
-                self.category == *category && (self.key == *en || self.key == *zh)
-            })
+            || known_label(&self.key).is_some_and(|(_, _, category)| self.category == *category)
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct TagKeyAlias {
+    pub category: TagCategory,
+    pub key: String,
+    pub alias: String,
+}
+
+pub(crate) fn known_label(key: &str) -> Option<&'static (&'static str, &'static str, TagCategory)> {
+    LEGACY_LABELS.iter().find(|(en, zh, _)| {
+        *en == key || *zh == key || en.to_ascii_lowercase().replace(' ', "-") == key
+    })
+}
+
+pub(crate) fn english_key(key: &str) -> Option<String> {
+    if let Some((en, _, _)) = known_label(key) {
+        return Some(en.to_ascii_lowercase().replace(' ', "-"));
+    }
+    let valid = key.len() <= crate::publishing::MAX_SUBJECT_BYTES
+        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        });
+    valid.then(|| key.to_owned())
+}
+
+fn legacy_digest(key: &str) -> String {
+    use ring::digest::{digest, SHA256};
+    digest(&SHA256, key.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn legacy_key(key: &str) -> String {
+    english_key(key).unwrap_or_else(|| disambiguated_key(key))
+}
+
+pub(crate) fn disambiguated_key(key: &str) -> String {
+    // Different translations of one historical key must still resolve to the same filter.
+    let english = key
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let stem = if english
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_lowercase)
+    {
+        english[..english.len().min(96)].trim_end_matches('-')
+    } else {
+        "legacy"
+    };
+    format!("{stem}-{}", legacy_digest(key))
+}
+
+pub(crate) fn saved_key<'a>(raw: &'a str, aliases: &'a [TagKeyAlias]) -> &'a str {
+    aliases
+        .iter()
+        .find(|item| item.alias == raw)
+        .map_or(raw, |item| item.key.as_str())
 }

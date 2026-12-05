@@ -59,6 +59,87 @@ fn agent_with_claims(subject: &str, delegation: Option<&str>, extra: Value) -> H
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inputs() {
+    use crate::publishing::migrate_tag_keys;
+    let app = mongo_app().await;
+    let records = app
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("proofProblems");
+    let frozen = doc! {"statement":"原式", "leanStatement":"def p : Prop := True"};
+    let raw = doc! {"_id":"raw", "revision":4_i64, "stage":"draft", "subjects":["算法","物理学","陌生主题"],
+    "translations":{"zh":{"title":"科学"}}, "frozen": &frozen};
+    let native = doc! {"_id":"native","stage":"draft","tags":[
+    {"key":"integration-pilot","category":"form","en":"Other","zh":"另一项"},
+    {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"},
+    {"key":"其他","category":"subject","en":"Example","zh":"其他"},
+    {"key":"别的","category":"subject","en":"Example","zh":"别的"}]};
+    let alternative_translation = doc! {"_id":"translated", "subjects":["陌生主题"],
+    "translations":{"en":{"subjects":[{"key":"陌生主题","label":"Another English name"}]}}};
+    records
+        .insert_many([
+            raw,
+            native,
+            alternative_translation,
+            doc! {"_id":"empty","stage":"draft"},
+        ])
+        .await
+        .unwrap();
+    // Two application replicas can initialize the same collection together.
+    let (a, b) = tokio::join!(app.store.problems(), migrate_tag_keys(&records));
+    a.unwrap();
+    b.unwrap();
+    let raw = records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap();
+    let native = records
+        .find_one(doc! {"_id":"native"})
+        .await
+        .unwrap()
+        .unwrap();
+    let tags = |row: &mongodb::bson::Document| -> Vec<crate::tags::Tag> {
+        mongodb::bson::deserialize_from_bson(row["tags"].clone()).unwrap()
+    };
+    let raw_tags = tags(&raw);
+    assert_eq!(raw_tags[0].key, "algorithms");
+    assert_eq!(raw_tags[0].en, "Algorithms");
+    assert_eq!(raw_tags[1].key, "physics");
+    let translated = records
+        .find_one(doc! {"_id":"translated"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(raw_tags[2].key, tags(&translated)[0].key);
+    assert!(raw_tags[2].key.starts_with("legacy-"));
+    assert_eq!(raw_tags[2].zh, "陌生主题");
+    assert_eq!(raw.get_document("frozen").unwrap(), &frozen);
+    assert_eq!(raw.get_i64("revision").unwrap(), 4);
+    assert_eq!(raw.get_array("tagKeyAliases").unwrap().len(), 3);
+    let native_tags = tags(&native);
+    assert_ne!(native_tags[0].key, native_tags[1].key);
+    assert_ne!(native_tags[2].key, native_tags[3].key);
+    assert_eq!(native.get_array("tagKeyAliases").unwrap().len(), 3);
+    assert!(records
+        .find_one(doc! {"_id":"empty","tags":[]})
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
+    assert_eq!(
+        records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap(),
+        raw
+    );
+    assert_eq!(
+        records
+            .find_one(doc! {"_id":"native"})
+            .await
+            .unwrap()
+            .unwrap(),
+        native
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_draft() {
     let role = Arc::new(Mutex::new(Some("admin")));
     let routes = Router::new()
@@ -196,10 +277,102 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let mut unsafe_reference = fixture("Reference");
     unsafe_reference["references"][0]["url"] = json!("javascript:alert(1)");
     expect(&app, M::POST, PROBLEMS, &headers, unsafe_reference, 400).await;
+    for translations in [
+        json!({}),
+        json!({"en":{"subjects":[{"key":"范畴论","label":"Category theory"}]}}),
+        json!({"zh":{"subjects":[{"key":"范畴论","label":"范畴论"}]}}),
+    ] {
+        let rejected = expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &headers,
+            json!({"subjects":["范畴论"],"translations":translations}),
+            400,
+        )
+        .await;
+        assert_eq!(rejected["error"], "bilingual_subject_names_required");
+    }
+    for (subjects, en, zh, error) in [
+        (
+            json!(["一", "二"]),
+            json!([{"key":"一","label":"Field"}, {"key":"二","label":"Field"}]),
+            json!([{"key":"一","label":"甲"},{"key":"二","label":"乙"}]),
+            "duplicate_tag_key",
+        ),
+        (
+            json!(["专题一"]),
+            json!([{"key":"专题一","label":"A/B"}]),
+            json!([{"key":"专题一","label":"专题一"}]),
+            "explicit_tag_key_required",
+        ),
+    ] {
+        let result = expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &headers,
+            json!({"subjects":subjects,
+            "translations":{"en":{"subjects":en},"zh":{"subjects":zh}}}),
+            400,
+        )
+        .await;
+        assert_eq!(result["error"], error);
+    }
+    let bilingual = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &headers,
+        json!({
+            "subjects":["范畴论"],
+            "translations":{"en":{"subjects":[{"key":"范畴论","label":"Category theory"}]},
+                            "zh":{"subjects":[{"key":"范畴论","label":"范畴论"}]}}
+        }),
+        201,
+    )
+    .await;
+    let category_theory = json!([{"key":"category-theory","category":"subject","en":"Category theory","zh":"范畴论"}]);
+    assert_eq!(bilingual["content"]["tags"], category_theory);
+    let legacy_path = format!("{PROBLEMS}/{}", bilingual["id"].as_str().unwrap());
+    let saved = expect(
+        &app,
+        M::PUT,
+        &legacy_path,
+        &headers,
+        json!({
+            "revision":1,"content":{"subjects":["范畴论"]}
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(saved["content"]["tags"], category_theory);
+    let collection = app.store.problems().await.unwrap();
+    collection.update_one(doc!{"_id":ObjectId::parse_str(bilingual["id"].as_str().unwrap()).unwrap()},
+        doc!{"$unset":{"tags":"","tagKeyAliases":"","translations":""}, "$set":{"subjects":["一个已保存的旧主题"]}}
+    ).await.unwrap();
+    let preserved = expect(
+        &app,
+        M::PUT,
+        &legacy_path,
+        &headers,
+        json!({
+            "revision":2,"content":{"subjects":["一个已保存的旧主题"]}
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(preserved["content"]["tags"][0]["zh"], "一个已保存的旧主题");
+    assert!(preserved["content"]["tags"][0]["key"]
+        .as_str()
+        .unwrap()
+        .starts_with("legacy-"));
     let paper =
         json!({"key": "paper", "category": "source", "en": "Research paper", "zh": "研究论文"});
     for tags in [
         Value::Null,
+        json!([{"key":"算法","category":"subject","en":"Algorithms","zh":"算法"}]),
+        json!([{"key":"Paper Title","category":"source","en":"Paper","zh":"论文"}]),
         json!([{"key":"paper","category":"source","en":"Research paper"}]),
         json!([{"key":"paper","category":"source","en":" ","zh":"研究论文"}]),
         json!([{"key":"paper","category":"publication","en":"Paper","zh":"论文"}]),
@@ -241,7 +414,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(
         legacy_save["content"]["tags"],
         json!([
-            {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
+            {"key":"integration-pilot","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
         ])
     );
     let zh = expect(
@@ -285,8 +458,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     localized["statementSlug"] = json!("LocalizedProposition");
     localized["subjects"] = json!(["$数.学", "Physics", "Topology"]);
     localized["translations"] = json!({
-        "en": {"title": "Local proposition", "source": "English source", "subjects": [{"key": "$数.学", "label": "Mathematics"}]},
-        "zh": {"title": "局部命题中译名", "statement": "局部命题的陈述", "subjects": [{"key": "Physics", "label": "物理学"}]}
+        "en": {"title": "Local proposition", "source": "English source", "subjects": [{"key": "$数.学", "label": "Mathematical foundations"}, {"key":"Topology","label":"Topology"}]},
+        "zh": {"title": "局部命题中译名", "statement": "局部命题的陈述", "subjects": [{"key": "Physics", "label": "物理学"}, {"key":"Topology","label":"拓扑学"}, {"key":"$数.学","label":"数学基础"}]}
     });
     localized["references"][0]["translations"] = json!({
         "en": {"citation": "An example paper"},
@@ -400,8 +573,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             json!({
                 "title": if suffix.is_empty() { "Local proposition" } else { "局部命题中译名" }, "statement": expected_statement,
                 "source": "English source", "assumptions": localized["assumptions"],
-                "tags": ["Mathematics", physics, "Topology"],
-                "subjects": ["Mathematics", physics, "Topology"],
+                "tags": [if suffix.is_empty() { "Mathematical foundations" } else { "数学基础" }, physics, if suffix.is_empty() { "Topology" } else { "拓扑学" }],
+                "subjects": [if suffix.is_empty() { "Mathematical foundations" } else { "数学基础" }, physics, if suffix.is_empty() { "Topology" } else { "拓扑学" }],
                 "references": [
                     {"citation": "An example paper", "url": "https://arxiv.org/abs/2401.12345v2", "locator": locator},
                     shannon
@@ -418,6 +591,48 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         400,
     )
     .await;
+    // Imported documents can contain an empty localized field instead of omitting it.
+    app.store
+        .problems()
+        .await
+        .unwrap()
+        .update_one(
+            doc! {"_id": ObjectId::parse_str(missing["id"].as_str().unwrap()).unwrap()},
+            doc! {"$set": {"translations.zh.title": ""}},
+        )
+        .await
+        .unwrap();
+    for suffix in ["", "?locale=en", "?locale=zh"] {
+        let summaries = expect(
+            &app,
+            M::GET,
+            &format!("{PROBLEMS}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let title = summaries["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == missing["id"])
+            .unwrap()
+            .get("title")
+            .unwrap();
+        assert_eq!(title, "Local proposition");
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("{missing_path}{suffix}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["preview"]["title"], *title);
+        assert_eq!(detail["content"]["title"], "局部命题");
+    }
     let reset = expect(
         &app,
         M::PUT,
@@ -428,8 +643,14 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
-    assert_eq!(reset["content"]["translations"], json!({}));
-    assert_eq!(reset["preview"]["subjects"], json!(["Physics", "数学"]));
+    assert_eq!(
+        reset["content"]["translations"],
+        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
+    );
+    assert_eq!(
+        reset["preview"]["subjects"],
+        json!(["Physics", "Mathematics"])
+    );
     assert_eq!(
         reset["preview"]["references"],
         reset["content"]["references"]
@@ -440,19 +661,23 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let second_id = ObjectId::parse_str("6b0f5f7f0123456789b2cdef").unwrap();
     let midnight_id = ObjectId::parse_str("6b0f5f800123456789a1cdef").unwrap();
     let collection = app.store.problems().await.unwrap();
-    for (id, title, slug) in [
-        (first_id, "Displacement", None),
+    for (id, title, slug, english_title) in [
+        (first_id, "Displacement", None, None),
         (
             second_id,
-            "Sorting preserves length",
-            Some("SortingPreservesLength"),
+            "排序保持长度",
+            None,
+            Some("Sorting preserves length"),
         ),
-        (midnight_id, "Displacement", Some("displacement")),
+        (midnight_id, "Displacement", Some("displacement"), None),
     ] {
         let mut draft = mongodb::bson::serialize_to_document(&fixture(title)).unwrap();
         draft.extend(doc! {"_id": id, "revision": 1_i64, "stage": "draft"});
         if let Some(slug) = slug {
             draft.insert("statementSlug", slug);
+        }
+        if let Some(title) = english_title {
+            draft.insert("translations", doc! {"en": {"title": title}});
         }
         collection.insert_one(draft).await.unwrap();
     }
@@ -462,6 +687,20 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let unpublished = expect(&app, M::POST, &recover_path, &headers, Value::Null, 409).await;
     assert_eq!(unpublished["error"], "problem_not_published");
     let second_publish = format!("{PROBLEMS}/{second_id}/publish");
+    let translated = expect(
+        &app,
+        M::GET,
+        &format!("{PROBLEMS}/{second_id}?locale=zh"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(translated["content"]["title"], "排序保持长度");
+    assert_eq!(
+        translated["content"]["statementSlug"],
+        "SortingPreservesLength"
+    );
     let midnight_publish = format!("{PROBLEMS}/{midnight_id}/publish");
     let first = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(first["stage"], "draft");
@@ -618,6 +857,25 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             .chars()
             .map(|suffix| format!("{}{suffix}", "学".repeat(63))),
     );
+    let field_names = [
+        ("Mechanics", "力学"),
+        ("Mathematical physics", "数学物理"),
+        ("Dynamics", "动力学"),
+        ("Statics", "静力学"),
+        ("Optics", "光学"),
+        ("Acoustics", "声学"),
+        ("Electromagnetism", "电磁学"),
+        ("Thermodynamics", "热力学"),
+        ("Relativity", "相对论"),
+        ("Fluid mechanics", "流体力学"),
+    ];
+    let legacy_labels = |english: bool| {
+        subject_names
+            .iter()
+            .zip(field_names)
+            .map(|(key, (en, zh))| json!({"key":key, "label": if english { en } else { zh }}))
+            .collect::<Vec<_>>()
+    };
     let edited = expect(
         &app,
         M::PATCH,
@@ -626,9 +884,9 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         json!({
             "revision": 2, "title": "Displacement (corrected)", "subjects": subject_names,
             "translations": {
-                "en": {"assumptions": "Constant velocity"},
+                "en": {"assumptions": "Constant velocity", "subjects":legacy_labels(true)},
                 "zh": {"title": "位移", "statement": "位移可相加。", "source": "  ",
-                    "subjects": [{"key": "Mathematical Physics", "label": "数学物理"}]}
+                    "subjects": legacy_labels(false)}
             },
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4",
                 "translations": {"zh": {"locator": "定理四"}}}]

@@ -1312,7 +1312,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"运动学","en":"Kinematics","zh":"运动学"}],"voted":false,"voteCount":0},
+            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"kinematics","en":"Kinematics","zh":"运动学"}],"voted":false,"voteCount":0},
             {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[],"voted":false,"voteCount":0}
         ])
     );
@@ -1386,8 +1386,6 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let app = mongo_app().await;
     let headers = HeaderMap::new();
     let list = "/api/v1/problems";
-    let empty = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
-    assert_eq!(empty["problems"], json!([]));
     let problems = app.store.db.collection("proofProblems");
     let proved = "L4H-20261202-120103-ABCD-Preservation";
     let open_id = "L4H-20261202-120102-ABCD-UntypedSubject";
@@ -1502,6 +1500,16 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         .await
         .unwrap();
 
+    let empty = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?q=absent-title",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(empty["problems"], json!([]));
     let open = expect(
         &app,
         M::GET,
@@ -1643,7 +1651,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(
         detail["tags"][2],
         json!({
-            "key": "$legacy.Math", "category": "subject",
+            "key": "legacy-math-abf053217a3837bb35ab5f3f9cca42fa7b8b2d8f31d2ba6623f2c660bb700c81", "category": "subject",
             "en": "Discrete mathematics", "zh": "离散数学"
         })
     );
@@ -1803,6 +1811,14 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     for (query, expected) in [
         ("tag.source=paper&tag.form=%24conj.1", vec![native]),
         ("tag.form=other&tag.form=%24conj.1", vec![native]),
+        (
+            "tag.subject=arithmetic&tag.collection=integration-pilot",
+            vec![legacy],
+        ),
+        (
+            "subject=arithmetic&subject=paper",
+            vec![native, legacy, other],
+        ),
         ("tag.collection=%24conj.1", vec![other]),
         ("tag.source=paper&tag.collection=%24conj.1", vec![other]),
         (
@@ -1851,13 +1867,13 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     assert_eq!(tags.len(), 5);
     assert_eq!(
         tags[0],
-        json!({"category":"form","key":"$conj.1","en":"Conjecture","zh":"猜想"})
+        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})
     );
     assert!(tags.contains(
-        &json!({"category":"collection","key":"集成试点","en":"Integration pilot","zh":"集成试点"})
+        &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点"})
     ));
     assert!(tags
-        .contains(&json!({"category":"subject","key":"Arithmetic","en":"Arithmetic","zh":"算术"})));
+        .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术"})));
     app.store.db.drop().await.unwrap();
 }
 
