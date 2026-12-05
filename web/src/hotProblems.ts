@@ -1,11 +1,11 @@
 import { expectedSubjectHeader } from './account.ts'
 import type { Locale } from './locale.ts'
-import { CatalogError, validProblemId } from './problems.ts'
+import { CatalogError, isProblemTag, validProblemId, type ProblemTag } from './problems.ts'
 
 export type HotProblem = {
   problemId: string
   title: string
-  subjects: string[]
+  tags: ProblemTag[]
   voteCount: number
   voted: boolean
 }
@@ -14,8 +14,8 @@ const problems = '/api/v1/problems'
 
 function isHotProblem(row: Partial<HotProblem> | null): row is HotProblem {
   return Boolean(row && typeof row.problemId === 'string' && validProblemId(row.problemId)
-    && typeof row.title === 'string' && Array.isArray(row.subjects)
-    && row.subjects.every(subject => typeof subject === 'string')
+    && typeof row.title === 'string' && Array.isArray(row.tags)
+    && row.tags.every(isProblemTag)
     && typeof row.voteCount === 'number' && Number.isSafeInteger(row.voteCount) && row.voteCount >= 0
     && typeof row.voted === 'boolean' && (!row.voted || row.voteCount > 0))
 }

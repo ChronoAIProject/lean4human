@@ -5,33 +5,55 @@ export type ProofStatus = (typeof proofStatuses)[number]
 export const statusFilters = [...proofStatuses, 'all'] as const
 export type StatusFilter = (typeof statusFilters)[number]
 
+export const tagCategories = ['subject', 'source', 'form', 'collection'] as const
+export type TagCategory = (typeof tagCategories)[number]
+export type TagFilter = { category: TagCategory; key: string }
+export type ProblemTag = TagFilter & { en: string; zh: string }
+
+export function tagName(tag: ProblemTag, locale: Locale) {
+  return locale === 'zh' ? tag.zh : tag.en
+}
+
+export function isProblemTag(value: unknown): value is ProblemTag {
+  if (!value || typeof value !== 'object') return false
+  const tag = value as Partial<ProblemTag>
+  return tagCategories.some(category => category === tag.category) &&
+    typeof tag.key === 'string' && typeof tag.en === 'string' && typeof tag.zh === 'string'
+}
+
+export function tagOptions(tags: ProblemTag[], locale: Locale) {
+  const seen = new Set<string>()
+  const ambiguous = new Set<string>()
+  for (const tag of tags) {
+    const name = tagName(tag, locale)
+    if (seen.has(name)) ambiguous.add(name)
+    seen.add(name)
+  }
+  return tags.map(tag => {
+    const name = tagName(tag, locale)
+    return { tag, label: ambiguous.has(name) ? name + ' (' + tag.key + ')' : name }
+  })
+}
+
+function validTags(tags: unknown): tags is ProblemTag[] {
+  return Array.isArray(tags) && tags.every(isProblemTag)
+}
+
+export function sameTag(left: TagFilter, right: TagFilter) {
+  return left.category === right.category && left.key === right.key
+}
+
 export type ProblemFilters = {
   status: StatusFilter
   q: string
-  subjects: string[]
+  subjects: string[] // Published subject= links keep their original union across categories.
+  tags: TagFilter[]
   before?: string
   after?: string
 }
 
-type SubjectFields = {
-  subjects: string[]
-  subjectKeys: string[]
-}
-
-export function subjectOptions({ subjects, subjectKeys }: SubjectFields) {
-  const repeated = new Set<string>()
-  const seen = new Set<string>()
-  for (const subject of subjects) {
-    if (seen.has(subject)) repeated.add(subject)
-    seen.add(subject)
-  }
-  return subjectKeys.map((key, index) => {
-    const label = subjects[index]
-    return { key, label: repeated.has(label) ? label + ' (' + key + ')' : label }
-  })
-}
-
-type Summary = SubjectFields & {
+type Summary = {
+  tags: ProblemTag[]
   problemId: string
   title: string
   status: ProofStatus
@@ -88,9 +110,9 @@ export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'probl
 
 const endpoint = '/api/v1/problems'
 const contributionSuffix = '/contribute'
-export const maxSubjectFilters = 8
-export const maxSubjectBytes = 192
-const legacySubjectCharacters = 80
+export const maxTagFilters = 8
+export const maxTagKeyBytes = 192
+const legacyKeyCharacters = 80
 
 export function validProblemId(value: string): boolean {
   if (value.length > 100) return false
@@ -110,10 +132,14 @@ function canonicalId(value: string | null | undefined): string | undefined {
 export function problemRoute(url: URL) {
   const params = url.searchParams
   const status = params.get('status')
+  const subjects = [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxTagFilters)
+  const tags = tagCategories.flatMap(category =>
+    [...new Set(params.getAll('tag.' + category).filter(Boolean))].map(key => ({ category, key })),
+  ).slice(0, maxTagFilters - subjects.length)
   const filters: ProblemFilters = {
     status: statusFilters.find(filter => filter === status) ?? 'unproved',
     q: (params.get('q') ?? '').trim(),
-    subjects: [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxSubjectFilters),
+    subjects, tags,
     before: canonicalId(params.get('before')),
     after: params.has('before') ? undefined : canonicalId(params.get('after')),
   }
@@ -123,12 +149,17 @@ export function problemRoute(url: URL) {
   return { rawIdentifier: detail || undefined, identifier, contribute, filters }
 }
 
+function appendTagParams(params: URLSearchParams, filters: Pick<ProblemFilters, 'subjects' | 'tags'>) {
+  for (const key of filters.subjects) params.append('subject', key)
+  for (const { category, key } of filters.tags) params.append('tag.' + category, key)
+}
+
 function filterQuery(filters: ProblemFilters, locale?: Locale) {
   const params = new URLSearchParams()
   if (locale) params.set('locale', locale)
   if (filters.status !== 'unproved') params.set('status', filters.status)
   if (filters.q) params.set('q', filters.q)
-  for (const subject of filters.subjects) params.append('subject', subject)
+  appendTagParams(params, filters)
   if (filters.before) params.set('before', filters.before)
   if (filters.after) params.set('after', filters.after)
   const query = params.toString()
@@ -139,13 +170,22 @@ export function catalogHref(locale: Locale, filters: ProblemFilters) {
   return pageHref(locale, 'problems') + filterQuery(filters)
 }
 
-export function addSubjectFilter(locale: Locale, filters: ProblemFilters, input: string) {
-  // Use the same whitespace as the API so valid names containing U+FEFF remain exact.
-  const subject = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
-  if (!subject || filters.subjects.includes(subject) || filters.subjects.length >= maxSubjectFilters) return
-  if (/\p{Cc}/u.test(subject) ||
-    (new TextEncoder().encode(subject).length > maxSubjectBytes && [...subject].length > legacySubjectCharacters)) return
-  return catalogHref(locale, { ...filters, subjects: [...filters.subjects, subject] })
+export function addTagFilter(locale: Locale, filters: ProblemFilters, { category, key: input }: TagFilter) {
+  const key = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  if (!key || filters.tags.some(tag => sameTag(tag, { category, key })) ||
+    filters.tags.length + filters.subjects.length >= maxTagFilters) return
+  if (/\p{Cc}/u.test(key) || (new TextEncoder().encode(key).length > maxTagKeyBytes && [...key].length > legacyKeyCharacters)) return
+  return catalogHref(locale, { ...filters, before: undefined, after: undefined, tags: [...filters.tags, { category, key }] })
+}
+
+export function catalogCollections(available: ProblemTag[]) {
+  const classic = available.find(tag => tag.category === 'collection' && tag.key === 'classic-problems')
+  const paper = available.find(tag => tag.category === 'source' && tag.key === 'research-paper')
+  const questions = available.filter(tag => tag.category === 'form' && ['open-question', 'conjecture'].includes(tag.key))
+  const collections: { name: string; tags: TagFilter[] }[] = []
+  if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
+  if (paper && questions.length) collections.push({ name: 'paperQuestions', tags: [paper, ...questions] })
+  return collections
 }
 
 export function problemHref(locale: Locale, identifier: string) {
@@ -189,7 +229,10 @@ function validateProofStatus(status: unknown) {
 
 export async function browseProblems(locale: Locale, filters: ProblemFilters, signal: AbortSignal, request = fetch) {
   const page = await get<ProblemPage>(endpoint + filterQuery(filters, locale), signal, request)
-  for (const problem of page.problems) validateProofStatus(problem?.status)
+  for (const problem of page.problems) {
+    validateProofStatus(problem?.status)
+    if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
+  }
   return page
 }
 
@@ -201,7 +244,7 @@ export async function readVerifiedExample(
   const example = page.problems[0]
   if (!example) return null
   if (example.status !== status || !validProblemId(example.problemId) ||
-    typeof example.title !== 'string' || !Array.isArray(example.subjects)) {
+    typeof example.title !== 'string' || !validTags(example.tags)) {
     throw new Error('Catalog API returned an invalid verified example')
   }
   return example
@@ -213,11 +256,14 @@ export async function readProblem(
   const query = new URLSearchParams({ locale, ...cursors })
   const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + '?' + query, signal, request)
   validateProofStatus(problem?.status)
+  if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
   return problem
 }
 
-export async function readSubjects(locale: Locale, selected: string[], signal: AbortSignal, request = fetch) {
+export async function readTags(locale: Locale, filters: Pick<ProblemFilters, 'subjects' | 'tags'>, signal: AbortSignal, request = fetch) {
   const query = new URLSearchParams({ locale })
-  for (const key of selected) query.append('subject', key)
-  return subjectOptions(await get<SubjectFields>(endpoint + '/subjects?' + query, signal, request))
+  appendTagParams(query, filters)
+  const { tags } = await get<{ tags: ProblemTag[] }>(endpoint + '/tags?' + query, signal, request)
+  if (!validTags(tags)) throw new Error('Invalid catalog tags')
+  return tags
 }

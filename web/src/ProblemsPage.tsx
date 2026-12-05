@@ -8,10 +8,10 @@ import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addSubjectFilter, browseProblems, CatalogError, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, maxSubjectFilters,
-  problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters, subjectOptions,
+  addTagFilter, browseProblems, CatalogError, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, maxTagFilters,
+  problemFormula, problemHref, problemRoute, readProblem, readTags, sameTag, statusFilters, tagCategories, tagName, tagOptions,
 } from './problems'
-import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter } from './problems'
+import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter, TagCategory, ProblemTag } from './problems'
 import './problems.css'
 
 const statusIcons: Record<StatusFilter, typeof CircleCheck> = {
@@ -69,7 +69,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
           })}
         </nav>
       </div>
-      <SubjectPicker key={JSON.stringify([locale, filters.subjects])} locale={locale} filters={start} />
+      <TagPicker key={JSON.stringify([locale, filters.subjects, filters.tags])} locale={locale} filters={start} />
     </aside>
     <section className="catalog-results" id="catalog-results" tabIndex={-1} aria-label={t.index}>
       <CatalogResults key={activeQuery} locale={locale} filters={filters} />
@@ -92,53 +92,88 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
   </form>
 }
 
-function SubjectPicker({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
+function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
-  const [load] = useState(() => (signal: AbortSignal) => readSubjects(locale, filters.subjects, signal))
-  const { result } = useCatalogRequest(load)
+  const [load] = useState(() => (signal: AbortSignal) => readTags(locale, filters, signal))
+  const { result, retry } = useCatalogRequest(load)
   const available = result && 'data' in result ? result.data : []
+  const [category, setCategory] = useState<TagCategory>('subject')
   const [selection, setSelection] = useState('')
-  const [subject, setSubject] = useState('')
-  const manual = !available.length || selection === 'manual'
-  const key = manual ? subject : selection.slice('key:'.length)
-  const href = addSubjectFilter(locale, filters, key)
+  const [manualKey, setManualKey] = useState('')
+  const choices = available.filter(tag => tag.category === category && !filters.tags.some(selected => sameTag(selected, tag)))
+  const manual = selection === 'manual'
+  const href = addTagFilter(locale, filters, { category, key: manual ? manualKey : selection.slice(4) })
+  const collections = catalogCollections(available)
+
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (href) navigateTo(href)
   }
-  return <div className="catalog-subjects">
-    <h2 id="catalog-subject-heading">{t.subjects}</h2>
-    {filters.subjects.length < maxSubjectFilters && <form className="catalog-subject-form" onSubmit={add}>
-      <div className="catalog-subject-control">
-        {available.length > 0 && <select aria-labelledby="catalog-subject-heading" value={selection}
-          onChange={event => setSelection(event.target.value)}>
-          <option value="" disabled>{t.subjectHint}</option>
-          {available.filter(({ key }) => !filters.subjects.includes(key)).map(({ key, label }) =>
-            <option key={key} value={'key:' + key}>{label}</option>)}
-          <option value="manual">{t.subjectExact}</option>
-        </select>}
-        {manual && <input aria-label={t.subjectExact} placeholder={t.subjectHint} maxLength={maxSubjectBytes}
-          value={subject} onChange={event => { setSubject(event.target.value); setSelection('manual') }} />}
+  const selected = [
+    ...filters.subjects.map(key => ({
+      key: 'legacy:' + key, tag: available.find(tag => tag.key === key), fallback: key,
+      group: t.legacySubjects, href: catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== key) }),
+    })),
+    ...filters.tags.map(filter => ({
+      key: filter.category + ':' + filter.key, tag: available.find(tag => sameTag(filter, tag)), fallback: filter.key,
+      group: t[filter.category], href: catalogHref(locale, { ...filters, tags: filters.tags.filter(tag => !sameTag(tag, filter)) }),
+    })),
+  ]
+  return <div className="catalog-tag-picker">
+    <h2 id="catalog-tag-heading">{t.tags}</h2>
+    {selected.length < maxTagFilters && <form className="catalog-tag-form" onSubmit={add}>
+      <div className="catalog-tag-control">
+        <select aria-label={t.tagCategory} value={category} onChange={event => {
+          setCategory(event.target.value as TagCategory)
+          setSelection('')
+          setManualKey('')
+        }}>
+          {tagCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
+        </select>
+        <select aria-labelledby="catalog-tag-heading" value={selection} onChange={event => setSelection(event.target.value)}>
+          <option value="" disabled>{t.tagHint}</option>
+          {tagOptions(choices, locale).map(({ tag, label }) =>
+            <option key={tag.key} value={'key:' + tag.key}>{label}</option>)}
+          <option value="manual">{t.tagExact}</option>
+        </select>
+        {manual && <input aria-label={t.tagExact} placeholder={t.tagExact} maxLength={maxTagKeyBytes}
+          value={manualKey} onChange={event => setManualKey(event.target.value)} />}
       </div>
       <button type="submit" disabled={!href}>{t.add}</button>
     </form>}
-    {filters.subjects.length > 0 && <ul className="catalog-tags">
-      {filters.subjects.map(key => {
-        const label = available.find(option => option.key === key)?.label ?? key
-        return <li key={key}><a aria-label={t.remove.replace('{subject}', () => label)}
-          href={catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== key) })}>
+    {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
+    {selected.length > 0 && <ul className="catalog-tags">
+      {selected.map(({ key, tag, group, href, fallback }) => {
+        const label = group + ' · ' + (tag ? tagName(tag, locale) : fallback)
+        return <li key={key}><a aria-label={t.remove.replace('{tag}', () => label)} href={href}>
           {label}<X size={12} aria-hidden="true" />
         </a></li>
       })}
     </ul>}
+    {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
+      <a key={name} href={catalogHref(locale, { status: 'all', q: '', subjects: [], tags })}>{t[name]}</a>
+    )}</nav>}
   </div>
+}
+
+function TagLinks({ tags, locale, filters }: { tags: ProblemTag[]; locale: Locale; filters: ProblemFilters }) {
+  const t = messages(locale, 'problems')
+  if (!tags.length) return null
+  return <ul className="catalog-tags catalog-row-tags" aria-label={t.tags}>
+    {tagOptions(tags, locale).map(({ tag, label }) => {
+      const href = addTagFilter(locale, filters, tag)
+      return <li key={tag.category + ':' + tag.key} title={t[tag.category] + ' · ' + label}>
+        {href ? <a href={href}>{label}</a> : <span>{label}</span>}
+      </li>
+    })}
+  </ul>
 }
 
 function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, filters, signal))
   const { result, retry } = useCatalogRequest<ProblemPage>(load)
-  const reset: ProblemFilters = { status: 'all', q: '', subjects: [] }
+  const reset: ProblemFilters = { status: 'all', q: '', subjects: [], tags: [] }
   if (!result) return <div className="catalog-message" role="status"><p>{t.loading}</p></div>
   if ('error' in result) {
     const invalid = result.error instanceof CatalogError && result.error.status === 400
@@ -149,7 +184,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     </div>
   }
   if (!result.data.problems.length) {
-    const narrowed = Boolean(filters.q || filters.subjects.length || filters.before || filters.after)
+    const narrowed = Boolean(filters.q || filters.subjects.length || filters.tags.length || filters.before || filters.after)
     return <div className="catalog-message" role="status">
       <BookOpen size={24} aria-hidden="true" />
       <h3>{narrowed ? t.noMatches : t[filters.status + 'Empty']}</h3>
@@ -161,7 +196,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   const { problems, previousAfter, nextBefore } = result.data
   return <>
     <div className="catalog-columns" aria-hidden="true">
-      <span>{t.proposition}</span><span>{t.subjects}</span><span>{t.status}</span>
+      <span>{t.proposition}</span><span>{t.tags}</span><span>{t.status}</span>
     </div>
     <ol className="catalog-list" aria-label={t.index}>
       {problems.map(problem => <CatalogRow key={problem.problemId} problem={problem} locale={locale} filters={filters} />)}
@@ -188,11 +223,7 @@ function CatalogRow({ problem, locale, filters }: {
         <strong>{problem.title}</strong>
         <span className="catalog-identifier">{problem.problemId}</span>
       </a>
-      {problem.subjects.length > 0 && <ul className="catalog-tags catalog-row-tags">
-        {subjectOptions(problem).map(({ key, label }) => <li key={key}><a
-          href={catalogHref(locale, { ...filters, subjects: [key], before: undefined, after: undefined })}
-        >{label}</a></li>)}
-      </ul>}
+      <TagLinks tags={problem.tags} locale={locale} filters={filters} />
       <div className="catalog-row-actions">
         <Status status={problem.status} text={t[problem.status]} />
         <button type="button" aria-expanded={expanded} aria-controls={panelId}
@@ -315,9 +346,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       </div>
       <div className="problem-metadata">
         <span className="catalog-identifier">{problem.problemId}</span>
-        {problem.subjects.length > 0 && <ul className="catalog-tags">
-          {subjectOptions(problem).map(({ key, label }) => <li key={key}><a href={catalogHref(locale, { status: 'all', q: '', subjects: [key] })}>{label}</a></li>)}
-        </ul>}
+        <TagLinks tags={problem.tags} locale={locale} filters={{ status: 'all', q: '', subjects: [], tags: [] }} />
       </div>
     </header>
     <div className="problem-detail-grid">

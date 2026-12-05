@@ -4,7 +4,7 @@ import { readVerifiedExample } from './problems.ts'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-TwoIsEven'
-const row = { problemId, title: 'Two is even', subjects: ['Arithmetic'], voteCount: 3, voted: false }
+const row = { problemId, title: 'Two is even', tags: [{ category: 'subject', key: 'Arithmetic', en: 'Arithmetic', zh: '算术' }], voteCount: 3, voted: false }
 const subject = 'Ada/甲'
 
 test('the public feed works without a session cookie and preserves its ranking', async () => {
@@ -80,7 +80,7 @@ test('a stale problem or changed account surfaces the API failure', async () => 
 test('verified examples request only the first localized result of each outcome', async () => {
   const signal = new AbortController().signal
   for (const [locale, status] of [['zh', 'proved'], ['en', 'disproved']] as const) {
-    const example = { ...row, status, subjectKeys: ['Arithmetic'] }
+    const example = { ...row, status }
     const result = await readVerifiedExample(locale, status, signal, async (url, init) => {
       assert.equal(url, '/api/v1/problems?locale=' + locale + '&status=' + status + '&limit=1')
       assert.equal(init?.signal, signal)

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addSubjectFilter, browseProblems, catalogHref, contributionHref, contributionPrompt, maxSubjectBytes, problemFormula, problemHref, problemRoute, readProblem, readSubjects, statusFilters } from './problems.ts'
+import { addTagFilter, browseProblems, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, statusFilters, tagName, tagOptions } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
@@ -103,7 +103,7 @@ test('both catalog entry points expose the same status filters and default to op
 
 const problem: ProblemDetail = {
   problemId: 'L4H-20261202-120102-ABCD-TwoIsEven',
-  title: 'Two is even', status: 'unproved', subjects: ['Arithmetic'], subjectKeys: ['算术'],
+  title: 'Two is even', status: 'unproved', tags: [{ category: 'subject', key: '算术', en: 'Arithmetic', zh: '算术' }],
   statement: 'Two is even.', source: '', assumptions: '', leanStatement: 'Even (2 : Nat)', references: [],
   repository: {
     id: '42', url: 'https://github.com/example/two-is-even',
@@ -159,36 +159,64 @@ test('the copied prompt uses the selected language for every field and preserves
   }
 })
 
-test('localized subject choices distinguish equal labels and keep filter keys across language changes', async () => {
+test('classified tag links and legacy subjects preserve key groups across languages and pagination', async () => {
   const signal = new AbortController().signal
-  const keys = ['数论', 'arithmetic', 'legacy.$1']
-  const selected = keys.slice(1)
   const origin = new URL('https://app.test/')
-  const available = await readSubjects('en', selected, signal, async (url, init) => {
+  const before = problem.problemId
+  const entry = new URL('/en/problems?status=all&subject=数论&subject=试点&tag.source=paper&tag.form=conjecture&tag.form=open&tag.form=open&before=' + before, origin)
+  const route = problemRoute(new URL(languageLocation(entry, 'zh'), entry))
+  const selected = { subjects: ['数论', '试点'], tags: [
+    { category: 'source', key: 'paper' }, { category: 'form', key: 'conjecture' }, { category: 'form', key: 'open' },
+  ] }
+  assert.deepEqual(route.filters, { ...selected, status: 'all', q: '', before, after: undefined })
+  const forms = [
+    { category: 'form', key: 'conjecture', en: 'Conjecture', zh: '猜想' },
+    { category: 'form', key: 'open', en: 'Open question', zh: '原文提问' },
+  ]
+  const choices = await readTags('zh', route.filters, signal, async (url, init) => {
     const request = new URL(String(url), origin)
-    assert.equal(request.pathname, '/api/v1/problems/subjects')
-    assert.equal(request.searchParams.get('locale'), 'en')
-    assert.deepEqual(request.searchParams.getAll('subject'), selected)
+    assert.equal(request.pathname, '/api/v1/problems/tags')
+    assert.equal(request.searchParams.get('locale'), 'zh')
+    assert.deepEqual(request.searchParams.getAll('subject'), selected.subjects)
+    assert.deepEqual(request.searchParams.getAll('tag.source'), ['paper'])
+    assert.deepEqual(request.searchParams.getAll('tag.form'), ['conjecture', 'open'])
+    assert.equal(request.searchParams.has('before'), false)
     assert.equal(init?.signal, signal)
-    return Response.json({ subjects: ['Number theory', 'Number theory', 'Older classification'], subjectKeys: keys })
+    return Response.json({ tags: forms })
   })
-  assert.deepEqual(available.map(option => option.label), [
-    'Number theory (数论)', 'Number theory (arithmetic)', 'Older classification',
+  assert.deepEqual(choices.map(tag => tagName(tag, 'en')), ['Conjecture', 'Open question'])
+  assert.deepEqual(choices.map(tag => tagName(tag, 'zh')), ['猜想', '原文提问'])
+  const identicalEnglish = choices.map(tag => ({ ...tag, en: 'Question' }))
+  assert.deepEqual(tagOptions(identicalEnglish, 'en').map(choice => choice.label), ['Question (conjecture)', 'Question (open)'])
+  assert.deepEqual(tagOptions(identicalEnglish, 'zh').map(choice => choice.label), ['猜想', '原文提问'])
+  await browseProblems('zh', route.filters, signal, async url => {
+    const query = new URL(String(url), origin).searchParams
+    assert.deepEqual(query.getAll('tag.form'), ['conjecture', 'open'])
+    assert.deepEqual(query.getAll('subject'), selected.subjects)
+    assert.equal(query.get('before'), before)
+    return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+  })
+})
+
+test('catalog shortcuts use known published categories and retain both question forms', () => {
+  const paper = { key: 'research-paper', category: 'source', en: 'Research paper', zh: '论文' } as const
+  const conjecture = { key: 'conjecture', category: 'form', en: 'Conjecture', zh: '猜想' } as const
+  const question = { key: 'open-question', category: 'form', en: 'Question', zh: '原文提问' } as const
+  const classic = { key: 'classic-problems', category: 'collection', en: 'Classic problems', zh: '经典名题' } as const
+  assert.deepEqual(catalogCollections([paper]), [])
+  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [])
+  assert.deepEqual(catalogCollections([paper, conjecture, question, classic]), [
+    { name: 'classicProblems', tags: [classic] }, { name: 'paperQuestions', tags: [paper, conjecture, question] },
   ])
-  for (const [index, option] of available.entries()) {
-    const href = addSubjectFilter('en', catalogRoute('/en/problems').filters, option.key)!
-    const translated = new URL(languageLocation(new URL(href, origin), 'zh'), origin)
-    assert.deepEqual(problemRoute(translated).filters.subjects, [keys[index]])
-  }
 })
 
 test('catalog list and detail accept the initial status and both terminal outcomes', async () => {
   const signal = new AbortController().signal
   for (const status of ['unproved', 'proved', 'disproved'] as const) {
     const detail = { ...problem, status }
-    const summary = { problemId: detail.problemId, title: detail.title, subjects: detail.subjects, status }
+    const summary = { problemId: detail.problemId, title: detail.title, tags: detail.tags, status }
     const page = { problems: [summary], nextBefore: null, previousAfter: null }
-    const filters = catalogRoute(catalogHref('en', { status, q: '', subjects: [] })).filters
+    const filters = catalogRoute(catalogHref('en', { status, q: '', subjects: [], tags: [] })).filters
     assert.deepEqual(await browseProblems('en', filters, signal, async () => Response.json(page)), page)
     assert.deepEqual(await readProblem('en', detail.problemId, signal, undefined, async () => Response.json(detail)), detail)
   }
@@ -197,7 +225,7 @@ test('catalog list and detail accept the initial status and both terminal outcom
 test('catalog list and detail reject unsupported verdicts before rendering', async () => {
   const signal = new AbortController().signal
   const filters = catalogRoute('/en/problems?status=all').filters
-  const summary = { problemId: problem.problemId, title: problem.title, subjects: problem.subjects, status: problem.status }
+  const summary = { problemId: problem.problemId, title: problem.title, tags: problem.tags, status: problem.status }
   for (const status of ['conflicting', 'all', undefined]) {
     const page = { problems: [summary, { ...summary, status }], nextBefore: null, previousAfter: null }
     await assert.rejects(browseProblems('en', filters, signal, async () => Response.json(page)), /unsupported proof status/)
@@ -230,8 +258,8 @@ test('problem detail and evidence pages fetch the selected language for the same
 test('canonical problem links and page cursors preserve the exact long identifier', () => {
   const identifier = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
   assert.equal(catalogRoute(problemHref('en', identifier)).identifier, identifier)
-  const hash = catalogHref('en', { status: 'disproved', q: '', subjects: [], before: identifier })
-  assert.deepEqual(catalogRoute(hash).filters, { status: 'disproved', q: '', subjects: [], before: identifier, after: undefined })
+  const hash = catalogHref('en', { status: 'disproved', q: '', subjects: [], tags: [], before: identifier })
+  assert.deepEqual(catalogRoute(hash).filters, { status: 'disproved', q: '', subjects: [], tags: [], before: identifier, after: undefined })
   assert.equal(catalogRoute(problemHref('en', identifier.toLowerCase())).identifier, undefined)
   assert.equal(catalogRoute(problemHref('en', identifier.replace('20261202', '20260230'))).identifier, undefined)
   assert.equal(catalogRoute(problemHref('en', identifier.replace('120102', '240102'))).identifier, undefined)
@@ -262,36 +290,22 @@ test('catalog search sends each subject once and preserves the exact search iden
     { problems: [], nextBefore: null, previousAfter: null })
 })
 
-test('published subject links and the picker send complete long names', async () => {
-  const longName = 'A'.repeat(177) + ' + & = # ? %\uFEFF'
-  const second = '学'.repeat(64)
-  assert.equal(new TextEncoder().encode(longName).length, 192)
-  assert.ok(longName.length <= maxSubjectBytes)
-
-  const start = catalogRoute('/en/problems?status=all').filters
-  const tag = catalogHref('en', { ...start, subjects: [longName] })
-  assert.equal(addSubjectFilter('en', start, longName), tag)
-  const combined = addSubjectFilter('en', catalogRoute(tag).filters, second)
+test('published tag links preserve long keys, reset cursors and respect the combined filter limit', () => {
+  const longKey = 'A'.repeat(177) + ' + & = # ? %\uFEFF'
+  const longestLegacyKey = '🧮'.repeat(80)
+  assert.equal(new TextEncoder().encode(longKey).length, maxTagKeyBytes)
+  const initial = catalogRoute('/en/problems?status=all&before=' + problem.problemId).filters
+  const first = { category: 'subject', key: longKey } as const
+  const href = addTagFilter('en', initial, first)
+  assert.ok(href)
+  const filtered = catalogRoute(href).filters
+  assert.deepEqual(filtered, { ...initial, tags: [first], before: undefined })
+  assert.equal(addTagFilter('en', filtered, first), undefined)
+  const legacyTag = { category: 'collection', key: longestLegacyKey } as const
+  const combined = addTagFilter('en', filtered, legacyTag)
   assert.ok(combined)
-  const signal = new AbortController().signal
-  for (const [href, names] of [[tag, [longName]], [combined, [longName, second]]] as const) {
-    const request: typeof fetch = async (url, options) => {
-      const parsed = new URL(String(url), 'https://app.test')
-      assert.equal(parsed.pathname, '/api/v1/problems')
-      assert.equal(parsed.searchParams.get('status'), 'all')
-      assert.deepEqual(parsed.searchParams.getAll('subject'), names)
-      assert.equal(options?.signal, signal)
-      return Response.json({ problems: [], nextBefore: null, previousAfter: null })
-    }
-    await browseProblems('en', catalogRoute(href).filters, signal, request)
-  }
-
-  const legacyName = '🧮'.repeat(80)
-  const legacyLink = addSubjectFilter('en', start, legacyName)
-  assert.ok(legacyLink)
-  assert.deepEqual(catalogRoute(legacyLink).filters.subjects, [legacyName])
-  assert.equal(addSubjectFilter('en', start, 'A'.repeat(193)), undefined)
-  const eight = { ...start, subjects: Array.from('甲乙丙丁戊己庚辛', suffix => '学'.repeat(63) + suffix) }
-  assert.deepEqual(catalogRoute(catalogHref('en', eight)).filters.subjects, eight.subjects)
-  assert.equal(addSubjectFilter('en', eight, second), undefined)
+  assert.deepEqual(catalogRoute(combined).filters.tags, [first, legacyTag])
+  assert.equal(addTagFilter('en', initial, { category: 'subject', key: 'A'.repeat(193) }), undefined)
+  const atLimit = { ...filtered, subjects: Array.from('甲乙丙丁戊己庚') }
+  assert.equal(addTagFilter('en', atLimit, legacyTag), undefined)
 })
