@@ -15,3 +15,11 @@
   .guide-paths, .guide-results > div { grid-template-columns: minmax(0, 1fr); }
   .guide-results > div { gap: .1rem; }
 }
+
+.matrix-action { display: grid; gap: .3rem; max-width: 25rem; margin-block: .75rem; }
+.matrix-action select { min-width: 0; padding: .4rem; font: inherit; color: var(--fg); background: var(--panel-raised); border: 1px solid var(--line); border-radius: .3rem; }
+.role-matrix { width: 100%; max-width: 48rem; border-collapse: collapse; table-layout: fixed; }
+.role-matrix caption { padding: .45rem; text-align: start; font-weight: 600; background: var(--panel); }
+.role-matrix th, .role-matrix td { padding: .4rem; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.role-matrix th:first-child { width: 50%; }
+.role-matrix tbody th { font-weight: 500; }

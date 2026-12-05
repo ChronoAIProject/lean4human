@@ -1,6 +1,56 @@
+import { useState } from 'react'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import './permissionGuide.css'
+
+const matrixActions = ['publicRead', 'internalRead', 'internalCreate', 'draftRead', 'draftEdit', 'publish', 'policyEdit'] as const
+type MatrixAction = typeof matrixActions[number]
+
+// Examples of the shipped defaults. A stored action override can change these results.
+const publicRead: MatrixAction[] = ['publicRead']
+const viewer: MatrixAction[] = [...publicRead, 'internalRead']
+const member: MatrixAction[] = [...viewer, 'internalCreate']
+const admin: MatrixAction[] = [...member, 'draftRead', 'draftEdit', 'publish']
+const webAdmin: MatrixAction[] = [...admin, 'policyEdit']
+const roleExamples: { subject: string; web?: MatrixAction[]; key?: MatrixAction[] }[] = [
+  { subject: 'guest', web: publicRead },
+  { subject: 'outside', web: publicRead, key: publicRead },
+  { subject: 'otherAdmin', web: publicRead, key: publicRead },
+  { subject: 'viewer', web: viewer, key: viewer },
+  { subject: 'member', web: member, key: member },
+  { subject: 'admin', web: webAdmin, key: admin },
+  { subject: 'ownOrg', key: admin },
+  { subject: 'signedOrg', key: viewer },
+  { subject: 'otherOrg', key: publicRead },
+  { subject: 'demoted', web: member, key: member },
+  { subject: 'revoked', web: publicRead, key: publicRead },
+]
+
+function RoleMatrix({ copy }: { copy: Record<string, string> }) {
+  const [action, setAction] = useState<MatrixAction>('draftRead')
+  function decision(allowed?: MatrixAction[]) {
+    if (!allowed) return copy.matrixNA
+    return allowed.includes(action) ? copy.matrixAllow : copy.matrixDeny
+  }
+  return <section className="guide-examples" aria-labelledby="role-matrix-title">
+    <h3 id="role-matrix-title">{copy.matrixTitle}</h3>
+    <p>{copy.matrixOrigin}</p>
+    <p>{copy.matrixAssumptions}</p>
+    <label className="matrix-action">{copy.matrixChoose}
+      <select value={action} onChange={event => setAction(event.currentTarget.value as MatrixAction)}>
+        {matrixActions.map(id => <option key={id} value={id}>{copy['matrix.action.' + id]}</option>)}
+      </select>
+    </label>
+    <table className="role-matrix">
+      <caption>{copy['matrix.action.' + action]}</caption>
+      <thead><tr><th scope="col">{copy.matrixSubject}</th><th scope="col">{copy.matrixBrowser}</th><th scope="col">Agent Key</th></tr></thead>
+      <tbody>{roleExamples.map(row => <tr key={row.subject}><th scope="row">{copy['matrix.subject.' + row.subject]}</th>
+        <td>{decision(row.web)}</td><td>{decision(row.key)}</td></tr>)}</tbody>
+    </table>
+    <p>{copy['matrix.note.' + action]}</p>
+    <p>{copy.matrixKeys}</p>
+  </section>
+}
 
 export function PermissionGuide({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'permissionGuide')
@@ -41,6 +91,7 @@ Org Key -------> org subject`}</pre>
         <p>{copy.gateway}</p><p>{copy.checks}</p><p>{copy.identity}</p>
       </section>
     </div>
+    <RoleMatrix copy={copy} />
     <section className="guide-alternatives">
       <h3>{copy.paths}</h3>
       <p>{copy.pathsIntro}</p>
