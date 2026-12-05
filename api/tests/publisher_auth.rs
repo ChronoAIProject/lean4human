@@ -136,7 +136,7 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
                 post(|Form(form): Form<HashMap<String, String>>| async move {
                     assert_eq!(form["token"], "browser-token");
                     Json(json!({
-                        "active": true, "sub": "browser-admin", "client_id": "client",
+                        "active": true, "token_type": "access", "sub": "browser-admin", "client_id": "client",
                         "iss": "https://issuer.test", "exp": now() + 600,
                         "roles": ["publisher"], "groups": ["reviewers", "referees"],
                         "permissions": ["draft.write"]
@@ -229,7 +229,9 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
             authorization_endpoint: Url::parse("https://issuer.test/authorize").unwrap(),
             token_endpoint: upstream.url.join("token").unwrap(),
             jwks_uri: upstream.url.join("keys").unwrap(),
-            introspection_endpoint: Some(upstream.url.join("oauth/introspect").unwrap()),
+            introspection_endpoint: Some(
+                upstream.url.join("oauth/introspect").unwrap().to_string()
+            ),
         })
         .is_ok());
     let expires = now() + 600;

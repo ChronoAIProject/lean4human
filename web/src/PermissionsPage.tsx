@@ -1,10 +1,11 @@
+import { PermissionGuide } from './PermissionGuide'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { claimFields, requestPermissions, validClaimValue } from './permissions'
-import type { ClaimField, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
+import { claimFields, requestClaimOptions, requestPermissions, siteClaimValues } from './permissions'
+import type { ClaimField, ClaimOptions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
 
@@ -27,8 +28,29 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   const original = action.proxyCondition
   const [claim, setClaim] = useState<ClaimField | ''>(original?.claim ?? '')
   const [claimValue, setClaimValue] = useState(original?.value ?? '')
+  const [options, setOptions] = useState<ClaimOptions | null>(null)
+  const [optionsError, setOptionsError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const needsOptions = !!claim
+  useEffect(() => {
+    if (!needsOptions) return
+    const controller = new AbortController()
+    setOptions(null)
+    setOptionsError('')
+    requestClaimOptions(policy.subject, policy.organizationId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setOptions(result)
+    }).catch(failure => {
+      if (controller.signal.aborted) return
+      const code = failure instanceof Error ? failure.message : ''
+      setOptionsError(['signInRequired', 'denied', 'accountChanged', 'unconfigured'].includes(code) ? code : 'optionsUnavailable')
+    })
+    return () => controller.abort()
+  }, [needsOptions, policy.subject, policy.organizationId, attempt])
+
+  const available = claim ? options?.[claim] ?? [] : []
+  const configured = claim ? siteClaimValues(policy.actions, claim, available) : []
   const conditionChanged = claim !== (original?.claim ?? '') || (claim !== '' && claimValue !== original?.value)
-  const valid = !claim || validClaimValue(claimValue)
+  const valid = !claim || available.includes(claimValue) || configured.includes(claimValue)
   const changed = conditionChanged || custom !== action.overridden || (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
   return <form className="permission-editor" onSubmit={event => {
     event.preventDefault()
@@ -55,17 +77,30 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
         <select value={claim} aria-describedby="proxy-condition-help" onChange={event => {
           const field = claimFields.find(item => item === event.target.value) ?? ''
           setClaim(field)
+          setClaimValue(field === original?.claim ? original.value : '')
         }}>
           <option value="">{copy.noCondition}</option>
           {claimFields.map(field => <option key={field} value={field}>{copy['claim.' + field]}</option>)}
         </select>
       </label>
-      {claim && <label>{copy.exactValue}
-        <input type="text" value={claimValue} required maxLength={256} spellCheck={false}
-          aria-invalid={!!claimValue && !valid} aria-describedby={claimValue && !valid ? 'proxy-value-help' : undefined}
-          onChange={event => setClaimValue(event.target.value)} />
-      </label>}
-      {claim && claimValue && !valid && <small id="proxy-value-help">{copy.invalidClaim}</small>}
+      {claim && <>
+        <label>{copy.claimValue}
+          <select value={claimValue} required onChange={event => setClaimValue(event.target.value)}>
+            <option value="">{copy.chooseValue}</option>
+            {available.length > 0 && <optgroup label={copy.nyxidValues}>
+              {available.map(value => <option key={value} value={value}>{value}</option>)}
+            </optgroup>}
+            {configured.length > 0 && <optgroup label={copy.siteValues}>
+              {configured.map(value => <option key={value} value={value}>{value}</option>)}
+            </optgroup>}
+          </select>
+        </label>
+        <small>{copy.optionsScope}</small>
+        {optionsError ? <div><p role="alert">{copy[optionsError]}</p>
+          <button className="secondary-button" type="button" onClick={() => setAttempt(v => v + 1)}>{copy.retryOptions}</button>
+        </div> : !options ? <p role="status">{copy.loadingOptions}</p>
+          : available.length === 0 && <p role="status">{copy.noValues}</p>}
+      </>}
     </fieldset>}
     <div className="permission-controls">
       <button className="primary-button" disabled={!valid || !changed || saving}>{saving ? copy.saving : copy.save}</button>
@@ -158,10 +193,12 @@ export function PermissionsPage({ locale, account }: { locale: Locale; account: 
   return <main className="shell permissions">
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{session.title}</a>
     <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
+    <a className="guide-jump" href="#permission-guide">{messages(locale, 'permissionGuide').jump}</a>
     {account.error ? <div className="permission-state"><p role="alert">{session[account.error]}</p>
       <button type="button" className="secondary-button" onClick={account.refresh}>{session.check}</button></div>
       : !account.session || account.leaving ? <p role="status">{account.leaving ? session.signingOut : session.checking}</p>
       : subject ? <PolicyEditor key={subject} locale={locale} subject={subject} refreshAccount={account.refresh} />
       : <p className="permission-state">{copy.signInRequired} <a href={pageHref(locale, 'account')}>{session.title}</a></p>}
+    <PermissionGuide locale={locale} />
   </main>
 }

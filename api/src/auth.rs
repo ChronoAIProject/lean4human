@@ -42,6 +42,7 @@ struct Provider {
     authorization_endpoint: Url,
     token_endpoint: Url,
     jwks_uri: Url,
+    introspection_endpoint: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct User {
@@ -723,6 +724,69 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
 }
 
 impl Actor {
+    async fn browser_grant(&self, a: &App) -> Result<String> {
+        let id = self.grant.as_ref().ok_or(ORG_LOGIN)?;
+        let sub = &self.user.subject;
+        let row = a
+            .store
+            .grants()
+            .await
+            .map_err(|_| ORG_DOWN)?
+            .find_one(doc! {"_id":id,"subject":sub,"expiresAt":{"$gt":DateTime::now()}})
+            .await
+            .map_err(|_| ORG_DOWN)?
+            .ok_or(ORG_LOGIN)?;
+        a.browser
+            .as_ref()
+            .and_then(|b| {
+                b.open(
+                    &format!("grant:{sub}:{id}"),
+                    row.get_str("ciphertext").ok()?,
+                )
+            })
+            .ok_or(ORG_LOGIN)
+    }
+
+    pub(crate) async fn introspect_browser_identity(&self, a: &App) -> Result<Value> {
+        let browser = a.browser.as_ref().ok_or(LOGIN)?;
+        let provider = browser.provider(&a.http).await?;
+        // The token endpoint already receives this client's secret. Keep the same credential recipient.
+        let remote = provider
+            .introspection_endpoint
+            .as_deref()
+            .and_then(|value| endpoint(value, true).ok())
+            .filter(|url| url.origin() == provider.token_endpoint.origin())
+            .ok_or(ORG_DOWN)?;
+        let token = self.browser_grant(a).await?;
+        let response = a
+            .http
+            .post(remote)
+            .form(&[
+                ("token", token.as_str()),
+                ("token_type_hint", "access_token"),
+                ("client_id", browser.client.as_str()),
+                ("client_secret", browser.secret.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|_| ORG_DOWN)?;
+        let data: Value = response
+            .error_for_status()
+            .map_err(|_| ORG_DOWN)?
+            .json()
+            .await
+            .map_err(|_| ORG_DOWN)?;
+        if data["active"] != true
+            || data["sub"] != self.user.subject
+            || data["iss"] != provider.issuer
+            || data["token_type"] != "access"
+            || data["exp"].as_u64().is_none_or(|exp| exp <= now())
+        {
+            return Err(ORG_DOWN);
+        }
+        Ok(data)
+    }
+
     async fn verified_token(&self, a: &App) -> Result<String> {
         if let Some(ProxyCredential::Delegated(token)) = &self.token {
             let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
@@ -734,26 +798,7 @@ impl Actor {
         let token = if let Some(ProxyCredential::Bearer(t)) = &self.token {
             t.clone()
         } else {
-            let id = self.grant.as_ref().ok_or(ORG_LOGIN)?;
-            let sub = &self.user.subject;
-            let row = a
-                .store
-                .grants()
-                .await
-                .map_err(|_| ORG_DOWN)?
-                .find_one(doc! {"_id":id,"subject":sub,"expiresAt":{"$gt":DateTime::now()}})
-                .await
-                .map_err(|_| ORG_DOWN)?
-                .ok_or(ORG_LOGIN)?;
-            a.browser
-                .as_ref()
-                .and_then(|b| {
-                    b.open(
-                        &format!("grant:{sub}:{id}"),
-                        row.get_str("ciphertext").ok()?,
-                    )
-                })
-                .ok_or(ORG_LOGIN)?
+            self.browser_grant(a).await?
         };
         verify_userinfo(a, &self.user, &token).await?;
         Ok(token)

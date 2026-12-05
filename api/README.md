@@ -12,6 +12,8 @@ Define an action ID and its default roles in `src/permissions.rs`, include it in
 
 Lean4Human also accepts its deployed `L4H_PUBLISHER_ORG_ID`. When both variables are set they must name the same organization. Reading, editing, publishing or recovering problems and reviewing proofs default to administrators. The editor manages these grants separately.
 
+The editor requests `GET /api/v1/admin/permissions/claim-options` when an administrator opens a claim selector. The API uses its existing confidential OAuth client and the administrator’s browser grant with the token introspection endpoint advertised by NyxID. It returns that account's roles, groups and permissions to the editor. The editor also lists saved values for the selected field from the current site policy. Business requests evaluate their own verified proxy claims locally. [Identity and Agent Keys](../docs/identity.md)
+
 ## Register the connection
 
 Set `APP_URL` to the HTTPS origin in chrono-cd's deployment response, without the trailing slash. Choose a `SERVICE_SLUG`. Use `nyxid service list --output json` to check for an existing connection with that slug and endpoint. For an existing connection, use its ID with `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"` after the new URL is deployed. This retains the connection ID and its grants. For a new organization connection, get its UUID from `nyxid org list --output json` and add `--org <organization UUID>` to the add command. [Deploy your app](../infra/chrono-cd/README.md)

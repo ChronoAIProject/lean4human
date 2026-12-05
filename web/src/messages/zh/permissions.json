@@ -41,7 +41,14 @@
   "claim.roles": "NyxID 角色",
   "claim.groups": "NyxID 组",
   "claim.permissions": "NyxID 权限",
-  "exactValue": "精确值（区分大小写）",
-  "invalidClaim": "请输入 1 至 256 个 UTF-8 字节，去掉首尾空白及控制字符。",
-  "action.discussion.create-thread": "在部署组织内创建话题"
+  "action.discussion.create-thread": "在部署组织内创建话题",
+  "claimValue": "条件值",
+  "chooseValue": "选择一个值",
+  "nyxidValues": "我的 NyxID 账号",
+  "siteValues": "本站已配置",
+  "optionsScope": "NyxID 显示当前账号拥有的值。还可以复用本站其他规则已配置的同类值。",
+  "noValues": "NyxID 在当前账号的此字段中没有可选值。",
+  "loadingOptions": "正在从 NyxID 获取可选值…",
+  "optionsUnavailable": "暂时无法从 NyxID 获取可选值。仍可选择本站已配置的值。",
+  "retryOptions": "重新获取 NyxID 选项"
 }
