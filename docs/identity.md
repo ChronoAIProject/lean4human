@@ -38,6 +38,38 @@ Review the browser and Agent summaries before saving. Both channels require the 
 
 </details>
 
+## Which catalog jobs can have separate access?
+
+```text
+Nightly index   -> public catalog + proof history      -> public GET
+Quality check   -> draft list + draft detail           -> problem.read
+Translator      -> draft contents + translations       -> problem.read + problem.edit
+Release worker  -> publish or recover a numbered item  -> problem.publish
+Proof operator  -> replay / merge a verified attempt   -> proof.review
+Repository CI   -> signed GitHub event + proof receipt -> verified proof workflow
+Site deployer   -> update web/API images               -> chrono-cd service
+```
+
+These are example grants for real application operations. Organization administrators can inspect the effective policy and the browser and Agent previews on their deployment's permissions page. Each write also checks the problem revision or the proof state.
+
+| Job or actor | Preconditions and observable result |
+| --- | --- |
+| Nightly catalog index | Anonymous requests can read published problems, rankings and public proof history. Drafts have a separate management read operation. |
+| Draft quality checker | Grant draft read access. Listing and reading drafts succeeds. Saving and publishing each require their own grants. |
+| Translation job | Reading a draft and saving translations requires read and edit access. The edit action also covers content and metadata. Translation-only writing would require field-level authorization. |
+| Release and recovery worker | With a known draft ID and revision, publish access covers both publishing and recovering. Reading drafts, changing contents and reviewing proofs each require separate grants. |
+| Stale release input | A concurrent save changes the draft revision. Even a correctly authorized caller must supply the current revision to update it. |
+| Proof operator | GitHub events require signature and repository verification. Proofs also need verified CI. Replay and explicit merge share one review action. A replay can queue a later merge, so the existing workflow cannot grant replay with a guarantee of no merge. |
+| Administrator and assistant | The administrator can edit policy from a browser session. Calling the browser-only policy editor through the same person's Key is denied. |
+| Organization's own bot | An ordinary org Key represents its owner. Direct ownership of the target organization can yield the admin role. Publishing still requires a usable role lookup and the organization's matching signed claims. |
+| External team or revoked member | The site checks the target publishing organization. Ownership of another org or a human approver's role confers no grant here. Withdrawing the target role is checked on the next protected call. |
+| Crossed claims and clearing | Two work queues can require independently assigned qualifications. Matching half of each path fails. Clearing the extra conditions leaves the current role check in effect. |
+| Two jobs run as one account | Two Keys admitted with identical subject claims receive the same site decision on the same action. NyxID rejects a Key whose service access excludes this site. |
+| Operation-scoped Key | A connection configured to inject a delegation token rejects this Key in NyxID before the application sees the request. A signed identity alone cannot prove the current write role at the publishing endpoint. |
+| Deployment job | Image updates operate on chrono-cd. That service's deployment grant confers no catalog draft or publishing rights. |
+
+[Publishing handlers](../api/src/publishing.rs) · [Proof review and replay](../api/src/proofs.rs) · [API discovery](../api/README.md)
+
 ## Connect Nyx Assistant for text or voice
 
 On a deployment with Nyx Assistant enabled, open the panel and choose **Connect**. In NyxID, check the authorization code, the key owner and the services. The widget preselects a dedicated key. **Text only** requests `proxy` access to `llm-nyx` and `chrono-llm-public`. **Text and voice calls** also requests `llm-openai`. The SDK verifies the approved services and receives a separately revocable child credential. The parent secret stays in NyxID.

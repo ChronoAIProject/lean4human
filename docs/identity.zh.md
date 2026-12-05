@@ -38,6 +38,38 @@ API 在 MongoDB 中加密保存用于查询组织信息的 OAuth 授权。浏览
 
 </details>
 
+## 题库自动化可以隔离哪些工作？
+
+```text
+Nightly index   -> public catalog + proof history      -> public GET
+Quality check   -> draft list + draft detail           -> problem.read
+Translator      -> draft contents + translations       -> problem.read + problem.edit
+Release worker  -> publish or recover a numbered item  -> problem.publish
+Proof operator  -> replay / merge a verified attempt   -> proof.review
+Repository CI   -> signed GitHub event + proof receipt -> verified proof workflow
+Site deployer   -> update web/API images               -> chrono-cd service
+```
+
+表中的权限是为任务设计的授权示例。组织管理员可在当前部署的权限页核对生效策略、网页和 Agent 的预览。每项写入还要满足题目版本或证明状态。
+
+| 自动化或操作人 | 前提和可观察结果 |
+| --- | --- |
+| 夜间索引与热门榜单 | 匿名读取已发布题目和公开证明历史。未发布草稿另有管理读取入口。 |
+| 草稿质检 | 给该主体草稿读取权。列出及读取草稿成功，单独请求保存或发布时分别检查编辑、发布权。 |
+| 翻译任务 | 读取草稿并写入译文需要读、编辑两个动作。编辑动作同时允许写正文或元数据。「只准写译文」需要更细的字段权限。 |
+| 定时发布及故障恢复 | 发布任务使用已知草稿 ID 和版本。给它发布权可发布及恢复；查询草稿、编辑内容、复核证明另行授权。 |
+| 过期的发布输入 | 即使角色和声明匹配，其他编辑已改变草稿版本时仍应拒绝旧版本写入。 |
+| 证明复核 | GitHub 事件经过签名及仓库核验，证明还需通过 CI。人工或代理重放、显式合入共用复核权限。重放本身可排入后续合并；目前无法承诺“仅重放且绝不触发合并”。 |
+| 管理员与助手分工 | 网页管理员可编辑权限规则。使用同一账号的个人 Key 调用浏览器专属的规则编辑接口会被拒绝。 |
+| 本组织的机器人 | 普通组织 Key 代表拥有它的组织。对本组织查询得到的直接所有者角色可为管理员；发布还要有可用的角色查询凭据并命中已配置的组织主体声明。 |
+| 外部团队与角色撤回 | 按目标发布组织核对角色。外部组织的所有权或批准人的管理员角色不能授予本站权限。撤回本站角色后，下一次相关受保护请求重新检查。 |
+| 交叉值与空条件 | 两个工作队列分别接受独立授予的值班资格。一条完整路径命中才通过；两条路径各命中一半应被拒绝。管理员清除全部附加条件后仍检查当前角色。 |
+| 同一账号的两个定时任务 | 若两把 Key 都到达本站且携带相同签名身份，本站对同一业务动作给出同一判定。若一把 Key 的服务范围不含本站，则在 NyxID 已被拒绝。 |
+| 使用带操作范围的 Key | 连接配置为注入委托令牌时，这种组合在 NyxID 被拒绝，本站规则没有机会执行。只有签名身份也不足以在发布接口证明当前组织写权限。 |
+| 镜像部署 | 部署机器人操作 chrono-cd。为该服务授予更新镜像的权限不会授予题库草稿或发布权。 |
+
+[题库发布接口](../api/src/publishing.rs) · [复核及重放](../api/src/proofs.rs) · [公开接口与发现](../api/README.zh.md)
+
 ## 连接 Nyx Assistant 使用文字或语音
 
 在启用了 Nyx Assistant 的部署上，打开面板并选择「连接」，前往 NyxID 核对授权码、Key 所有者和服务列表。挂件预选创建专用 Key。「仅文字聊天」申请 `llm-nyx` 和 `chrono-llm-public` 的 `proxy` 权限。「文字＋语音通话」还会申请 `llm-openai`。SDK 核对获准的服务，并取得可单独撤销的子凭据。父 Key 的秘密保存在 NyxID。
