@@ -513,19 +513,23 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let second_id = ObjectId::parse_str("6b0f5f7f0123456789b2cdef").unwrap();
     let midnight_id = ObjectId::parse_str("6b0f5f800123456789a1cdef").unwrap();
     let collection = app.store.problems().await.unwrap();
-    for (id, title, slug) in [
-        (first_id, "Displacement", None),
+    for (id, title, slug, english_title) in [
+        (first_id, "Displacement", None, None),
         (
             second_id,
-            "Sorting preserves length",
-            Some("SortingPreservesLength"),
+            "排序保持长度",
+            None,
+            Some("Sorting preserves length"),
         ),
-        (midnight_id, "Displacement", Some("displacement")),
+        (midnight_id, "Displacement", Some("displacement"), None),
     ] {
         let mut draft = mongodb::bson::serialize_to_document(&fixture(title)).unwrap();
         draft.extend(doc! {"_id": id, "revision": 1_i64, "stage": "draft"});
         if let Some(slug) = slug {
             draft.insert("statementSlug", slug);
+        }
+        if let Some(title) = english_title {
+            draft.insert("translations", doc! {"en": {"title": title}});
         }
         collection.insert_one(draft).await.unwrap();
     }
@@ -535,6 +539,20 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let unpublished = expect(&app, M::POST, &recover_path, &headers, Value::Null, 409).await;
     assert_eq!(unpublished["error"], "problem_not_published");
     let second_publish = format!("{PROBLEMS}/{second_id}/publish");
+    let translated = expect(
+        &app,
+        M::GET,
+        &format!("{PROBLEMS}/{second_id}?locale=zh"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(translated["content"]["title"], "排序保持长度");
+    assert_eq!(
+        translated["content"]["statementSlug"],
+        "SortingPreservesLength"
+    );
     let midnight_publish = format!("{PROBLEMS}/{midnight_id}/publish");
     let first = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(first["stage"], "draft");
