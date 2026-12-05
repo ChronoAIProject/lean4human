@@ -73,7 +73,78 @@ impl Tag {
     pub(crate) fn legacy_subject(&self) -> bool {
         self.category == TagCategory::Subject
             || LEGACY_LABELS.iter().any(|(en, zh, category)| {
-                self.category == *category && (self.key == *en || self.key == *zh)
+                self.category == *category
+                    && (self.key == *en
+                        || self.key == *zh
+                        || self.key == en.to_ascii_lowercase().replace(' ', "-"))
             })
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct TagKeyAlias {
+    pub category: TagCategory,
+    pub key: String,
+    pub alias: String,
+}
+
+pub(crate) fn english_key(key: &str) -> Option<String> {
+    if let Some((en, _, _)) = LEGACY_LABELS
+        .iter()
+        .find(|(en, zh, _)| *en == key || *zh == key)
+    {
+        return Some(en.to_ascii_lowercase().replace(' ', "-"));
+    }
+    let valid = key.len() <= crate::publishing::MAX_SUBJECT_BYTES
+        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        });
+    valid.then(|| key.to_owned())
+}
+
+fn legacy_digest(key: &str) -> String {
+    use ring::digest::{digest, SHA256};
+    digest(&SHA256, key.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn legacy_key(key: &str, english_label: &str) -> String {
+    english_key(key).unwrap_or_else(|| disambiguated_key(key, english_label))
+}
+
+pub(crate) fn disambiguated_key(key: &str, english_label: &str) -> String {
+    // Preserve distinct old keys, even when different labels have the same English spelling.
+    let english = english_label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let stem = if english
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_lowercase)
+    {
+        english
+            .get(..english.len().min(96))
+            .unwrap_or("legacy")
+            .trim_end_matches('-')
+    } else {
+        "legacy"
+    };
+    format!("{stem}-{}", legacy_digest(key))
+}
+
+pub(crate) fn saved_key<'a>(raw: &'a str, aliases: &'a [TagKeyAlias]) -> &'a str {
+    aliases
+        .iter()
+        .find(|item| item.alias == raw)
+        .map_or(raw, |item| item.key.as_str())
 }
