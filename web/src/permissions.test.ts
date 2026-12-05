@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues } from './permissions.ts'
+import { conditionFields, checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -77,8 +77,9 @@ test('reports stale revisions, session changes and authorization failures for re
   }
 })
 
-test('editing uses one signed claim field, preserves untouched conditions and can clear the condition', async () => {
-  for (const condition of [undefined, null, { claim: 'groups' as const, value: 'publication' }]) {
+test('editing round-trips compound and legacy conditions, preserves untouched conditions and can clear all conditions', async () => {
+  for (const condition of [undefined, null, { claim: 'groups' as const, value: 'publication' },
+    { groups: ['review', 'publish'], permissions: ['draft:publish'] }]) {
     const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: null,
       ...(condition !== undefined && { proxyCondition: condition }) }
     const data = { ...policy, actions: [{ ...policy.actions[0], supportsProxyCondition: true, proxyCondition: condition ?? null }] }
@@ -96,6 +97,9 @@ test('invalid identity conditions cannot be displayed as an unrestricted operati
   for (const props of [
     { supportsProxyCondition: false, proxyCondition: { claim: 'groups', value: 'review' } },
     { supportsProxyCondition: true },
+    ...[{}, [], { groups: [] }, { groups: 'review' }, { groups: ['review', 7] },
+      { groups: ['review'], other: ['x'] }, { groups: ['review'], claim: 'groups', value: 'review' },
+    ].map(proxyCondition => ({ supportsProxyCondition: true, proxyCondition })),
     { supportsProxyCondition: true, proxyCondition: { claim: 'sub', value: 'review' } },
     ...['', ' review', 'group\nname', '组'.repeat(86)].map(value => ({
       supportsProxyCondition: true, proxyCondition: { claim: 'roles', value },
@@ -126,7 +130,30 @@ test('only claim values from the current administrator and deployment populate t
 test('saved choices share only the selected field and keep values no longer visible in NyxID', () => {
   const groups = ['local', 'old', 'old', 'shared'].map(value =>
     ({ ...policy.actions[0], proxyCondition: { claim: 'groups' as const, value } }))
-  const rows = [...groups, { ...policy.actions[0], proxyCondition: { claim: 'roles' as const, value: 'review' } }]
-  assert.deepEqual(siteClaimValues(rows, 'groups', ['shared']), ['local', 'old'])
-  assert.deepEqual(siteClaimValues(rows, 'groups', []), ['local', 'old', 'shared'])
+  const rows = [...groups,
+    { ...policy.actions[0], proxyCondition: { roles: ['review'], groups: ['old', 'new'] } },
+  ]
+  assert.deepEqual(conditionFields(groups[0].proxyCondition), { groups: ['local'] })
+  assert.deepEqual(conditionFields(null), {})
+  assert.deepEqual(siteClaimValues(rows, 'groups', ['shared']), ['local', 'new', 'old'])
+  assert.deepEqual(siteClaimValues(rows, 'groups', []), ['local', 'new', 'old', 'shared'])
+})
+
+test('an administrator can use an exact identifier outside the available and saved choices', async () => {
+  const supplied = '审稿组/Réviseurs'
+  assert.equal(validClaimValue(supplied), true)
+  assert.equal(validClaimValue('组'.repeat(85) + 'a'), true)
+  for (const invalid of ['', ' group', 'group ', 'review\nmanager', '组'.repeat(86), '\ud800']) {
+    assert.equal(validClaimValue(invalid), false)
+  }
+  const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: ['member'],
+    proxyCondition: { groups: [supplied] } }
+  const updated = await requestPermissions(subject, signal, change, async (_url, init) => {
+    const request = JSON.parse(String(init?.body))
+    assert.deepEqual(request.proxyCondition, { groups: [supplied] })
+    return Response.json({ ...policy, actions: [{ ...policy.actions[0],
+      supportsProxyCondition: true, proxyCondition: request.proxyCondition }] })
+  })
+  assert.deepEqual(siteClaimValues(updated.actions, 'groups', []), [supplied])
+  assert.deepEqual(siteClaimValues(updated.actions, 'roles', []), [])
 })

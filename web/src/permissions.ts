@@ -1,6 +1,13 @@
 export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
-export type ProxyCondition = { claim: ClaimField; value: string }
+export type FieldConditions = Partial<Record<ClaimField, string[]>>
+export type ProxyCondition = FieldConditions | { claim: ClaimField; value: string }
+
+export function conditionFields(condition?: ProxyCondition | null): FieldConditions {
+  if (!condition) return {}
+  if ('claim' in condition) return { [condition.claim]: [condition.value] }
+  return condition
+}
 
 export function validClaimValue(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value === value.trim() &&
@@ -35,8 +42,14 @@ function validProxyPolicy(action: PermissionAction): boolean {
   if (typeof action.supportsProxyCondition !== 'boolean') return false
   if (action.proxyCondition === null) return true
   const condition = action.proxyCondition
-  return action.supportsProxyCondition && !!condition && claimFields.includes(condition.claim) &&
-    validClaimValue(condition.value)
+  if (!action.supportsProxyCondition || !condition || typeof condition !== 'object' || Array.isArray(condition)) return false
+  const entries = Object.entries(condition)
+  if ('claim' in condition) {
+    return entries.length === 2 && claimFields.includes(condition.claim) && validClaimValue(condition.value)
+  }
+  return entries.length > 0 && entries.every(([field, values]) =>
+    claimFields.some(key => key === field) && Array.isArray(values) && values.length > 0 &&
+    values.every(validClaimValue))
 }
 
 export async function requestPermissions(
@@ -107,7 +120,9 @@ export async function requestClaimOptions(
 export function siteClaimValues(actions: PermissionAction[], field: ClaimField, nyxid: string[]) {
   const saved = new Set<string>()
   for (const { proxyCondition } of actions) {
-    if (proxyCondition?.claim === field && !nyxid.includes(proxyCondition.value)) saved.add(proxyCondition.value)
+    for (const value of conditionFields(proxyCondition)[field] ?? []) {
+      if (!nyxid.includes(value)) saved.add(value)
+    }
   }
   return [...saved].sort()
 }
