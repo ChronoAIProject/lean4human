@@ -86,7 +86,7 @@ struct HotProblems {
     security((), ("BrowserSession" = [])),
     params(("locale" = Option<String>, Query, description = "Registered site language for titles and subject labels. Defaults to English. Missing fields use English, then the original text."),
         ("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")),
-    responses((status = 200, body = HotProblems), (status = 400, description = "Invalid language query"), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, description = "Ranked unresolved published problems", body = HotProblems), (status = 400, description = "Invalid language query"), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn hot(
     State(app): State<App>,
