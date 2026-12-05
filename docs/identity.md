@@ -147,10 +147,26 @@ Use this deployment's organization as the target. Published problems and draft a
 | Target admin, browser | Read | Read, reply and manage | Allowed by default | Allowed |
 | Target admin's personal Key | Read | Read, reply and edit as permitted; deletion needs a browser | Allowed by default, subject to Agent conditions | Denied |
 | Ordinary Key owned by the target org | Read | Verified role applies; a matching org subject alone allows internal reading | A compatible credential must establish the live own-org admin role, then Agent conditions apply | Denied |
+| General Service Account owned by the target org, OAuth client credentials | Read public catalog | No verified target membership in this setup | Draft listing returned 401 in the setup below | Denied |
 | Ordinary Key owned by another org | Read | Denied without target org access | Denied without target org access | Denied |
 | Former target member, browser or personal Key | Read | Denied without a current role | Denied without a current role | Denied |
 
 The site can grant `problem.read` alone to a viewer or member. Editing, publishing and reviewing proofs require separate grants. Only a browser session for a current target org admin can edit site policy. An empty allowed-role list denies every role. An empty Agent condition retains the role and resource checks. Internal thread creation also enforces its resource rule: a viewer cannot start an internal thread even if included in the action policy.
+
+### What happened with credentials issued by NyxID?
+
+A dedicated organization, four users, five Agent Keys and one organization-owned General Service Account exercised an isolated Lean4Human deployment through NyxID v0.78.0. The four personal Keys represented the target admin, member, viewer and a nonmember. Each Key passed the service gate. The protected read was `GET /api/v1/admin/problems`. The public catalog uses a separate route.
+
+| Change to the test setup | Result of the next request |
+| --- | --- |
+| Default draft rule, no Agent conditions | The admin's personal Key and the target organization's ordinary Key received 200. The member, viewer and nonmember received 403. |
+| Same organization and service connection, General Service Account | OAuth token exchange and the site's `GET /api/v1/me` both returned 200. The draft list returned 401 `organization_sign_in_required`. NyxID returned the organization as the account owner when creating the Service Account. The site's identity endpoint returned the Service Account's own ID as `subject` and the connection as `serviceId`. |
+| Allow admin and member, with either a complete editors or on-call qualification | The admin and member matched one pair each and received 200. The viewer, nonmember and ordinary org Key received 403. |
+| Change the same member to `on-call + draft.write`, then restore `on-call + release.approve` | The same personal Key received 403, then 200. The two paths keep the group and permission paired. |
+| Remove the qualified member from the organization, then re-add the member | The same Key received 403, then 200. Valid claims still require a current allowed role. |
+| Clear the list of allowed roles | The admin's personal Key and ordinary org Key both received 403. The admin could restore the default rule through the browser. The admin's personal Key received 403 at the policy API. |
+
+[Runtime acceptance and deployment records](https://github.com/the-omega-institute/lean4human/issues/150)
 
 [Publishing handlers](../api/src/publishing.rs) · [Proof review and replay](../api/src/proofs.rs) · [API discovery](../api/README.md)
 
