@@ -9,6 +9,7 @@ export const tagCategories = ['subject', 'source', 'form', 'collection'] as cons
 export type TagCategory = (typeof tagCategories)[number]
 export type TagFilter = { category: TagCategory; key: string }
 export type ProblemTag = TagFilter & { en: string; zh: string }
+export type TagOption = ProblemTag & { aliases?: string[] }
 
 export function tagName(tag: ProblemTag, locale: Locale) {
   return locale === 'zh' ? tag.zh : tag.en
@@ -260,10 +261,21 @@ export async function readProblem(
   return problem
 }
 
+// Look up the display label of a historical selection. Keep its literal key
+// in the URL: the old bookmark may describe a narrower set of problems.
+export function selectedTag(options: TagOption[], key: string, category?: TagCategory) {
+  const matches = options.filter(tag => (!category || tag.category === category)
+    && (tag.key === key || tag.aliases?.includes(key)))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 export async function readTags(locale: Locale, filters: Pick<ProblemFilters, 'subjects' | 'tags'>, signal: AbortSignal, request = fetch) {
   const query = new URLSearchParams({ locale })
   appendTagParams(query, filters)
-  const { tags } = await get<{ tags: ProblemTag[] }>(endpoint + '/tags?' + query, signal, request)
-  if (!validTags(tags)) throw new Error('Invalid catalog tags')
+  const { tags } = await get<{ tags: TagOption[] }>(endpoint + '/tags?' + query, signal, request)
+  if (!validTags(tags) || tags.some(tag => tag.aliases !== undefined &&
+    (!Array.isArray(tag.aliases) || tag.aliases.some(alias => typeof alias !== 'string')))) {
+    throw new Error('Invalid catalog tags')
+  }
   return tags
 }

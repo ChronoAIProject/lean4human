@@ -2,8 +2,8 @@ use super::*;
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
-        catalog_collation, effective_tags, problem_identifier_filter, public_problem_id, ready,
-        translated, translated_subjects, Subjects,
+        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
+        translated_subjects, Subjects,
     },
     proofs::{decision_verdict, with_proof_decision},
 };
@@ -101,7 +101,7 @@ async fn hot(
     };
     let locale = query.resolve()?;
     app.problem_votes.collection(&app.store.db).await?;
-    let catalog = app.public_problems.collection(&app.store.db).await?;
+    let catalog = app.public_problems.collection(&app.store).await?;
     let mut problems: Vec<HotProblem> = catalog
         .aggregate([
             doc! {"$match": ready()},
@@ -109,7 +109,7 @@ async fn hot(
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": effective_tags(), "publishedAt": 1
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "publishedAt": 1
             }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
@@ -158,7 +158,7 @@ async fn cast(
     browser.origin(&headers)?;
     let mut filter = ready();
     filter.extend(problem_identifier_filter(&problem_id).ok_or(MISSING)?);
-    let catalog = app.public_problems.collection(&app.store.db).await?;
+    let catalog = app.public_problems.collection(&app.store).await?;
     let problem = catalog
         .aggregate([
             doc! {"$match": filter},
