@@ -41,7 +41,14 @@
   "claim.roles": "NyxID role",
   "claim.groups": "NyxID group",
   "claim.permissions": "NyxID permission",
-  "exactValue": "Exact value (case-sensitive)",
-  "invalidClaim": "Use 1–256 UTF-8 bytes with no control characters or surrounding whitespace.",
-  "action.discussion.create-thread": "Create a thread in the deployment organization"
+  "action.discussion.create-thread": "Create a thread in the deployment organization",
+  "claimValue": "Condition value",
+  "chooseValue": "Choose a value",
+  "nyxidValues": "From my NyxID account",
+  "siteValues": "Saved in this site’s policies",
+  "optionsScope": "NyxID lists values assigned to your account. You can also reuse values already configured for this field on this site.",
+  "noValues": "NyxID returned no values for this field on your account.",
+  "loadingOptions": "Loading values from NyxID…",
+  "optionsUnavailable": "Could not load values from NyxID. Existing site values are still available.",
+  "retryOptions": "Retry NyxID lookup"
 }

@@ -250,6 +250,7 @@ pub async fn allowed(
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/permissions", get(read).put(update))
+        .route("/api/v1/admin/permissions/claim-options", get(options))
         .layer(axum::extract::DefaultBodyLimit::max(8192))
 }
 
@@ -257,13 +258,63 @@ async fn administrator<'a>(
     a: &'a App,
     h: &HeaderMap,
     method: &Method,
-) -> Result<(&'a str, String)> {
+) -> Result<(&'a str, auth::Actor)> {
     let org = a.organization_id.as_deref().ok_or(MISSING)?;
     let actor = auth::actor(a, h, method).await?.ok_or(LOGIN)?;
     if actor.kind != "browser" || actor.role(a, org).await?.as_deref() != Some("admin") {
         return Err(DENIED);
     }
-    Ok((org, actor.user.subject))
+    Ok((org, actor))
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClaimOptions {
+    organization_id: String,
+    subject: String,
+    roles: Vec<String>,
+    groups: Vec<String>,
+    permissions: Vec<String>,
+}
+
+fn valid_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn selectable(data: &Value, field: &str) -> Result<Vec<String>> {
+    let unavailable = ApiError(StatusCode::SERVICE_UNAVAILABLE, "claim_options_unavailable");
+    let mut values = Vec::new();
+    for item in data[field].as_array().ok_or(unavailable)? {
+        let value = item.as_str().ok_or(unavailable)?;
+        if valid_value(value) {
+            values.push(value.to_owned());
+        }
+    }
+    values.sort_unstable();
+    values.dedup();
+    Ok(values)
+}
+
+/// Read the current administrator's own NyxID claim values on demand.
+#[utoipa::path(get, path="/api/v1/admin/permissions/claim-options", operation_id="getProxyClaimOptions",
+    security(("BrowserSession"=[])),
+    responses((status=200, description="Available signed-claim values for this administrator", body=ClaimOptions),
+        (status=401, description="Sign in again"), (status=403, description="A current organization administrator is required"),
+        (status=404, description="Unconfigured deployment"), (status=503, description="NyxID claim options unavailable")))]
+pub(super) async fn options(State(a): State<App>, h: HeaderMap) -> Result<Json<ClaimOptions>> {
+    let (org, actor) = administrator(&a, &h, &Method::GET).await?;
+    let data = actor.introspect_browser_identity(&a).await?;
+    let options = ClaimOptions {
+        organization_id: org.to_owned(),
+        subject: actor.user.subject,
+        roles: selectable(&data, "roles")?,
+        groups: selectable(&data, "groups")?,
+        permissions: selectable(&data, "permissions")?,
+    };
+    Ok(Json(options))
 }
 
 /// Read effective role mappings for the deployment organization.
@@ -278,8 +329,8 @@ pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
 ) -> Result<Json<OrganizationPermissions>> {
-    let (org, subject) = administrator(&a, &h, &Method::GET).await?;
-    Ok(Policy::read(&a, org).await?.view(subject))
+    let (org, actor) = administrator(&a, &h, &Method::GET).await?;
+    Ok(Policy::read(&a, org).await?.view(actor.user.subject))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -324,7 +375,8 @@ pub(super) async fn update(
     h: HeaderMap,
     Json(edit): Json<Edit>,
 ) -> Result<Json<OrganizationPermissions>> {
-    let (org, subject) = administrator(&a, &h, &Method::PUT).await?;
+    let (org, actor) = administrator(&a, &h, &Method::PUT).await?;
+    let subject = actor.user.subject;
     if edit.organization_id != org {
         return Err(CONFLICT);
     }
@@ -341,12 +393,7 @@ pub(super) async fn update(
     }
     match edit.proxy_condition {
         Some(Some(condition)) => {
-            if !action.supports_proxy_condition
-                || condition.value.is_empty()
-                || condition.value.len() > 256
-                || condition.value.trim() != condition.value
-                || condition.value.chars().any(char::is_control)
-            {
+            if !action.supports_proxy_condition || !valid_value(&condition.value) {
                 return Err(invalid("invalid_proxy_condition"));
             }
             policy

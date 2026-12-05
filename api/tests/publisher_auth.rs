@@ -132,6 +132,18 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         Router::new()
             .route("/keys", get(jwks))
             .route(
+                "/oauth/introspect",
+                post(|Form(form): Form<HashMap<String, String>>| async move {
+                    assert_eq!(form["token"], "browser-token");
+                    Json(json!({
+                        "active": true, "token_type": "access", "sub": "browser-admin", "client_id": "client",
+                        "iss": "https://issuer.test", "exp": now() + 600,
+                        "roles": ["publisher"], "groups": ["reviewers", "referees"],
+                        "permissions": ["draft.write"]
+                    }))
+                }),
+            )
+            .route(
                 "/api/v1/users/me/authorization",
                 get(|h: HeaderMap| async move {
                     let (id, active) = match h["authorization"].to_str().unwrap() {
@@ -210,6 +222,18 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         .identity
         .test_key_url(upstream.url.join("keys").unwrap());
     let b = app.browser.as_ref().unwrap();
+    assert!(b
+        .provider
+        .set(Provider {
+            issuer: "https://issuer.test".into(),
+            authorization_endpoint: Url::parse("https://issuer.test/authorize").unwrap(),
+            token_endpoint: upstream.url.join("token").unwrap(),
+            jwks_uri: upstream.url.join("keys").unwrap(),
+            introspection_endpoint: Some(
+                upstream.url.join("oauth/introspect").unwrap().to_string()
+            ),
+        })
+        .is_ok());
     let expires = now() + 600;
     app.store
         .grants()
@@ -372,12 +396,24 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
     )
     .await["revision"]
         .clone();
+    let choices = expect(
+        &app,
+        M::GET,
+        "/api/v1/admin/permissions/claim-options",
+        &browser_headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(choices["subject"], "browser-admin");
+    assert_eq!(choices["organizationId"], "publisher");
     for (action, claim, value) in [
         ("problem.read", "groups", "reviewers"),
         ("problem.edit", "permissions", "draft.write"),
         ("problem.publish", "roles", "publisher"),
         ("proof.review", "groups", "referees"),
     ] {
+        assert!(choices[claim].as_array().unwrap().contains(&json!(value)));
         let result = expect(
             &app,
             M::PUT,

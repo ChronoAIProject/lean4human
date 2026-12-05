@@ -30,7 +30,9 @@ Browser writes require a signed-in session on the app’s origin. An external ag
 
 ### Limit a proxy operation with a signed identity claim
 
-Open **Account → Organization permissions** as a current administrator of the deployment organization. Edit **Create an organization thread**, select a claim field and enter its exact value. For example, if NyxID assigns the group `reviewers` to a subject, select **Groups** and enter `reviewers`. Save and reopen the action to check the rule. Clear the condition to return to organization and resource checks alone.
+Open `/en/admin#permission-guide` to see how an administrator sets policy and how a personal or organization Key reaches the app. As an administrator of the deployment organization, open **Account → Organization permissions** and edit **Create an organization thread**. Choose a field, then choose a value. For example, choose **Groups** and select `reviewers` if it appears for your signed-in NyxID account or in the site's existing group conditions. The selector labels each source. NyxID supplies the values assigned to your current account. Other accounts can have different values.
+
+Save and reopen the action to check the rule. You can keep or clear a saved value even when NyxID stops returning it. If the list is empty, leave the condition unset or use a value already configured for the same field on this site. If NyxID is unavailable, retry in the editor. Clearing the condition restores organization and resource checks alone.
 
 The API reads `roles`, `groups` or `permissions` from the verified identity assertion. A proxy must present the selected value in an array of strings and still have permission to create the thread with its requested visibility. Browser requests use the signed-in session and live organization role. Keys representing the same subject with the same claims receive the same decision. The application evaluates the claim locally. NyxID can issue a new assertion with updated values on the next proxy request.
 

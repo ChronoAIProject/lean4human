@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkManagementAccess, requestPermissions } from './permissions.ts'
+import { checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -104,4 +104,29 @@ test('invalid identity conditions cannot be displayed as an unrestricted operati
     await assert.rejects(requestPermissions(subject, signal, undefined,
       async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], ...props }] })), /unavailable/)
   }
+})
+
+test('only claim values from the current administrator and deployment populate the picker', async () => {
+  const options = { roles: ['editor'], groups: [], permissions: ['draft:read'] }
+  const result = await requestClaimOptions(subject, 'org-a', signal, async (url, init) => {
+    assert.equal(url, '/api/v1/admin/permissions/claim-options')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    return Response.json({ organizationId: 'org-a', subject, ...options })
+  })
+  assert.deepEqual(result, options)
+  for (const patch of [{ subject: 'else' }, { organizationId: 'else' }, { roles: 'editor' }, { groups: [' '] }]) {
+    await assert.rejects(requestClaimOptions(subject, 'org-a', signal,
+      async () => Response.json({ subject, organizationId: 'org-a', ...options, ...patch })))
+  }
+  await assert.rejects(requestClaimOptions(subject, 'org-a', signal, async () => Response.json({}, { status: 503 })),
+    /optionsUnavailable/)
+})
+
+test('saved choices share only the selected field and keep values no longer visible in NyxID', () => {
+  const groups = ['local', 'old', 'old', 'shared'].map(value =>
+    ({ ...policy.actions[0], proxyCondition: { claim: 'groups' as const, value } }))
+  const rows = [...groups, { ...policy.actions[0], proxyCondition: { claim: 'roles' as const, value: 'review' } }]
+  assert.deepEqual(siteClaimValues(rows, 'groups', ['shared']), ['local', 'old'])
+  assert.deepEqual(siteClaimValues(rows, 'groups', []), ['local', 'old', 'shared'])
 })

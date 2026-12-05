@@ -82,3 +82,32 @@ export async function checkManagementAccess(
     return false
   }
 }
+
+export type ClaimOptions = Record<ClaimField, string[]>
+
+export async function requestClaimOptions(
+  subject: string, organizationId: string, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<ClaimOptions> {
+  const response = await request('/api/v1/admin/permissions/claim-options', {
+    signal, credentials: 'same-origin', cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    const status: Record<number, string> = { 401: 'signInRequired', 403: 'denied', 404: 'unconfigured' }
+    throw new Error(status[response.status] ?? 'optionsUnavailable')
+  }
+  const data = await response.json()
+  if (data?.subject !== subject || data.organizationId !== organizationId) throw new Error('accountChanged')
+  if (!claimFields.every(field => Array.isArray(data[field]) && data[field].every(validClaimValue))) {
+    throw new Error('optionsUnavailable')
+  }
+  return { roles: data.roles, groups: data.groups, permissions: data.permissions }
+}
+
+export function siteClaimValues(actions: PermissionAction[], field: ClaimField, nyxid: string[]) {
+  const saved = new Set<string>()
+  for (const { proxyCondition } of actions) {
+    if (proxyCondition?.claim === field && !nyxid.includes(proxyCondition.value)) saved.add(proxyCondition.value)
+  }
+  return [...saved].sort()
+}

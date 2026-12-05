@@ -154,6 +154,12 @@ async fn nyxid_discovery_describes_proxy_calls() {
         200,
     )
     .await;
+    let options = format!("{policy}/claim-options");
+    assert!(paths.get(&options).is_none());
+    assert_eq!(
+        full["paths"][&options]["get"]["security"],
+        json!([{"BrowserSession":[]}])
+    );
     for method in ["get", "put"] {
         assert_eq!(
             full["paths"][policy][method]["security"],
@@ -448,9 +454,35 @@ async fn default_proxy_validates_signature_claims_and_single_use() {
 async fn proxy_contract(redis_url: Option<String>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
+    let identity_calls = Arc::new(AtomicUsize::new(0));
+    let identity_data = Arc::new(Mutex::new(json!({
+        "active":true,"sub":"alice","iss":"https://id.example","exp":now()+600,
+        "token_type":"access","roles":["editor","admin","editor"],"groups":[],
+        "permissions":["draft:read","  invalid"],"scope":"openid profile"
+    })));
     let keys = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
+            .route(
+                "/oauth/introspect",
+                post({
+                    let count = identity_calls.clone();
+                    let data = identity_data.clone();
+                    move |axum::Form(form): axum::Form<HashMap<String, String>>| {
+                        let data = data.clone();
+                        count.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(
+                                form.get("token").map(String::as_str),
+                                Some("delegated-admin")
+                            );
+                            assert_eq!(form["client_id"], "client");
+                            assert_eq!(form["client_secret"], "test-client-secret");
+                            Json(data.lock().unwrap().clone())
+                        }
+                    }
+                }),
+            )
             .route(
                 "/oauth/userinfo",
                 get(|h: HeaderMap| async move {
@@ -519,6 +551,21 @@ async fn proxy_contract(redis_url: Option<String>) {
         let mut app = Application::new(defaults(), &e).await.unwrap();
         let state = Arc::get_mut(&mut app).unwrap();
         state.org_base = keys.url.clone();
+        assert!(state
+            .browser
+            .as_ref()
+            .unwrap()
+            .provider
+            .set(Provider {
+                issuer: "https://id.example".into(),
+                authorization_endpoint: keys.url.join("authorize").unwrap(),
+                token_endpoint: keys.url.join("token").unwrap(),
+                jwks_uri: keys.url.join("keys").unwrap(),
+                introspection_endpoint: Some(
+                    keys.url.join("oauth/introspect").unwrap().to_string()
+                ),
+            })
+            .is_ok());
         state.identity.test_key_url(keys.url.join("keys").unwrap());
         app
     };
@@ -729,6 +776,32 @@ async fn proxy_contract(redis_url: Option<String>) {
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
         h
     };
+    let options = "/api/v1/admin/permissions/claim-options";
+    expect(&a, M::GET, options, &HeaderMap::new(), Value::Null, 401).await;
+    expect(&a, M::GET, options, &fresh("alice"), Value::Null, 403).await;
+    assert_eq!(identity_calls.load(Ordering::SeqCst), 0);
+    let (_, headers, selected) =
+        call(&a, M::GET, options, administrator.clone(), Value::Null).await;
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(
+        selected,
+        json!({"subject":"alice","organizationId":"org","roles":["admin","editor"],
+        "groups":[],"permissions":["draft:read"]})
+    );
+    let original = identity_data.lock().unwrap().clone();
+    for (field, value) in [
+        ("active", json!(false)),
+        ("sub", json!("bob")),
+        ("iss", json!("wrong")),
+        ("exp", json!(1)),
+        ("token_type", json!("refresh")),
+        ("roles", json!([false])),
+    ] {
+        identity_data.lock().unwrap()[field] = value;
+        expect(&a, M::GET, options, &administrator, Value::Null, 503).await;
+        *identity_data.lock().unwrap() = original.clone();
+    }
+    let option_requests = identity_calls.load(Ordering::SeqCst);
     let path = "/api/v1/admin/permissions";
     let mut edit = json!({"organizationId":"org","subject":"alice","revision":0,
         "action":"discussion.create-thread","roles":null});
@@ -744,6 +817,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     };
     let start = calls.load(Ordering::SeqCst);
     assert_eq!(send(forwarded("alice", "member-token")).await, 201);
+    assert_eq!(identity_calls.load(Ordering::SeqCst), option_requests);
     let baseline = calls.load(Ordering::SeqCst) - start;
     assert_eq!(
         baseline, 2,
@@ -832,7 +906,8 @@ async fn oidc_login_pkce_org_roles_and_logout() {
             issuer: "https://identity.example".into(),
             authorization_endpoint: Url::parse("https://identity.example/authorize").unwrap(),
             token_endpoint: srv.url.join("token").unwrap(),
-            jwks_uri: srv.url.join("keys").unwrap()
+            jwks_uri: srv.url.join("keys").unwrap(),
+            introspection_endpoint: None
         })
         .is_ok());
     let (_, reply, _) = call(

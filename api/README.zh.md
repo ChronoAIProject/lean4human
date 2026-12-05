@@ -14,6 +14,8 @@
 
 本站沿用现有的 `L4H_PUBLISHER_ORG_ID`。同时配置两个值时，它们必须指向同一组织。查看、编辑、发布或恢复题目，以及复核证明默认仅向管理员开放。通过后台可分别授权。
 
+管理员展开声明选择器时，编辑器才请求 `GET /api/v1/admin/permissions/claim-options`。API 使用现有保密 OAuth 客户端和该管理员的浏览器授权，向 NyxID 公布的令牌内省端点读取该账号的角色、组和权限。编辑器还会列出本站策略对同一字段已保存的值。业务请求在应用内检查本次代理调用携带的已验签声明。[身份与 Agent Key](../docs/identity.zh.md)
+
 ## 登记自己的连接
 
 从 chrono-cd 部署响应的 `url` 复制应用根地址到 `APP_URL`，去掉末尾的斜杠。为自己的连接选一个 `SERVICE_SLUG`。先用 `nyxid service list --output json` 查找对应的 slug 和 `endpoint_url`。已有连接先等新地址部署就绪，再用该连接的 ID 运行 `nyxid service update "$SERVICE_ID" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json"`，沿用原连接 ID 和授权。创建组织连接时，先用 `nyxid org list --output json` 查出自己管理的组织，在添加命令末尾加 `--org <组织 UUID>`。[部署步骤](../infra/chrono-cd/README.zh.md)
@@ -133,7 +135,7 @@ API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `
 
 NyxID 发现文档列出发布管理操作。连接为每次调用注入新签名断言和带 `account:read` 的短期 `X-NyxID-Delegation-Token`。门户通过 `/api/v1/users/me/authorization` 和 `/api/v1/orgs/{id}/authorization` 核对签名主体的活跃账号和当前组织角色。无委托头时，门户也可用 NyxID 转发的 bearer，经 `/oauth/userinfo` 核对主体后查询当前角色。浏览器写请求需登录并校验同源。代理调用省略 `X-Chrono-Expected-Subject`。
 
-在「账号 → 组织权限」中选择题目查看、编辑、发布或证明复核。例如，若仅向某个 NyxID 组开放代理读取草稿，在题目查看操作中选择代理条件 `groups`，填入签发方传递的准确组标识。调用者须同时具备获准的当前组织角色，且已验签的断言须包含该组。两把 Key 代表同一主体且声明相同时，判定结果相同。浏览器会话按当前角色及资源权限访问。清除代理条件后，下次请求按角色授权。
+在「账号 → 组织权限」中选择题目查看、编辑、发布或证明复核。例如，编辑「发布或恢复题目」，选择「NyxID 组」，再从 NyxID 为当前登录账号返回的组中选取允许发布的组。权限页的关系图会说明调用者、Key 和组织之间的关系。调用者须同时具备获准的当前组织角色，且已验签的断言须包含该组。两把 Key 代表同一主体且声明相同时，判定结果相同。浏览器会话按当前角色及资源权限访问。清除代理条件后，下次请求按角色授权。
 
 将 `PUBLIC_BASE_URL` 设为门户的 HTTPS 来源，由 API 密钥存储注入 `GITHUB_REPOSITORY_WEBHOOK_SECRET`。核对仓库身份和初始树后，服务另行签发仅对该仓库 ID 有 Webhooks 写入权限的令牌，并向门户的 `/api/github/webhook` 配置启用的 JSON `workflow_run` webhook。投递 URL 携带发布标识，重试可据此在原仓找回 webhook 并重新写入签名密钥。发现配置冲突时，发布保留在 `configuring_workflow_hook` 并记录错误。[仓库 webhook](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
 
