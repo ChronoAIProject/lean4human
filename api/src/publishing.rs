@@ -276,9 +276,8 @@ fn tags_from_subjects(
 fn assign_keys(tags: &mut [Tag], aliases: &mut Vec<TagKeyAlias>, historical: bool) -> Result<()> {
     let mut reserved: HashSet<String> = tags
         .iter()
-        .filter_map(|tag| {
-            (english_key(&tag.key).as_deref() == Some(&tag.key)).then(|| tag.key.clone())
-        })
+        .filter(|tag| english_key(&tag.key).as_deref() == Some(&tag.key))
+        .map(|tag| tag.key.clone())
         .collect();
     let mut assigned = HashSet::new();
     for tag in tags.iter_mut() {
