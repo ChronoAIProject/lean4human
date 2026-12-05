@@ -285,13 +285,19 @@ fn assign_keys(tags: &mut [Tag], aliases: &mut Vec<TagKeyAlias>, historical: boo
         let original = tag.key.as_str();
         let mut key = match aliases.iter().find(|item| item.alias == original) {
             Some(item) => item.key.clone(),
-            None if historical => legacy_key(original, &tag.en),
+            None if historical => legacy_key(original),
             None => english_key(original)
                 .filter(|key| key == original)
                 .ok_or_else(|| invalid("invalid_tag_key"))?,
         };
         if key != original && (reserved.contains(&key) || assigned.contains(&key)) && historical {
-            key = crate::tags::disambiguated_key(original, &tag.en);
+            let base = crate::tags::disambiguated_key(original);
+            key = base.clone();
+            let mut suffix = 2;
+            while reserved.contains(&key) || assigned.contains(&key) {
+                key = format!("{base}-{suffix}");
+                suffix += 1;
+            }
         }
         if !assigned.insert(key.clone()) || (key != original && !reserved.insert(key.clone())) {
             return Err(invalid("duplicate_tag_key"));
