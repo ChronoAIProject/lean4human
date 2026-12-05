@@ -12,6 +12,7 @@ mod provisioning;
 mod publishing;
 mod replay;
 mod store;
+mod tag_filter_budget;
 mod votes;
 
 use axum::{

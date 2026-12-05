@@ -90,6 +90,8 @@
     {"path": "api/src/publishing.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/replay.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/store.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/tag_filter_budget.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/tag_filter_budget.rs", "operation": "verify.tag-filter-budget"}]}},
+    {"path": "api/src/tags.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/votes.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/behavior.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/mathesis/kinematics-target.lean", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
@@ -201,7 +203,8 @@
       "operations": [
         "test.api",
         "verify.discussion-page",
-        "verify.proxy-condition"
+        "verify.proxy-condition",
+        "verify.tag-filter-budget"
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
