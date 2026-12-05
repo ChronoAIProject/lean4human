@@ -1,4 +1,5 @@
 use super::*;
+use crate::tags::Tag;
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
     http::Method,
@@ -117,6 +118,8 @@ struct Content {
     assumptions: String,
     lean_statement: String,
     lean_input_kind: LeanInputKind,
+    #[serde(default, deserialize_with = "present_array")]
+    tags: Option<Vec<Tag>>,
     subjects: Vec<String>,
     references: Vec<Reference>,
 }
@@ -156,8 +159,19 @@ struct MetadataEdit {
     #[serde(skip_serializing)]
     revision: i64,
     title: String,
-    subjects: Vec<String>,
+    #[serde(default, deserialize_with = "present_array")]
+    tags: Option<Vec<Tag>>,
+    #[serde(default, deserialize_with = "present_array")]
+    subjects: Option<Vec<String>>,
     references: Vec<Reference>,
+}
+
+fn present_array<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -224,6 +238,79 @@ fn normalize_translations(translations: &mut Translations, subjects: &[String]) 
     Ok(())
 }
 
+fn tags_from_subjects(subjects: &[String], translations: &Translations) -> Vec<Tag> {
+    let label = |locale: &str, key: &str| {
+        translations
+            .get(locale)?
+            .subjects
+            .iter()
+            .find(|subject| subject.key == key)
+            .map(|entry| entry.label.as_str())
+    };
+    subjects
+        .iter()
+        .map(|key| Tag::from_subject(key, label("en", key), label("zh", key)))
+        .collect()
+}
+
+fn normalize_tags(
+    tags: Option<Vec<Tag>>,
+    subjects: &mut Vec<String>,
+    translations: &mut Translations,
+    saved_tags: &[Tag],
+) -> Result<Vec<Tag>> {
+    let tags = if let Some(mut tags) = tags {
+        // Tags own both names. Rebuild the projections read by earlier clients.
+        subjects.clear();
+        for translation in translations.values_mut() {
+            translation.subjects.clear();
+        }
+        for tag in &mut tags {
+            for field in [&mut tag.key, &mut tag.en, &mut tag.zh] {
+                normalize_subject(field).map_err(|_| invalid("invalid_tag"))?;
+            }
+            if tag.legacy_subject() {
+                subjects.push(tag.key.clone());
+                for (locale, label, fallback) in
+                    [("en", &tag.en, &tag.key), ("zh", &tag.zh, &tag.en)]
+                {
+                    if label != fallback {
+                        translations
+                            .entry(locale.to_owned())
+                            .or_default()
+                            .subjects
+                            .push(SubjectLabel {
+                                key: tag.key.clone(),
+                                label: label.clone(),
+                            });
+                    }
+                }
+            }
+        }
+        normalize_translations(translations, subjects)?;
+        tags
+    } else {
+        // A legacy writer only edits subjects. Retain categories it could not see.
+        normalize_translations(translations, subjects)?;
+        let mut tags = tags_from_subjects(subjects, translations);
+        tags.extend(
+            saved_tags
+                .iter()
+                .filter(|tag| !tag.legacy_subject())
+                .cloned(),
+        );
+        tags
+    };
+    if tags.len() > 32 {
+        return Err(invalid("too_many_tags"));
+    }
+    let mut keys = HashSet::new();
+    if tags.iter().any(|tag| !keys.insert(&tag.key)) {
+        return Err(invalid("duplicate_tag_key"));
+    }
+    Ok(tags)
+}
+
 fn normalize_metadata(
     title: &mut String,
     subjects: &mut Vec<String>,
@@ -281,9 +368,14 @@ fn normalize_metadata(
 }
 
 impl Content {
-    fn normalized(mut self) -> Result<Self> {
+    fn normalized(mut self, saved_tags: &[Tag]) -> Result<Self> {
         normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
-        normalize_translations(&mut self.translations, &self.subjects)?;
+        self.tags = Some(normalize_tags(
+            self.tags.take(),
+            &mut self.subjects,
+            &mut self.translations,
+            saved_tags,
+        )?);
         if self
             .statement_slug
             .as_deref()
@@ -341,6 +433,7 @@ fn content(row: &Document) -> Result<Content> {
             "leanStatement",
             "leanInputKind",
             "subjects",
+            "tags",
             "references",
         ],
     )
@@ -394,6 +487,10 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
                 .map_or(key, |subject| &subject.label)
         })
         .collect();
+    let tags = content
+        .tags
+        .get_or_insert_with(|| tags_from_subjects(&content.subjects, &content.translations));
+    let labels: Vec<_> = tags.iter().map(|tag| tag.label(locale)).collect();
     let references: Vec<_> = content
         .references
         .iter()
@@ -401,6 +498,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         .collect();
     let mut preview = serde_json::Map::new();
     preview.insert("subjects".into(), json!(subjects));
+    preview.insert("tags".into(), json!(labels));
     preview.insert("references".into(), json!(references));
     let content = serde_json::to_value(content).map_err(|_| BAD_DATA)?;
     let frozen = row.get_document("frozen").ok();
@@ -514,7 +612,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
 
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
-    let mut row = document(&input(body)?.normalized()?)?;
+    let mut row = document(&input(body)?.normalized(&[])?)?;
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
     Ok((StatusCode::CREATED, view(row)?).into_response())
@@ -571,7 +669,12 @@ async fn save(
     let input = input(body)?;
     let id = parse_id(&id)?;
     let filter = draft_filter(id, input.revision)?;
-    let mut fields = document(&input.content.normalized()?)?;
+    let saved_tags = if input.content.tags.is_none() {
+        content(&load(&a, id).await?)?.tags.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut fields = document(&input.content.normalized(&saved_tags)?)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
     if !fields.contains_key("statementSlug") {
         fields.insert("statementSlug", bson::Bson::Null);
@@ -594,23 +697,33 @@ async fn edit_metadata(
         doc! {"$in": ["queued", "provisioning", "ready", "failed"]},
     );
     filter.extend(problem_ids::assigned_filter());
-    normalize_metadata(&mut input.title, &mut input.subjects, &mut input.references)?;
+    if input.tags.is_none() && input.subjects.is_none() {
+        return Err(invalid("invalid_problem_input"));
+    }
+    let subjects = input.subjects.get_or_insert_with(Vec::new);
+    normalize_metadata(&mut input.title, subjects, &mut input.references)?;
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
     }
-    // Older metadata clients omit translations. Keep the saved text and labels of surviving keys.
-    let mut translations = if let Some(translations) = input.translations.take() {
-        translations
+    let mut saved = if input.translations.is_none() || input.tags.is_none() {
+        content(&load(&a, id).await?)?
     } else {
-        let saved = load(&a, id).await?;
-        let mut translations = content(&saved)?.translations;
-        for text in translations.values_mut() {
-            text.subjects
-                .retain(|subject| input.subjects.contains(&subject.key));
-        }
-        translations
+        Content::default()
     };
-    normalize_translations(&mut translations, &input.subjects)?;
+    // Retain other localized fields when the metadata patch omits translations.
+    let mut translations = input.translations.take().unwrap_or_else(|| {
+        for text in saved.translations.values_mut() {
+            text.subjects
+                .retain(|subject| subjects.contains(&subject.key));
+        }
+        saved.translations
+    });
+    input.tags = Some(normalize_tags(
+        input.tags.take(),
+        subjects,
+        &mut translations,
+        saved.tags.as_deref().unwrap_or_default(),
+    )?);
     input.translations = Some(translations);
     edit(&a, filter, document(&input)?, id).await
 }

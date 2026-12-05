@@ -1,0 +1,79 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TagCategory {
+    Subject,
+    Source,
+    Form,
+    Collection,
+}
+
+impl TagCategory {
+    pub(crate) const ALL: [Self; 4] = [Self::Subject, Self::Source, Self::Form, Self::Collection];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Subject => "subject",
+            Self::Source => "source",
+            Self::Form => "form",
+            Self::Collection => "collection",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tag {
+    pub key: String,
+    pub category: TagCategory,
+    pub en: String,
+    pub zh: String,
+}
+
+// Bilingual fallbacks for the subjects already used in the public catalog.
+pub(crate) const LEGACY_LABELS: &[(&str, &str, TagCategory)] = &[
+    ("Computer science", "计算机科学", TagCategory::Subject),
+    ("Algorithms", "算法", TagCategory::Subject),
+    ("Physics", "物理学", TagCategory::Subject),
+    ("Kinematics", "运动学", TagCategory::Subject),
+    ("Number theory", "数论", TagCategory::Subject),
+    ("Arithmetic", "算术", TagCategory::Subject),
+    ("Integration pilot", "集成试点", TagCategory::Collection),
+];
+
+impl Tag {
+    pub(crate) fn from_subject(key: &str, english: Option<&str>, chinese: Option<&str>) -> Self {
+        let known = LEGACY_LABELS
+            .iter()
+            .find(|(en, zh, _)| key == *en || key == *zh);
+        let en = english.or(known.map(|entry| entry.0)).unwrap_or(key);
+        Self {
+            key: key.to_owned(),
+            category: known.map_or(TagCategory::Subject, |entry| entry.2),
+            en: en.to_owned(),
+            zh: chinese
+                .or(known.map(|entry| entry.1))
+                .unwrap_or(en)
+                .to_owned(),
+        }
+    }
+
+    pub(crate) fn label(&self, locale: &str) -> &str {
+        if locale == "zh" {
+            &self.zh
+        } else {
+            &self.en
+        }
+    }
+
+    pub(crate) fn legacy_subject(&self) -> bool {
+        self.category == TagCategory::Subject
+            || LEGACY_LABELS.iter().any(|(en, zh, category)| {
+                self.category == *category && (self.key == *en || self.key == *zh)
+            })
+    }
+}
