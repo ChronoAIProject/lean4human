@@ -2,8 +2,8 @@ use super::*;
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
-        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
-        translated_subjects, Subjects,
+        catalog_collation, effective_tags, problem_identifier_filter, public_problem_id, ready,
+        translated, translated_subjects, Subjects,
     },
     proofs::{decision_verdict, with_proof_decision},
 };
@@ -71,6 +71,7 @@ struct HotProblem {
     title: String,
     #[serde(flatten)]
     subjects: Subjects,
+    tags: Vec<crate::tags::Tag>,
     vote_count: u64,
     voted: bool,
 }
@@ -108,7 +109,7 @@ async fn hot(
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "publishedAt": 1
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": effective_tags(), "publishedAt": 1
             }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",

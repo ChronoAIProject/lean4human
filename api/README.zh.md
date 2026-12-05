@@ -141,11 +141,13 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 保存 webhook 后，API 在同一个 GitHub 提交中改绑空的 Mathesis 工作区并写入冻结发布输入。App 安装需要 Contents 写入权限。初始化仅为已核验的题目仓库 ID 申请权限，通过 `createCommitOnBranch` 按原分支提交核对后写入。提交修改 `lean/targets.json`、根目录和 `lean/engineering/` 下两个 `.chrono-harness/template-answers.yml` 的仓库身份，并新增 `lean/preparation/portal-publication/README.md`（标题、原始陈述、来源、假设与准备说明）及该目录下的 `Target.lean`。冻结的标题、原始陈述、来源和假设也会写入仓库 README，后面保留模板说明。目标仓有 FILEMAP 时，同一提交登记两个新建的准备文件。恢复时按固定提交核对文件，记录已核验的 GitHub 提交，供发布接口返回。等待准入的旧版工作区可按已核验的当前分支提交补写缺失的发布文件和登记，并保留已有文件及已保存的准备链接。[模板维护约定](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [Mathesis 命题准备指南](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/lean/PROPOSITION.md) · [GitHub 原子提交](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch)
 
-管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、学科、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
+管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、标签、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
-新增学科时，在 `subjects` 中填写稳定的英文名称，如 `Physics`。在 `translations.zh` 中加入 `"subjects": [{"key": "Physics", "label": "物理学"}]`，即可显示中文学科名。旧学科若以「物理学」为键，可保留该键，在 `translations.en` 中补上英文名。每条文献可单独填写译文，例如 `{"citation": "Motion", "locator": "Chapter 2", "translations": {"zh": {"citation": "运动", "locator": "第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
+草稿和元数据修订用 `tags` 数组登记标签。每项含稳定键、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。
 
-题库、详情、热门榜单和学科目录中的 `subjects` 返回显示名称，`subjectKeys` 按相同顺序返回筛选键。筛选或分享链接时，每个所选键使用一个 `subject` 查询参数。通过 `GET /api/v1/problems/subjects?locale=zh&subject=Physics`，可以在学科建议中读回已选名称。账户贡献接口也接受 `locale` 来选择题名语言。
+题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
+
+每条文献可单独填写译文，例如 `{"citation":"Motion","locator":"Chapter 2","translations":{"zh":{"citation":"运动","locator":"第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
 
 公开列表和详情也接受 `locale`，默认英文。每个字段依次取所选语言、英文和原文。例如 `GET /api/v1/problems?locale=zh&q=偶数` 按题名搜索并返回中文结果。两种语言共用题号、Lean 输入与证明记录。
 

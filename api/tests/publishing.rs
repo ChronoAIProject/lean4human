@@ -196,6 +196,68 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let mut unsafe_reference = fixture("Reference");
     unsafe_reference["references"][0]["url"] = json!("javascript:alert(1)");
     expect(&app, M::POST, PROBLEMS, &headers, unsafe_reference, 400).await;
+    let paper =
+        json!({"key": "paper", "category": "source", "en": "Research paper", "zh": "研究论文"});
+    for tags in [
+        Value::Null,
+        json!([{"key":"paper","category":"source","en":"Research paper"}]),
+        json!([{"key":"paper","category":"source","en":" ","zh":"研究论文"}]),
+        json!([{"key":"paper","category":"publication","en":"Paper","zh":"论文"}]),
+        json!([{"key":"x".repeat(193),"category":"source","en":"Paper","zh":"论文"}]),
+        json!([paper, {"key":" paper ","category":"form","en":"Paper","zh":"论文"}]),
+        json!((0..33)
+            .map(|index| json!({"key":index.to_string(),"category":"subject","en":"A","zh":"甲"}))
+            .collect::<Vec<_>>()),
+    ] {
+        expect(&app, M::POST, PROBLEMS, &headers, json!({"tags":tags}), 400).await;
+    }
+    let algebra = json!({"key":"algebra","category":"subject","en":"Algebra","zh":"代数"});
+    let created = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &headers,
+        json!({"tags":[paper, algebra]}),
+        201,
+    )
+    .await;
+    assert_eq!(created["content"]["tags"], json!([paper, algebra]));
+    assert_eq!(
+        created["preview"]["tags"],
+        json!(["Research paper", "Algebra"])
+    );
+    let draft_path = format!("{PROBLEMS}/{}", created["id"].as_str().unwrap());
+    let legacy_save = expect(
+        &app,
+        M::PUT,
+        &draft_path,
+        &headers,
+        json!({
+            "revision":1, "content":{"title":"Legacy edit","subjects":["集成试点", "paper", "algebra"]}
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(
+        legacy_save["content"]["tags"],
+        json!([
+            {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
+        ])
+    );
+    let zh = expect(
+        &app,
+        M::GET,
+        &format!("{draft_path}?locale=zh"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        zh["preview"]["tags"],
+        json!(["集成试点", "研究论文", "代数"])
+    );
+
     let incomplete = expect(
         &app,
         M::POST,
@@ -338,6 +400,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             json!({
                 "title": if suffix.is_empty() { "Local proposition" } else { "局部命题中译名" }, "statement": expected_statement,
                 "source": "English source", "assumptions": localized["assumptions"],
+                "tags": ["Mathematics", physics, "Topology"],
                 "subjects": ["Mathematics", physics, "Topology"],
                 "references": [
                     {"citation": "An example paper", "url": "https://arxiv.org/abs/2401.12345v2", "locator": locator},
@@ -784,6 +847,39 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(original["statement"], revised["content"]["statement"]);
     assert_eq!(original["references"][0]["locator"], "Thm. 4");
     assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
+    let native = expect(&restarted, M::PATCH, &meta_path, &headers, json!({
+        "revision":cleared["revision"], "title":cleared["title"], "references":[],
+        "tags":[paper, {"key":"number-theory","category":"subject","en":" Number theory ","zh":"数论"}]
+    }), 200).await;
+    assert_eq!(
+        native["preview"]["tags"],
+        json!(["Research paper", "Number theory"])
+    );
+    assert_eq!(native["content"]["subjects"], json!(["number-theory"]));
+    let legacy = expect(
+        &restarted,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        json!({
+            "revision":native["revision"], "title":native["title"], "subjects":[], "references":[]
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(legacy["content"]["tags"], json!([paper]));
+    let stored = restarted
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .find_one(doc! {"_id":first_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.get_document("frozen").unwrap(), &frozen);
+    assert_eq!(stored.get_document("target").unwrap(), &target);
+
     let midnight_path = format!("{PROBLEMS}/{midnight_id}");
     restarted
         .store

@@ -3,7 +3,7 @@ import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash,
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { catalogHref, problemHref, readVerifiedExample } from './problems'
+import { catalogHref, problemHref, readVerifiedExample, tagName } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -45,7 +45,7 @@ function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' 
   return <li>
     <span className="home-result-status">{statusText}</span>
     <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
-    {result.subjects.length > 0 && <p className="home-subjects">{result.subjects.join(' · ')}</p>}
+    {result.tags.length > 0 && <p className="home-subjects">{result.tags.map(tag => tagName(tag, locale)).join(' · ')}</p>}
   </li>
 }
 
@@ -60,7 +60,7 @@ function VerifiedExamples({ locale }: { locale: Locale }) {
     </ul>
     <p className="home-no-examples">{copy.noExamples}</p>
     <nav className="home-collections" aria-label={copy.browseStatus}>
-      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { status, q: '', subjects: [] })}>
+      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { status, q: '', subjects: [], tags: [] })}>
         <Icon size={14} aria-hidden="true" />{problemCopy[status]}
       </a>)}
     </nav>
@@ -143,7 +143,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       <div className="home-introduction">
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
-        <a className="primary-button home-catalog" href={catalogHref(locale, { status: 'all', q: '', subjects: [] })}>
+        <a className="primary-button home-catalog" href={catalogHref(locale, { status: 'all', q: '', subjects: [], tags: [] })}>
           {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
         </a>
       </div>
@@ -194,7 +194,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>
-                  {problem.subjects.length > 0 && <span className="home-subjects">{problem.subjects.join(' · ')}</span>}
+                  {problem.tags.length > 0 && <span className="home-subjects">{problem.tags.map(tag => tagName(tag, locale)).join(' · ')}</span>}
                 </p>
               </div>
               <div className="home-vote">
