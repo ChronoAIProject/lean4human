@@ -561,14 +561,18 @@ fn write_aliases(row: &mut Document, aliases: &[TagKeyAlias]) -> Result<()> {
     Ok(())
 }
 
-// The original subject keys, translations and proof documents are inputs only.
-// Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
-pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<()> {
-    let pending = doc! {"$or":[
+pub(crate) fn pending_tag_migration() -> Document {
+    doc! {"$or":[
         {"tagKeyAliases":{"$exists":false}},
         {"tags":{"$exists":false}},
         {"tags":{"$elemMatch":{"key":{"$not":{"$regex": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"}}}}}
-    ]};
+    ]}
+}
+
+// The original subject keys, translations and proof documents are inputs only.
+// Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
+pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
+    let pending = pending_tag_migration();
     let fields = ["tags", "tagKeyAliases", "subjects", "translations"];
     let projection: Document = fields
         .iter()
@@ -578,6 +582,7 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
         .find(pending.clone())
         .projection(projection.clone())
         .await?;
+    let mut migrated = 0;
     while let Some(mut row) = cursor.try_next().await? {
         loop {
             let mut state: Content = from_fields(&row, &["tags", "subjects", "translations"])?;
@@ -615,6 +620,7 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
                 .matched_count
                 == 1
             {
+                migrated += 1;
                 break;
             }
             let mut stale = pending.clone();
@@ -629,7 +635,7 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
             row = current;
         }
     }
-    Ok(())
+    Ok(migrated)
 }
 
 fn problem_id(row: &Document) -> Option<&str> {

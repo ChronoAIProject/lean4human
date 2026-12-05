@@ -122,7 +122,7 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         .await
         .unwrap()
         .is_some());
-    migrate_tag_keys(&records).await.unwrap();
+    assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
     assert_eq!(
         records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap(),
         raw

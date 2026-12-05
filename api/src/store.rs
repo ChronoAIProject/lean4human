@@ -74,10 +74,58 @@ impl Store {
                         .build()
                 });
                 problems.create_indexes(indexes).await?;
-                publishing::migrate_tag_keys(&problems).await?;
+                let migrated = publishing::migrate_tag_keys(&problems).await?;
+                if migrated > 0 {
+                    // Report the physical scope once per migrating replica. An unavailable
+                    // migration receipt must not prevent readers from using migrated data.
+                    match tokio::time::timeout(
+                        crate::problems::MAX_TIME,
+                        self.tag_migration_receipt(&problems, migrated),
+                    )
+                    .await
+                    {
+                        Ok(Ok(receipt)) => eprintln!("Catalog tag migration: {receipt}"),
+                        _ => eprintln!(
+                            "Catalog tag migration: inventory unavailable (updated {migrated})"
+                        ),
+                    }
+                }
                 Ok(problems)
             })
             .await
+    }
+
+    async fn tag_migration_receipt(
+        &self,
+        problems: &Collection<Document>,
+        migrated: u64,
+    ) -> Result<Value> {
+        // Compare the managed application database with the storage owners used by
+        // the API and its event store. Read only collection names outside the catalog.
+        let registered = [
+            PROBLEMS,
+            PROOF_RECORDS,
+            "proofWorkflowAttempts",
+            "proofProblemVotes",
+            "discussionThreads",
+            "discussionOAuthGrants",
+            "githubIdentities",
+            "githubOAuthStates",
+            "organizationPermissions",
+            "eventStreams",
+            "stateSnapshots",
+        ];
+        let mut collections = self.db.list_collection_names().await?;
+        let total = collections.len();
+        collections.retain(|name| registered.contains(&name.as_str()));
+        collections.sort_unstable();
+        let pending = problems
+            .count_documents(publishing::pending_tag_migration())
+            .await?;
+        Ok(json!({
+            "collections": collections, "otherCollections": total - collections.len(),
+            "updatedProblems": migrated, "pendingProblems": pending,
+        }))
     }
 
     pub async fn freeze_problem(
