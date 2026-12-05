@@ -211,17 +211,21 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     ] {
         expect(&app, M::POST, PROBLEMS, &headers, json!({"tags":tags}), 400).await;
     }
+    let algebra = json!({"key":"algebra","category":"subject","en":"Algebra","zh":"代数"});
     let created = expect(
         &app,
         M::POST,
         PROBLEMS,
         &headers,
-        json!({"tags":[paper]}),
+        json!({"tags":[paper, algebra]}),
         201,
     )
     .await;
-    assert_eq!(created["content"]["tags"], json!([paper]));
-    assert_eq!(created["preview"]["tags"], json!(["Research paper"]));
+    assert_eq!(created["content"]["tags"], json!([paper, algebra]));
+    assert_eq!(
+        created["preview"]["tags"],
+        json!(["Research paper", "Algebra"])
+    );
     let draft_path = format!("{PROBLEMS}/{}", created["id"].as_str().unwrap());
     let legacy_save = expect(
         &app,
@@ -229,7 +233,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         &draft_path,
         &headers,
         json!({
-            "revision":1, "content":{"title":"Legacy edit","subjects":["集成试点"]}
+            "revision":1, "content":{"title":"Legacy edit","subjects":["集成试点", "paper", "algebra"]}
         }),
         200,
     )
@@ -237,7 +241,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(
         legacy_save["content"]["tags"],
         json!([
-            {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper
+            {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"}, paper, algebra
         ])
     );
     let zh = expect(
@@ -249,7 +253,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
-    assert_eq!(zh["preview"]["tags"], json!(["集成试点", "研究论文"]));
+    assert_eq!(
+        zh["preview"]["tags"],
+        json!(["集成试点", "研究论文", "代数"])
+    );
 
     let incomplete = expect(
         &app,
