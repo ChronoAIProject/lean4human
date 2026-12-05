@@ -74,8 +74,15 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"},
     {"key":"其他","category":"subject","en":"Example","zh":"其他"},
     {"key":"别的","category":"subject","en":"Example","zh":"别的"}]};
+    let alternative_translation = doc! {"_id":"translated", "subjects":["陌生主题"],
+    "translations":{"en":{"subjects":[{"key":"陌生主题","label":"Another English name"}]}}};
     records
-        .insert_many([raw, native, doc! {"_id":"empty","stage":"draft"}])
+        .insert_many([
+            raw,
+            native,
+            alternative_translation,
+            doc! {"_id":"empty","stage":"draft"},
+        ])
         .await
         .unwrap();
     // Two application replicas can initialize the same collection together.
@@ -95,6 +102,12 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     assert_eq!(raw_tags[0].key, "algorithms");
     assert_eq!(raw_tags[0].en, "Algorithms");
     assert_eq!(raw_tags[1].key, "physics");
+    let translated = records
+        .find_one(doc! {"_id":"translated"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(raw_tags[2].key, tags(&translated)[0].key);
     assert!(raw_tags[2].key.starts_with("legacy-"));
     assert_eq!(raw_tags[2].zh, "陌生主题");
     assert_eq!(raw.get_document("frozen").unwrap(), &frozen);
