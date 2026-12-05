@@ -9,7 +9,7 @@ import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, browseProblems, CatalogError, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, maxTagFilters,
-  problemFormula, problemHref, problemRoute, readProblem, readTags, sameTag, statusFilters, tagCategories, tagName, tagOptions,
+  problemFormula, problemHref, problemRoute, readProblem, readTags, selectedTag, sameTag, statusFilters, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter, TagCategory, ProblemTag } from './problems'
 import './problems.css'
@@ -111,11 +111,11 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   }
   const selected = [
     ...filters.subjects.map(key => ({
-      key: 'legacy:' + key, tag: available.find(tag => tag.key === key), fallback: key,
+      key: 'legacy:' + key, tag: selectedTag(available, key), fallback: key,
       group: t.legacySubjects, href: catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== key) }),
     })),
     ...filters.tags.map(filter => ({
-      key: filter.category + ':' + filter.key, tag: available.find(tag => sameTag(filter, tag)), fallback: filter.key,
+      key: filter.category + ':' + filter.key, tag: selectedTag(available, filter.key, filter.category), fallback: filter.key,
       group: t[filter.category], href: catalogHref(locale, { ...filters, tags: filters.tags.filter(tag => !sameTag(tag, filter)) }),
     })),
   ]

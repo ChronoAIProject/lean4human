@@ -4,13 +4,13 @@ use crate::proofs::{
     ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
-use crate::tags::{Tag, TagCategory, LEGACY_LABELS};
+use crate::tags::{Tag, TagCategory};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
     bson::{doc, Bson, Document},
     options::{Collation, IndexOptions},
-    Collection, Database, IndexModel,
+    Collection, IndexModel,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,10 +35,12 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    pub(crate) async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
+    pub(crate) async fn collection(&self, store: &Store) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
-                let collection = db.collection_with_options(
+                // The publishing store migrates historical tag keys before public reads.
+                store.problems().await?;
+                let collection = store.db.collection_with_options(
                     "proofProblems",
                     mongodb::options::CollectionOptions::builder()
                         .read_concern(mongodb::options::ReadConcern::majority())
@@ -158,32 +160,16 @@ impl TagFilters {
             .groups
             .iter()
             .map(|(category, keys)| {
-                let canonical = match category {
-                    Some(category) => {
-                        doc! {"tags": {"$elemMatch": {"category": *category, "key": {"$in": keys}}}}
-                    }
-                    None => doc! {"tags.key": {"$in": keys}},
-                };
-                // A legacy record has no tags array. Filter its stable keys directly so
-                // MongoDB only builds bilingual display labels for the returned page.
-                let legacy_keys: Vec<_> = keys
-                    .iter()
-                    .filter(|key| {
-                        category.is_none_or(|expected| {
-                            let actual = LEGACY_LABELS
-                                .iter()
-                                .find(|(en, zh, _)| key.as_str() == *en || key.as_str() == *zh)
-                                .map_or(TagCategory::Subject, |(_, _, category)| *category);
-                            actual.as_str() == expected
-                        })
-                    })
-                    .cloned()
-                    .collect();
-                if legacy_keys.is_empty() {
-                    canonical
-                } else {
-                    doc! {"$or": [canonical, {"tags": null, "subjects": {"$in": legacy_keys}}]}
+                let mut tag_query = doc! {"key": {"$in": keys}};
+                let mut alias_query = doc! {"alias": {"$in": keys}};
+                if let Some(category) = category {
+                    tag_query.insert("category", *category);
+                    alias_query.insert("category", *category);
                 }
+                doc! {"$or": [
+                    {"tags": {"$elemMatch": tag_query}},
+                    {"tagKeyAliases": {"$elemMatch": alias_query}}
+                ]}
             })
             .collect();
         doc! {"$and": clauses}
@@ -194,7 +180,10 @@ impl TagFilters {
             .groups
             .iter()
             .map(|(category, keys)| {
-                let key_matches = doc! {"$in": ["$_id.key", {"$literal": keys}]};
+                let key_matches = doc! {"$or": [
+                    {"$in": ["$_id.key", {"$literal": keys}]},
+                    {"$gt": [{"$size": {"$setIntersection": ["$aliases", {"$literal": keys}]}}, 0]}
+                ]};
                 match category {
                     Some(category) => {
                         doc! {"$and": [{"$eq": ["$_id.category", *category]}, key_matches]}
@@ -312,35 +301,6 @@ pub(crate) fn translated_subjects(locale: &str) -> Document {
     }}
 }
 
-// Old records store subjects and per-locale translations. A stored tags array,
-// including an empty one, is authoritative for records edited through the tag API.
-pub(crate) fn effective_tags() -> Document {
-    let known: Vec<_> = LEGACY_LABELS
-        .iter()
-        .map(|(en, zh, category)| doc! {"en": *en, "zh": *zh, "category": category.as_str()})
-        .collect();
-    let en = subject_translation("en", "$$key");
-    let zh = subject_translation("zh", "$$key");
-    let legacy = doc! {"$map": {
-        "input": {"$ifNull": ["$subjects", []]}, "as": "key",
-        "in": {"$let": {
-            "vars": {
-                "known": {"$arrayElemAt": [{"$filter": {
-                    "input": {"$literal": known}, "as": "entry",
-                    "cond": {"$in": ["$$key", ["$$entry.en", "$$entry.zh"]]}
-                }}, 0]},
-                "en": en, "zh": zh
-            },
-            "in": {
-                "key": "$$key", "category": {"$ifNull": ["$$known.category", "subject"]},
-                "en": {"$ifNull": ["$$en", "$$known.en", "$$key"]},
-                "zh": {"$ifNull": ["$$zh", "$$known.zh", "$$en", "$$known.en", "$$key"]}
-            }
-        }}
-    }};
-    doc! {"$ifNull": ["$tags", legacy]}
-}
-
 fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
@@ -432,7 +392,7 @@ struct ProblemPage {
 )]
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
-    let collection = app.public_problems.collection(&app.store.db).await?;
+    let collection = app.public_problems.collection(&app.store).await?;
     let sort = if browse.after.is_some() { 1 } else { -1 };
     let mut pipeline = vec![doc! { "$match": browse.filter() }];
     if let Some(cursor) = &browse.before {
@@ -461,7 +421,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     pipeline.push(
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
-            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": effective_tags(), "status": 1
+            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1
         }},
     );
     let mut rows: Vec<SummaryRow> = collection
@@ -549,7 +509,7 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
         group.insert(field, doc! {"$max": subject_translation(code, "$subjects")});
     }
     labels.push("$_id".to_owned());
-    let collection = app.public_problems.collection(&app.store.db).await?;
+    let collection = app.public_problems.collection(&app.store).await?;
     let pipeline = [
         doc! {"$match": ready()},
         doc! {"$unwind": "$subjects"},
@@ -574,9 +534,18 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
     }))
 }
 
+#[derive(Deserialize, Serialize, ToSchema)]
+struct TagOption {
+    #[serde(flatten)]
+    tag: Tag,
+    /// Historical keys in this request that resolve to this category and tag.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 struct TagOptions {
-    tags: Vec<Tag>,
+    tags: Vec<TagOption>,
 }
 
 /// Return up to 100 bilingual tag options from public problems, prioritizing selected keys.
@@ -603,21 +572,47 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         }
     }
     let language = locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.collection(&app.store.db).await?;
-    let tags = collection.aggregate([
+    let collection = app.public_problems.collection(&app.store).await?;
+    let selected: Vec<_> = filters.groups.values().flatten().collect();
+    let mut pipeline = vec![
         doc! {"$match": ready()},
-        doc! {"$project": {"tags": effective_tags()}},
+        doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
+    ];
+    // Only the aliases in the incoming bookmark are needed to label and
+    // canonicalize its filters. Keep the directory response bounded.
+    let aliases = doc! {"$map": {
+        "input": {"$filter": {
+            "input": {"$ifNull": ["$tagKeyAliases", []]}, "as": "a",
+            "cond": {"$and": [
+                {"$eq": ["$$a.category", "$tags.category"]},
+                {"$eq": ["$$a.key", "$tags.key"]},
+                {"$in": ["$$a.alias", {"$literal": selected}]}
+            ]}
+        }},
+        "as": "a", "in": "$$a.alias"
+    }};
+    pipeline.extend([
         doc! {"$group": {
             "_id": {"category": "$tags.category", "key": "$tags.key"},
-            "en": {"$max": "$tags.en"}, "zh": {"$max": "$tags.zh"}
+            "en": {"$max": "$tags.en"}, "zh": {"$max": "$tags.zh"},
+            "aliasSets": {"$addToSet": aliases}
         }},
+        doc! {"$set": {"aliases": {"$reduce": {"input": "$aliasSets", "initialValue": [],
+            "in": {"$setUnion": ["$$value", "$$this"]}}}}},
         doc! {"$set": {"selected": filters.option_priority()}},
         doc! {"$sort": {"selected": -1, "_id.category": 1, language: 1, "_id.key": 1}},
         doc! {"$limit": 100},
-        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1}},
-    ]).with_type::<Tag>().collation(catalog_collation()).max_time(MAX_TIME)
-        .await?.try_collect().await?;
+        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1}},
+    ]);
+    let tags = collection
+        .aggregate(pipeline)
+        .with_type::<TagOption>()
+        .collation(catalog_collation())
+        .max_time(MAX_TIME)
+        .await?
+        .try_collect()
+        .await?;
     Ok(Json(TagOptions { tags }))
 }
 
@@ -859,7 +854,7 @@ async fn detail(
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.collection(&app.store.db).await?;
+    let collection = app.public_problems.collection(&app.store).await?;
     let row: DetailRow = collection
         .aggregate([
             doc! {"$match": filter},
@@ -870,7 +865,7 @@ async fn detail(
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": effective_tags(), "references": 1,
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
                 "verdict": decision_verdict()
             }},
@@ -988,6 +983,7 @@ async fn detail(
         Tag,
         TagCategory,
         TagOptions,
+        TagOption,
         Subjects
     ))
 )]

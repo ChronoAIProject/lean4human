@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addTagFilter, browseProblems, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, statusFilters, tagName, tagOptions } from './problems.ts'
+import { addTagFilter, browseProblems, selectedTag, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, statusFilters, tagName, tagOptions } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
@@ -196,6 +196,30 @@ test('classified tag links and legacy subjects preserve key groups across langua
     assert.equal(query.get('before'), before)
     return Response.json({ problems: [], nextBefore: null, previousAfter: null })
   })
+})
+
+test('opening a Chinese tag bookmark labels its active filter and generates English keys for new links', () => {
+  const before = problem.problemId
+  const legacy = new URL('/zh/problems?status=all&subject=集成试点&tag.subject=算法&before=' + before, 'https://app.test')
+  const options = [
+    { category: 'subject' as const, key: 'algorithms', en: 'Algorithms', zh: '算法', aliases: ['算法'] },
+    { category: 'collection' as const, key: 'integration-pilot', en: 'Integration pilot', zh: '集成试点', aliases: ['集成试点'] },
+  ]
+  const filters = problemRoute(legacy).filters
+  const active = selectedTag(options, filters.tags[0].key, 'subject')
+  const pilot = selectedTag(options, filters.subjects[0])
+  assert.ok(active && pilot)
+  assert.equal(tagName(active, 'en'), 'Algorithms')
+  assert.equal(tagName(pilot, 'zh'), '集成试点')
+  assert.equal(selectedTag(options, '算法', 'collection'), undefined)
+  assert.equal(selectedTag([...options, { ...active, key: 'other' }], '算法'), undefined)
+  assert.equal(new URL(catalogHref('en', filters), legacy).searchParams.get('before'), before)
+  for (const locale of ['en', 'zh'] as const) {
+    const href = addTagFilter(locale, { status: 'all', q: '', tags: [], subjects: [] }, active)
+    assert.ok(href)
+    const link = new URL(href, legacy)
+    assert.deepEqual(link.searchParams.getAll('tag.subject'), ['algorithms'])
+  }
 })
 
 test('catalog shortcuts use known published categories and retain both question forms', () => {
