@@ -38,6 +38,75 @@ API 在 MongoDB 中加密保存用于查询组织信息的 OAuth 授权。浏览
 
 </details>
 
+## 哪个身份能执行这项操作？
+
+发布或管理讨论的机器人需要服务访问权和业务操作权限。个人 Key 代表账号，普通组织 Key 代表拥有这把 Key 的组织。批准 Key 的人可以有不同的权限。
+
+| 你看到的概念 | 谁管理 | 在哪里生效 |
+| --- | --- | --- |
+| Key 所属账号或组织、允许的服务和操作范围 | NyxID | 网关决定这把 Key 的请求能否到达本站 |
+| 组织中的 `admin/member/viewer` | NyxID | 本站查询当前主体在目标组织的角色，和后台允许的角色比较 |
+| 全局角色、组、权限 | NyxID | 随主体的签名身份传递，供本站 Agent 条件匹配 |
+| 业务动作、允许的组织角色、Agent 附加条件 | 本站 | 在本站权限页保存，应用到对应动作 |
+| 资源归属、可见性、版本和证明状态 | 本站业务代码 | 决定这一次具体读写能否执行 |
+
+**权限关系图**
+
+```text
+Personal Key -> account ----+
+Org Key ------> owning org -+-> subject (sub)
+                                |
+                                +-> memberships -> groups[]
+                                |                  |
+                                |                  +-> group-granted roles --+
+                                +-> directly assigned roles -----------------+
+                                                                            |
+                                                          resolved roles[] -+
+                                                                 |
+                                                                 v
+                                                            permissions[]
+
+Target organization + subject -> current organization role
+Action + organization         -> saved policy or code default
+Resource + requested change   -> ownership, visibility or revision
+```
+
+主体拥有的全局角色来自直接分配和所属组。组织成员角色则取决于该主体与目标组织的关系。每个操作按部署组织读取后台保存的策略或代码默认值，并检查具体资源。
+
+**调用架构图**
+
+```text
+Browser -> NyxID login -> browser session -----------------------+
+                                                                 |
+Agent -> NyxID checks Key, service and applicable operation      |
+           |                                                     |
+           +-> signed subject, service and RBAC claims ----------+-> App
+           +-> delegation or supported forwarded access token ---+    |
+                                                                      v
+                  current org role -> action policy -> resource checks
+                                         |
+                        for Agent: one complete claim path must match
+```
+
+网页登录后使用本站会话。Agent 先经过 NyxID 的服务授权。需要实时角色的操作使用委托令牌或支持的转发访问令牌。组织主体查询自身组织时，NyxID 在组织授权接口返回 `admin`；请求其他组织的资源则查询其在目标组织的资格。启用委托令牌注入的连接会在网关拒绝带操作范围限制的 Key。只有到达本站的请求才会执行后台规则。普通签名断言标识主体和服务，其中的 `jti` 标识本次断言。[NyxID 委托限制](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_OPERATION_SCOPES.md#L129) · [组织授权](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/orgs.rs#L775)
+
+**组织自动化用例图**
+
+```text
+Public indexer     -> read published material             -> public route
+Discussion bot     -> create internal thread              -> create-thread rule
+Moderator          -> delete another person's org comment -> browser + moderation rule
+Organization bot   -> use service as the owning org       -> check org's own claims
+Deployment runner  -> update service images               -> chrono-cd service grant
+```
+
+公开索引可匿名运行。内部发帖使用创建组织话题的授权。删除组织话题中其他人的评论要求浏览器会话及评论管理权限。组织机器人按组织主体的声明判断。部署程序使用 chrono-cd 服务的授权更新镜像。
+
+**怎么选条件。** 如果编辑组和值班组都需要同一项权限，一条路径足够。如果组代表工作队列、另外分配的角色代表上岗资格，可以配置两条替代路径：第一条选 `editors` 和 `draft.write`，第二条选 `on-call` 和 `release.approve`。同一字段命中任一值，一条路径内的所有字段都要满足。只属于编辑组且只有值班批准权限时，两条路径均不满足。移除附加条件后仍检查角色和资源。网页使用浏览器会话和允许的组织角色。
+
+NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经通过角色授予某项权限，属于该组就意味着具备该权限。签名中提供合并后的权限列表，无法追溯某项权限由哪个角色贡献。同一主体的两个任务携带相同声明，对同一动作和资源会得到相同的本站判定。管理员可从本人声明和本站已有值中选取候选，也可录入已知标识。实际调用时再以签名值匹配。[NyxID 权限计算](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)
+
+
 ## 题库自动化可以隔离哪些工作？
 
 ```text

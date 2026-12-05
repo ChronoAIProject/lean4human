@@ -38,6 +38,71 @@ Review the browser and Agent summaries before saving. Both channels require the 
 
 </details>
 
+## Which identity can perform an action?
+
+A publishing or moderation bot needs a service connection and a business permission. For a personal Key the signed subject identifies the account. For an ordinary organization-owned Key it identifies the organization that owns the Key. The person who approved the Key can have different permissions.
+
+| Concept | Owner | Where it takes effect |
+| --- | --- | --- |
+| Key owner, allowed services and operation scope | NyxID | The gateway decides whether this Key can reach the site |
+| The subject’s org role (`admin/member/viewer`) | NyxID | The site looks up the subject in the target org and compares the role to its own rule |
+| Global roles, groups and permissions | NyxID | Signed subject claims available for Agent checks |
+| Business actions, allowed org roles and additional Agent requirements | This site | The administrator saves per-action rules on the site |
+| Ownership, visibility, revisions and proof status | This site's business logic | Determines whether this request can act on this resource |
+
+**Permission relationships**
+
+```text
+Personal Key -> account ----+
+Org Key ------> owning org -+-> subject (sub)
+                                |
+                                +-> memberships -> groups[]
+                                |                  |
+                                |                  +-> group-granted roles --+
+                                +-> directly assigned roles -----------------+
+                                                                            |
+                                                          resolved roles[] -+
+                                                                 |
+                                                                 v
+                                                            permissions[]
+
+Target organization + subject -> current organization role
+Action + organization         -> saved policy or code default
+Resource + requested change   -> ownership, visibility or revision
+```
+
+**Request architecture**
+
+```text
+Browser -> NyxID login -> browser session -----------------------+
+                                                                 |
+Agent -> NyxID checks Key, service and applicable operation      |
+           |                                                     |
+           +-> signed subject, service and RBAC claims ----------+-> App
+           +-> delegation or supported forwarded access token ---+    |
+                                                                      v
+                  current org role -> action policy -> resource checks
+                                         |
+                        for Agent: one complete claim path must match
+```
+
+The site checks the current role for the target organization. NyxID's organization authorization lookup reports direct ownership of the same organization as `admin`. An organization Key used on another organization's service must qualify for that target organization. A connection that injects a delegation token refuses Keys carrying operation scopes at the gateway. An app-side role setting can only apply to requests the gateway delivers. The normal signed assertion carries the subject and service. Its `jti` identifies this assertion. The site uses these inputs to decide each request. [NyxID delegation limits](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_OPERATION_SCOPES.md#L129) · [Organization authorization](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/orgs.rs#L775)
+
+**Use cases for organization automation**
+
+```text
+Public indexer     -> read published material             -> public route
+Discussion bot     -> create internal thread              -> create-thread rule
+Moderator          -> delete another person's org comment -> browser + moderation rule
+Organization bot   -> use service as the owning org       -> check org's own claims
+Deployment runner  -> update service images               -> chrono-cd service grant
+```
+
+**Choosing a condition.** A single path is sufficient when an action requires group A or B and the same permission for both. Use two alternative paths when the roles that grant permissions are assigned independently of the groups. For instance, select `editors` with `draft.write` in the first path and `on-call` with `release.approve` in the second. Each field within a path must match. Any selected value of that field suffices. A caller in `editors` with only `release.approve` matches neither path. An empty condition leaves the role and resource checks in force. The browser uses its own session and the allowed organization roles.
+
+NyxID derives permissions from directly assigned roles and roles inherited through groups. If every member of a group already inherits a permission through that group, membership implies the permission. The signature contains all resolved permissions together. It does not identify which role contributed each one. Two jobs using the same subject and identical claims receive the same app decision for the same action and resource. Administrators can inspect account candidates or reuse saved identifiers. A manually supplied identifier becomes effective when a caller presents the matching signed value. [NyxID's RBAC resolver](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)
+
+
 ## Which catalog jobs can have separate access?
 
 ```text
