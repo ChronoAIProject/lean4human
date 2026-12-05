@@ -35,7 +35,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    pub(crate) async fn collection(&self, store: &Store) -> Result<&Collection<Document>> {
+    pub(crate) async fn collection(&self, store: &store::Store) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
                 // The publishing store migrates historical tag keys before public reads.
