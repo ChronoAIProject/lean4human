@@ -1,4 +1,4 @@
-_commit: v0.1.67
+_commit: v0.1.72
 _src_path: gh:chrono-harness/chrono-harness-copier
 check_landed_dependencies: false
 dependabot_auto_merge: true
@@ -61,6 +61,7 @@ language: en
 local_check_retention: false
 manage_roadmap: true
 native_check_keep_seconds: 0
+portable_guides: false
 project_guide: Run `mise run app-dev` for local development.
 publisher_workflow: Release
 release_plan: {}
@@ -69,8 +70,4 @@ required_check: check
 roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: stable
-tool_versions:
-  chrono-harness: v0.1.31
-  chrono-judge-ci: v0.1.20
-  chrono-judge-filemap: v0.1.14
-  chrono-judge-registration: v0.1.22
+tool_versions: {}

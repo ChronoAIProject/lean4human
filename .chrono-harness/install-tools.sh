@@ -34,6 +34,22 @@ select_tool() {
         *) dynamic=1 ;;
     esac
 }
+select_recipe() {
+    has_fixed=0
+    if [ -n "$fixed_pins" ] && grep -Fqx "[tools.\"http:$command\"]" "$fixed_pins"; then
+        has_fixed=1
+    fi
+    case "$dynamic:$has_fixed:${CHRONO_TOOL_CHANNEL+x}" in
+        0:0:) source=$config_dir/chrono-harness.toml ;;
+        0:0:x) source=$config_dir/chrono-harness.toml ;;
+        0:1:) source=$config_dir/chrono-harness.toml ;;
+        0:1:x) source=$config_dir/chrono-harness.toml ;;
+        1:0:) resolve_dynamic; source=$manifest ;;
+        1:0:x) resolve_dynamic; source=$manifest ;;
+        1:1:) source=$manifest ;;
+        1:1:x) resolve_dynamic; source=$manifest ;;
+    esac
+}
 select_platform() {
     case "$1" in
         Linux-x86_64) platform=linux-x64; asset=linux-x86_64; seed_sha=$2; other_platform=macos-arm64 ;;
@@ -94,7 +110,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 manifest=$work/mise.toml
-: > "$manifest"
+fixed_pins=${CHRONO_CI_FIXED_PINS:-}
+if [ -n "${CHRONO_TOOL_CHANNEL+x}" ]; then fixed_pins=; fi
+if [ -n "$fixed_pins" ]; then cat "$fixed_pins" > "$manifest"; else : > "$manifest"; fi
 disabled=$(mise settings get disable_tools)
 legacy=$config_dir/zz-chrono-harness-resolved.toml
 projection=$config_dir/selected-chrono-harness.toml
@@ -187,23 +205,18 @@ AUTH
     fi
     "$seed" resolve-install-v1 --mise-tool "$command" "$repository" "$selector" \
         "$command-linux-x86_64" "$command-macos-aarch64" "$pages"/*.json >> "$manifest"
+    if [ -n "$release_query" ]; then
+        field="tools.\"http:$command\".platforms.$platform.url"
+        asset_url=$(mise config get --file "$manifest" "$field")
+        mise config set --file "$manifest" "$field" "$asset_url$release_query"
+    fi
 }
 # Resolve each enabled command once, then install and verify that exact selection.
 set --
 : > "$work/checksums"
 while read -r command repository default_selector; do
     select_tool "$command" "$default_selector" || continue
-    if [ "$dynamic" = 0 ]; then
-        source=$config_dir/chrono-harness.toml
-    else
-        resolve_dynamic
-        source=$manifest
-        if [ -n "$release_query" ]; then
-            field="tools.\"http:$command\".platforms.$platform.url"
-            asset_url=$(mise config get --file "$source" "$field")
-            mise config set --file "$source" "$field" "$asset_url$release_query"
-        fi
-    fi
+    select_recipe
     version=$(mise config get --file "$source" "tools.\"http:$command\".version")
     expected=$(mise config get --file "$source" "tools.\"http:$command\".platforms.$platform.checksum")
     if [ "$dynamic" = 1 ]; then
@@ -218,17 +231,17 @@ chrono-cache chrono-harness/chrono-harness-cache stable
 chrono-ci chrono-harness/chrono-harness-ci stable
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics stable
 chrono-distribution chrono-harness/chrono-harness-distribution stable
-chrono-harness chrono-harness/chrono-harness-runner v0.1.31
+chrono-harness chrono-harness/chrono-harness-runner stable
 chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap stable
 chrono-host-release chrono-harness/chrono-harness-host-release stable
 chrono-inputs chrono-harness/chrono-harness-inputs stable
 chrono-instructions chrono-harness/chrono-harness-instructions stable
-chrono-judge-ci chrono-harness/chrono-harness-judge-ci v0.1.20
+chrono-judge-ci chrono-harness/chrono-harness-judge-ci stable
 chrono-judge-cost chrono-harness/chrono-harness-judge-cost stable
-chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap v0.1.14
+chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap stable
 chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed stable
 chrono-judge-projects chrono-harness/chrono-harness-judge-projects stable
-chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.22
+chrono-judge-registration chrono-harness/chrono-harness-judge-registration stable
 chrono-judge-routes chrono-harness/chrono-harness-judge-routes stable
 chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow stable
 chrono-pr chrono-harness/chrono-harness-pr stable
