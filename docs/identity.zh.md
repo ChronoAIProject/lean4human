@@ -102,6 +102,38 @@ Deployment runner  -> update service images               -> chrono-cd service g
 
 公开索引可匿名运行。内部发帖使用创建组织话题的授权。删除组织话题中其他人的评论要求浏览器会话及评论管理权限。组织机器人按组织主体的声明判断。部署程序使用 chrono-cd 服务的授权更新镜像。
 
+### 组织普通 Key 与服务账号
+
+CI 任务或监测程序需要独立凭据时，可在 **NyxID → 组织 → Service Accounts（服务账号）** 中创建。组织管理员可创建该组织的常规服务账号。为服务账号分配角色需要 NyxID 平台管理员。组织在 NyxID 管理账号与凭据，本站权限后台管理业务动作和资源访问。
+
+```text
+Ordinary organization Key          Organization-owned General Service Account
+  owner_id = org ID                  owner_user_id = org ID
+       |                             id = service account ID
+       v                                   |
+  NyxID checks Key scope             client_id + client_secret
+       |                                   v
+       |                             client_credentials -> access token
+       |                                   |
+       v                                   v
+  signed sub = org ID                signed sub = service account ID
+  org roles, groups, permissions     direct roles -> permissions, groups = []
+       |                                   |
+       +------------> app looks up role for this subject in target org
+```
+
+普通组织 Key 的主体是组织。常规服务账号的凭据记录归组织管理，NyxID 签发给本站的 `sub` 是服务账号自身的 ID。服务账号可在已授予的 OAuth scope 范围内申请访问令牌。代理访问需要 `proxy` scope 或其受支持的别名，以及可按实际所有者解析的服务连接。签名声明的 `roles[]` 和 `permissions[]` 来自直接分配给服务账号的角色。它的 `groups[]` 为空，要求组成员身份的路径无法命中。本站会核对该签名主体在目标组织中执行动作所需的组织角色。[NyxID 服务账号文档](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/SERVICE_ACCOUNTS.md) · [分配角色](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/admin_service_accounts.rs#L314) · [签名主体](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/identity_service.rs#L64)
+
+NyxID 的管理接口返回记录的实际所有者 `owner_id`、服务账号 `id`、公开的 `client_id`、已配置的 `allowed_scopes`、`role_ids` 和启用状态。本站 `/api/v1/me` 只返回 `subject` 和 `serviceId`。在这条链路中，所有者 ID 由管理记录提供，调用主体由签名 `sub` 提供。[管理接口返回值](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/admin_service_accounts.rs#L235)
+
+监控和 CI 使用 `proxy`（也可用 `proxy:*`）通过常规代理 scope 检查。`llm:proxy` 用于 LLM 网关。`roles` 和 `groups` 控制 OAuth userinfo 返回的字段。`user-services:read` 与相应连接授权配合，用于读取非秘密的连接元数据。目录技能读写需要 NyxID 定义的专用目录授权。本站业务操作仍按本站自己的策略核验。[NyxID scope 说明](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/SERVICE_ACCOUNTS.md#L489)
+
+| 场景 | 使用身份和结果 |
+| --- | --- |
+| 监测服务连接 | 已获准的服务账号可以调用 `GET /api/v1/me` 核对自己的主体和服务 ID。公开健康检查可直接访问健康接口。 |
+| 分别给 CI 任务发放凭据 | 每个服务账号有自己的 ID 和密钥。组织可停用某个账号或轮换其密钥。轮换会撤销该账号已签发的令牌。 |
+| 读取受保护的草稿 | 在启用委托的 Lean4Human 隔离部署中，普通组织 Key 读取草稿返回 200。常规服务账号访问 `/api/v1/me` 返回 200 和自己的 ID，读取同一草稿接口得到 `401 organization_sign_in_required`。发布操作同样要求可核验的目标组织角色和此项业务授权。 |
+
 **怎么选条件。** 如果编辑组和值班组都需要同一项权限，一条路径足够。如果组代表工作队列、另外分配的角色代表上岗资格，可以配置两条替代路径：第一条选 `editors` 和 `draft.write`，第二条选 `on-call` 和 `release.approve`。同一字段命中任一值，一条路径内的所有字段都要满足。只属于编辑组且只有值班批准权限时，两条路径均不满足。移除附加条件后仍检查角色和资源。网页使用浏览器会话和允许的组织角色。
 
 NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经通过角色授予某项权限，属于该组就意味着具备该权限。签名中提供合并后的权限列表，无法追溯某项权限由哪个角色贡献。同一主体的两个任务携带相同声明，对同一动作和资源会得到相同的本站判定。管理员可从本人声明和本站已有值中选取候选，也可录入已知标识。实际调用时再以签名值匹配。[NyxID 权限计算](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)

@@ -67,12 +67,15 @@ export function PermissionGuide({ locale }: { locale: Locale }) {
   \`-- other role -> deny edit
 
 Personal Key --> user subject
-Org Key -------> org subject`}</pre>
+Org Key -------> org subject
+Org-owned Service Account
+  +-- owner_user_id = org ID
+  \`-- signed sub = account ID`}</pre>
         <p>{copy.configureText}</p>
         <p>{copy.set}</p>
       </section>
       <section><h3>{copy.invoke}</h3>
-        <pre aria-hidden="true">{`Agent Key
+        <pre aria-hidden="true">{`Key / OAuth access token
    |
    v
  NyxID -- deny scope --> stop
@@ -132,7 +135,7 @@ Same private draft
       </dl>
     </section>
     <section className="guide-examples"><h3>{copy.compare}</h3>
-      <dl className="guide-results">{['your','colleague','org','foreign','revoked'].map(kind => <div key={kind}>
+      <dl className="guide-results">{['your','colleague','org','serviceAccount','rotation','foreign','revoked'].map(kind => <div key={kind}>
         <dt>{copy[kind + 'Key']}</dt><dd>{copy[kind + 'Result']}</dd>
       </div>)}</dl>
     </section>

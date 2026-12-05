@@ -1,13 +1,13 @@
 {
-  "title": "Agent Key 如何获得操作权限",
+  "title": "调用者如何获得操作权限",
   "jump": "查看管理员、Agent Key 和权限的关系图",
   "example": "示例操作",
   "exampleAction": "发布题目",
   "configure": "谁提供身份，谁设置业务权限？",
   "set": "选择已有的角色、组或权限，或输入已知的 NyxID 精确标识。保存前核对网页和 Agent 的生效范围。",
   "invoke": "Agent 每次调用时会发生什么？",
-  "gateway": "NyxID 检查 Key 是否有效，以及它能否访问目标服务和操作。",
-  "compare": "换一把 Key，应用会检查谁？",
+  "gateway": "NyxID 核验凭据及目标服务访问权。普通 Agent Key 还可能限制操作。常规 Service Account 需要适用的代理 scope 和可用连接。",
+  "compare": "应用核对哪个身份？",
   "configureText": "NyxID 管理 Key、所属主体、组织成员关系和全局角色。本站管理员为每个业务操作选择允许的组织角色，并可对 Agent 增加声明要求。保存此页会修改本站策略。",
   "checks": "本站验证签名、核实当前组织角色及目标资源权限。图中带 * 的附加声明检查只用于 Agent。附加条件留空时，通过其余检查的 Agent 可以访问。",
   "identity": "NyxID 签发 sub（主体）、nyx_service_id（服务）和角色、组、权限声明。本站向 NyxID 查询当前组织角色，再用这些信息判定所请求的业务操作。 NyxID 从直接分配及组继承的角色汇总权限。",
@@ -85,5 +85,9 @@
   "matrix.note.draftRead": "草稿质检可为相应角色授予 problem.read。编辑和发布分别使用独立操作。",
   "matrix.note.draftEdit": "翻译人员保存译文需要 problem.edit。这项授权也允许修改草稿正文和元数据。",
   "matrix.note.publish": "定时客户端的发布和恢复都需要 problem.publish。草稿版本过期时仍可被拒绝。",
-  "matrix.note.policyEdit": "修改配置需要部署组织当前管理员的浏览器会话。页面访问权由这一管理条件决定。"
+  "matrix.note.policyEdit": "修改配置需要部署组织当前管理员的浏览器会话。页面访问权由这一管理条件决定。",
+  "serviceAccountKey": "CI 或监测使用组织 Service Account",
+  "serviceAccountResult": "组织管理员可在 NyxID 的 Service Accounts 页创建常规服务账号，用客户端凭据交换访问令牌。本站收到服务账号自己的主体、直接分配的角色和角色授予的权限，groups 数组为空。分配角色需要 NyxID 平台管理员。需要组织成员资格时，查询的是服务账号主体。",
+  "rotationKey": "单独停用一个自动化任务",
+  "rotationResult": "为任务单独创建服务账号，轮换其密钥会撤销该账号已签发的令牌。在启用委托的 Lean4Human 隔离验证中，普通组织 Key 可以读取草稿。服务账号可以读取自己的身份，读取草稿返回 HTTP 401。"
 }

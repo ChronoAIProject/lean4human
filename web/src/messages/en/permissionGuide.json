@@ -1,13 +1,13 @@
 {
-  "title": "How an Agent Key gets permission",
+  "title": "How callers get permission",
   "jump": "See how Agent Keys and permissions work",
   "example": "Example action",
   "exampleAction": "Publish a problem",
   "configure": "Who supplies the identity and who sets the business rules?",
   "set": "Choose an available role, group or permission, or add its exact NyxID identifier. Review website and Agent access before saving.",
   "invoke": "What happens on each call?",
-  "gateway": "NyxID checks the Key, the target service and the requested operation.",
-  "compare": "Whose identity does each Key represent?",
+  "gateway": "NyxID checks the credential and access to the target service. An Agent Key may also have operation restrictions. A General Service Account needs an applicable proxy scope and a usable connection.",
+  "compare": "Which identity does the app check?",
   "configureText": "NyxID manages Keys, their owners, organization memberships and global roles. An administrator of this site chooses which organization roles may perform each action and can require additional Agent claims. Saving here updates the site policy.",
   "checks": "The app verifies the signature, the current organization role and access to the resource. Only Agent calls go through the additional signed-claim check marked *. Leaving it empty allows Agents that pass the other checks.",
   "identity": "NyxID signs the subject (sub), service (nyx_service_id), roles, groups and permissions. The site queries NyxID for the current organization role and applies its own rule to the requested action. NyxID collects permissions from roles assigned directly or through groups.",
@@ -85,5 +85,9 @@
   "matrix.note.draftRead": "For draft quality checks, grant a role problem.read. Editing and publishing use separate actions.",
   "matrix.note.draftEdit": "A translator needs problem.edit to save translated fields. This grant also permits draft body and metadata changes.",
   "matrix.note.publish": "A scheduled publishing client needs problem.publish for both publication and recovery. A stale draft revision can still be refused.",
-  "matrix.note.policyEdit": "Changing this policy requires a current organization administrator’s browser session. The business action role rules do not grant access to this settings page."
+  "matrix.note.policyEdit": "Changing this policy requires a current organization administrator’s browser session. The business action role rules do not grant access to this settings page.",
+  "serviceAccountKey": "CI or monitoring with an organization-owned Service Account",
+  "serviceAccountResult": "In NyxID, an organization admin creates a General Service Account under Service Accounts. It exchanges client credentials for an access token. The site sees the account’s own subject, directly assigned roles and their permissions, with an empty groups array. Adding roles requires a NyxID platform admin. Organization membership is checked for the account’s subject.",
+  "rotationKey": "Retire one automation job",
+  "rotationResult": "Give the job its own Service Account. Rotating its secret revokes its issued tokens. In an isolated Lean4Human check with delegation enabled, the ordinary organization Key could read drafts. The Service Account could read its own identity, while draft access returned HTTP 401."
 }
