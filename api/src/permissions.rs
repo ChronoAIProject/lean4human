@@ -97,8 +97,15 @@ impl Claim {
 #[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(untagged, deny_unknown_fields)]
 enum ProxyCondition {
-    Exact { claim: Claim, value: String },
+    Exact(#[schema(inline)] ExactClaim),
     Combined(ClaimAlternatives),
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ExactClaim {
+    claim: Claim,
+    value: String,
 }
 
 /// Every configured field must match at least one of its exact signed values.
@@ -144,7 +151,7 @@ fn selected_values<'de, D: serde::Deserializer<'de>>(
 impl ProxyCondition {
     fn every_field(&self, accepts: impl Fn(Claim, &[String]) -> bool) -> bool {
         match self {
-            Self::Exact { claim, value } => accepts(*claim, std::slice::from_ref(value)),
+            Self::Exact(exact) => accepts(exact.claim, std::slice::from_ref(&exact.value)),
             Self::Combined(fields) => {
                 let fields = [
                     (Claim::Roles, &fields.roles),
