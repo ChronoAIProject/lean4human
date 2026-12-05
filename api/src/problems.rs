@@ -391,7 +391,7 @@ struct ProblemPage {
         ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
         ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
     ),
-    responses((status = 200, body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
@@ -487,7 +487,7 @@ struct SubjectRow {
         ("locale" = Option<String>, Query, description = "Registered display language. Defaults to English."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Include up to eight selected stable keys before filling the remaining options.")
     ),
-    responses((status = 200, body = Subjects), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, description = "Available subject filters for published problems", body = Subjects), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
     let mut locale = None;
@@ -561,7 +561,7 @@ struct TagOptions {
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected form keys (up to eight total)."),
         ("tag.collection" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected collection keys (up to eight total).")
     ),
-    responses((status = 200, body = TagOptions), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, description = "Available tag filters for published problems", body = TagOptions), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
     let mut locale = None;
@@ -846,7 +846,7 @@ async fn evidence_page(
         ("proofBefore" = Option<String>, Query, description = "Cursor for the next page of verified proof commits"),
         ("disproofBefore" = Option<String>, Query, description = "Cursor for the next page of verified disproof commits")
     ),
-    responses((status = 200, body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
+    responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
 async fn detail(
     State(app): State<App>,

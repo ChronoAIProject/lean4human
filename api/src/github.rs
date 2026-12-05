@@ -249,7 +249,7 @@ pub fn routes() -> Router<App> {
 
 /// Read the signed-in user's GitHub link.
 #[utoipa::path(get, path = "/api/auth/github/identity", security(("BrowserSession" = [])),
-    responses((status = 200, body = Status), (status = 401, description = "NyxID sign-in required"),
+    responses((status = 200, description = "GitHub linking status and the current linked account", body = Status), (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "Database unavailable")))]
 pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Status>> {
@@ -286,7 +286,7 @@ pub(crate) struct StartQuery {
 /// Start GitHub App user authorization for the current browser session.
 #[utoipa::path(post, path = "/api/auth/github/start", security(("BrowserSession" = [])),
     params(("lang" = Option<String>, Query, description = "Account page locale for the return redirect")),
-    responses((status = 200, body = Authorization),
+    responses((status = 200, description = "GitHub authorization URL for the current browser session", body = Authorization),
         (status = 401, description = "NyxID sign-in required"),
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),

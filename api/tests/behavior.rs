@@ -235,6 +235,18 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
     )
     .await;
     let paths = &contract["paths"];
+    for (path, item) in paths.as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            if let Some(responses) = operation.get("responses").and_then(Value::as_object) {
+                for (status, response) in responses {
+                    assert!(
+                        response.get("$ref").is_some() || response["description"].is_string(),
+                        "{method} {path} {status} needs an OpenAPI 3.1 response description"
+                    );
+                }
+            }
+        }
+    }
     assert_eq!(
         paths["/api/v1/problems/{problemId}/vote"]["put"]["security"],
         json!([{"BrowserSession": []}])

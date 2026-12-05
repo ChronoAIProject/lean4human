@@ -179,7 +179,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
 #[utoipa::path(get, path = "/api/v1/account/contributions", security(("BrowserSession" = [])),
     params(("cursor" = Option<String>, Query, description = "The previous page's nextCursor"),
         ("locale" = Option<String>, Query, description = "Registered site language for problem titles. Defaults to English.")),
-    responses((status = 200, body = ContributionPage),
+    responses((status = 200, description = "Verified proof contributions for the linked GitHub account", body = ContributionPage),
         (status = 400, description = "Invalid cursor or language"),
         (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Account or binding changed"),
